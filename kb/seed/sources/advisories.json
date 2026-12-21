@@ -1,0 +1,41 @@
+{
+  "source_note": "Hand-curated seed subset. Every record was fetched and verified via the OSV API (https://api.osv.dev/v1/vulns/<id>) on 2026-12-21. GHSA records are CC-BY-4.0 (GitHub Advisory Database). CVSS scores are derived from the CVSS v3 vectors published in the OSV records.",
+  "advisories": [
+    {
+      "osv_id": "GHSA-5crp-9r3c-p9vr",
+      "ecosystem": "NuGet",
+      "package": "Newtonsoft.Json",
+      "ranges": [{ "introduced": "0", "fixed": "13.0.1" }],
+      "aliases": ["CVE-2024-21907"],
+      "cve_ids": ["CVE-2024-21907"],
+      "cwe_ids": ["CWE-755"],
+      "severity": "high",
+      "severity_source": "cvss_v3",
+      "cvss_score": 7.5,
+      "cvss_vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:H",
+      "fixed_versions": ["13.0.1"],
+      "summary": "Improper Handling of Exceptional Conditions in Newtonsoft.Json before 13.0.1 (deeply nested input causes stack overflow or high CPU/RAM use).",
+      "published": "2022-06-22T15:08:47Z",
+      "withdrawn": null,
+      "source_url": "https://api.osv.dev/v1/vulns/GHSA-5crp-9r3c-p9vr"
+    },
+    {
+      "osv_id": "GHSA-p6mc-m468-83gw",
+      "ecosystem": "npm",
+      "package": "lodash",
+      "ranges": [{ "introduced": "3.7.0", "fixed": "4.17.19" }],
+      "aliases": ["CVE-2020-8203"],
+      "cve_ids": ["CVE-2020-8203"],
+      "cwe_ids": ["CWE-1321", "CWE-770"],
+      "severity": "high",
+      "severity_source": "cvss_v3",
+      "cvss_score": 7.4,
+      "cvss_vector": "CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:N/I:H/A:H",
+      "fixed_versions": ["4.17.19"],
+      "summary": "Prototype Pollution in lodash (pick, set, setWith, update, updateWith, zipObjectDeep) before 4.17.19.",
+      "published": "2020-07-15T19:15:48Z",
+      "withdrawn": null,
+      "source_url": "https://api.osv.dev/v1/vulns/GHSA-p6mc-m468-83gw"
+    }
+  ]
+}

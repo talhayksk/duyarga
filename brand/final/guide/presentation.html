@@ -1,0 +1,169 @@
+<!doctype html>
+<html lang="tr"><head><meta charset="utf-8"><title>Duyarga — marka sunumu (temsilî)</title>
+<style>
+  *{box-sizing:border-box;}
+  html,body{margin:0;padding:0;background:#F6F4EF;font:14px/1.45 Inter,"Segoe UI",Arial,sans-serif;color:#0E1F26;}
+  .sheet{width:1400px;padding:26px 44px 22px;}
+  .kicker{font-size:11px;font-weight:700;letter-spacing:.14em;text-transform:uppercase;color:#52646C;}
+  h1{font-size:27px;line-height:1.15;letter-spacing:-.015em;margin:4px 0 4px;font-weight:600;}
+  .sub{color:#52646C;font-size:12.5px;margin-bottom:14px;}
+  .row{display:flex;gap:16px;}
+  .card{background:#fff;border:1px solid #E3DFD6;border-radius:16px;padding:16px 18px;}
+  .cap{font-size:11px;color:#52646C;margin-top:8px;}
+  .mono{font-family:"JetBrains Mono",Consolas,"Courier New",monospace;}
+  .pill{display:inline-block;border:1px solid #DAD5CA;border-radius:999px;padding:2px 9px;font-size:11px;background:#F6F4EF;margin:0 4px 4px 0;}
+  .repo{font-size:12px;color:#52646C;}
+  .repo b{color:#0E1F26;}
+  .readme h2{font-size:26px;margin:8px 0 6px;font-weight:600;letter-spacing:-.01em;}
+  .readme p{font-size:13.5px;color:#1f2937;margin:0 0 8px;max-width:560px;}
+  .quote{border-left:3px solid #CC641C;padding:4px 10px;background:#F6F4EF;border-radius:0 8px 8px 0;font-size:13px;margin:8px 0;}
+  .term{background:#0E1F26;color:#F6F4EF;border-radius:16px;padding:0;overflow:hidden;border:1px solid #0E1F26;}
+  .term .bar{display:flex;align-items:center;gap:8px;padding:9px 14px;border-bottom:1px solid #1E4150;font-size:11px;color:#A9B9BF;}
+  .term .dot{width:9px;height:9px;border-radius:50%;background:#1E4150;display:inline-block;}
+  .term pre{margin:0;padding:14px 18px 16px;font:12.5px/1.62 "JetBrains Mono",Consolas,"Courier New",monospace;white-space:pre-wrap;}
+  .term .c{color:#A9B9BF;}
+  .term .a{color:#F4B45F;}
+  .term .g{color:#F6F4EF;font-weight:600;}
+
+  /* app window mockup */
+  .win{border:1px solid #C9C4B8;border-radius:14px;overflow:hidden;background:#F6F4EF;box-shadow:0 14px 34px rgba(14,31,38,.16);}
+  .top{display:flex;align-items:center;gap:14px;background:#fff;border-bottom:1px solid #E3DFD6;padding:8px 14px;font-size:11.5px;color:#52646C;}
+  .top .sep{width:1px;height:16px;background:#DAD5CA;}
+  .top .link{color:#A8500F;text-decoration:underline;font-weight:600;}
+  .top img{display:block;}
+  .body{display:flex;min-height:392px;position:relative;}
+  .nav{width:206px;background:#16303A;color:#D7E0E2;padding:12px 0;font-size:12.5px;flex:none;}
+  .nav .item{padding:6px 16px;display:flex;align-items:center;gap:8px;}
+  .nav .item.on{background:#0E1F26;color:#F6F4EF;font-weight:600;box-shadow:inset 3px 0 0 #F4B45F;}
+  .nav .dot{width:6px;height:6px;border-radius:2px;background:#52646C;display:inline-block;}
+  .nav .item.on .dot{background:#F4B45F;}
+  .nav .foot{margin-top:22px;padding:10px 16px 0;border-top:1px solid #1E4150;font-size:11px;color:#A9B9BF;}
+  .nav .foot b{color:#F6F4EF;display:block;font-size:12px;font-weight:600;}
+  .main{flex:1;padding:14px 18px;position:relative;}
+  .h{font-size:17px;font-weight:600;margin:0 0 2px;}
+  .tabs{display:flex;gap:6px;margin:8px 0 12px;font-size:11.5px;}
+  .tabs span{border:1px solid #DAD5CA;border-radius:999px;padding:3px 10px;background:#fff;}
+  .tabs span.on{background:#0E1F26;color:#F6F4EF;border-color:#0E1F26;}
+  .cardrow{display:flex;gap:12px;}
+  .finding{flex:1;background:#fff;border:1px solid #E3DFD6;border-radius:12px;padding:11px 13px;font-size:12px;}
+  .badge{display:inline-block;font-size:10.5px;font-weight:700;border:1px solid #0E1F26;border-radius:999px;padding:1px 8px;background:#fff;}
+  .badge.crit{background:#0E1F26;color:#F6F4EF;}
+  .finding .t{font-size:13.5px;font-weight:600;margin:6px 0 2px;}
+  .finding .loc{color:#52646C;font-size:11.5px;}
+  .dim{opacity:.42;}
+  .dialog{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);width:520px;background:#fff;border:1px solid #C9C4B8;border-radius:14px;box-shadow:0 18px 44px rgba(14,31,38,.28);padding:18px 20px 16px;}
+  .dialog h3{font-size:17px;font-weight:600;margin:0 0 10px;display:inline-block;outline:2px solid #A8500F;outline-offset:3px;border-radius:3px;}
+  .dialog dl{margin:0;font-size:12.5px;display:grid;grid-template-columns:132px 1fr;gap:5px 10px;}
+  .dialog dt{color:#52646C;}
+  .dialog dd{margin:0;}
+  .dialog .btns{display:flex;justify-content:flex-end;gap:10px;margin-top:14px;}
+  .btn{border-radius:8px;padding:7px 14px;font-size:12.5px;font-weight:600;border:1px solid #74868E;background:#fff;color:#0E1F26;}
+  .btn.pri{background:#0E1F26;color:#F6F4EF;border-color:#0E1F26;}
+  .trayrow{display:flex;align-items:center;gap:14px;margin-top:14px;flex-wrap:wrap;}
+  .strip{display:flex;align-items:center;gap:12px;border-radius:8px;padding:7px 12px;font-size:11.5px;}
+  .strip.l{background:#ECECEC;color:#333;}
+  .strip.d{background:#22262A;color:#bbb;}
+  .strip.d img{filter:invert(1);}
+  .strip img{display:block;}
+  .foot{margin-top:14px;border-top:1px solid #DAD5CA;padding-top:8px;display:flex;justify-content:space-between;font-size:11px;color:#52646C;}
+</style></head><body>
+<div class="sheet">
+  <div class="kicker">Duyarga · Marka sunumu · v1.0 · 21.12.2026</div>
+  <h1>Marka ürünün içinde: README, terminal, uygulama penceresi ve tepsi</h1>
+  <div class="sub">Temsilî mockup’lar — gerçek ürün ekranı değildir; metinler UX §8 tonundan, sayılar örnektir. Yön: A — Odak (simge) + C — Duyarga (sözcük markası).</div>
+
+  <div class="row">
+    <!-- README -->
+    <div class="card readme" style="flex:1">
+      <div class="repo"><b>anadolulojistik / duyarga</b> · README.md · <span style="color:#52646C">temsilî başlık bölümü</span></div>
+      <div style="margin:10px 0 4px"><img src="../png/duyarga-lockup-horizontal-brand-1004.png" width="300" height="76" alt="Duyarga"></div>
+      <h2>Duyarga</h2>
+      <p>Yerel-öncelikli yazılım güvencesi: güvenlik incelemesi, testler, Git/CI ve veri çıkışı izleme — tek masaüstü uygulamasında. Tespit öncelikli, AI opsiyonel (BYOK); hiçbir şey açık onayın olmadan değişmez.</p>
+      <div>
+        <span class="pill">Windows · macOS · Linux</span><span class="pill">Yerel-öncelikli</span><span class="pill">AI opsiyonel (BYOK)</span><span class="pill">Onaysız değişiklik yok</span><span class="pill">Kanıt raporu</span>
+      </div>
+      <div class="quote">“Kod, bulgular ve raporlar cihazdan çıkmaz. Söylediğini yapar, görmediğini söyler.”</div>
+      <div class="cap">Temsilî — gerçek README metni docs aşamasında yazılacak.</div>
+    </div>
+
+    <!-- Terminal -->
+    <div class="term" style="flex:1.12">
+      <div class="bar"><span class="dot"></span><span class="dot"></span><span class="dot"></span><span style="margin-left:6px">duyarga — terminal · temsilî çıktı</span></div>
+<pre><span class="c">$</span> duyarga scan ./SiparisYonetimi
+Proje tanındı: .NET 8 (C#) + Angular (TypeScript)
+Pasif tarama — hiçbir ağ isteği gönderilmez
+<span class="g">Rapor hazır · 5 bulgu (temsilî): 1 kritik · 2 yüksek · 2 orta</span>
+<span class="a">Onaysız değişiklik: 0 — hiçbir dosya değişmedi.</span>
+
+<span class="c">$</span> duyarga fix CWE-502 --dry-run
+Öneri hazır: OrderImportService.cs  (+8 −6)
+<span class="a">Uygulanmadı — onay bekliyor. Onaylamadan dosya değişmez.</span>
+
+<span class="c">$</span> duyarga rapor --dışa-aktar rapor.md
+Kanıt raporu yazıldı: bulgular, kararlar, onaylar, kullanılan kural sürümü.</pre>
+      <div class="bar" style="border-top:1px solid #1E4150;border-bottom:none;padding:7px 14px">Temsilî çıktı — CLI varlığı mimari kararına bağlı (PRD Q8); komut adları örnektir.</div>
+    </div>
+  </div>
+
+  <!-- App window -->
+  <div class="win" style="margin-top:16px">
+    <div class="top">
+      <img src="../svg/duyarga-wordmark-mono.svg" width="86" height="26" alt="duyarga">
+      <span class="sep"></span>
+      <span>AI: Bağlı değil — <span class="link">AI anahtarı bağla</span></span>
+      <span class="sep"></span>
+      <span>Bilgi tabanı 2026.12.19</span>
+      <span class="sep"></span>
+      <span>Çevrimdışı — tarama ve testler son kayıtlı bilgiyle çalışır</span>
+      <span style="margin-left:auto">1.0.0 • kararlı</span>
+    </div>
+    <div class="body">
+      <div class="nav">
+        <div class="item"><span class="dot"></span>Panel</div>
+        <div class="item on"><span class="dot"></span>Güvenlik</div>
+        <div class="item"><span class="dot"></span>Testler</div>
+        <div class="item"><span class="dot"></span>Git/CI</div>
+        <div class="item"><span class="dot"></span>İzleme</div>
+        <div class="item"><span class="dot"></span>Kanıt Raporu</div>
+        <div class="item"><span class="dot"></span>Ayarlar</div>
+        <div class="foot"><b>SiparisYonetimi</b><br>çalışma klasörü · değiştir</div>
+      </div>
+      <div class="main">
+        <div class="dim">
+          <div class="h">Güvenlik</div>
+          <div class="tabs"><span class="on">Pasif tarama</span><span>Yetkili aktif test</span><span>Sürüm ve paketler</span></div>
+          <div class="cardrow">
+            <div class="finding"><span class="badge crit">Kritik</span> <span class="badge">açık</span><div class="t">Güvenli olmayan deserialization (BinaryFormatter)</div><div class="loc">CWE-502 · OrderImportService.cs:38 · Deterministik öneri var</div></div>
+            <div class="finding"><span class="badge">Yüksek</span> <span class="badge">açık</span><div class="t">Bağımlılık: bilinen açık — paket güncellemesi öneriliyor</div><div class="loc">NuGet · önerilen sürüm · tür: minor</div></div>
+            <div class="finding"><span class="badge">Orta</span> <span class="badge">açık</span><div class="t">Eksik güvenlik başlığı: Content-Security-Policy</div><div class="loc">Angular · index.html</div></div>
+          </div>
+        </div>
+        <div class="dialog" role="dialog" aria-label="Düzeltme onayı (temsilî)">
+          <h3>Bu düzeltme uygulansın mı?</h3>
+          <dl>
+            <dt>Ne olacak</dt><dd>OrderImportService.cs içinde BinaryFormatter kullanımı kaldırılır (+8 −6).</dd>
+            <dt>Nerede</dt><dd>1 dosya · SiparisYonetimi / çalışma klasörü</dd>
+            <dt>Geri alınabilir mi?</dt><dd>Geri alınabilir: geri dönüş noktası oluşturulur; tek işlemle geri alınır.</dd>
+            <dt>Yapılmayacaklar</dt><dd>Dal silme, kuvvetli push, korumalı dala doğrudan push yapılmaz.</dd>
+          </dl>
+          <div class="btns"><span class="btn">Vazgeç</span><span class="btn pri">Onayla ve uygula</span></div>
+        </div>
+      </div>
+    </div>
+  </div>
+  <div class="cap">Temsilî uygulama penceresi — UX §2.3 ortak onay deseni ve §8.3 buton adları; odak halkası başlıkta (Kehribar 700, 2 px), birincil onay butonu otomatik odaklanmaz (UX İ1).</div>
+
+  <div class="trayrow">
+    <img src="../icons/icon-512.png" width="44" height="44" alt="">
+    <img src="../icons/favicon-32.png" width="32" height="32" alt="">
+    <img src="../icons/favicon-16.png" width="16" height="16" alt="">
+    <span class="cap" style="margin:0">Uygulama simgesi (48 / 32 / 16 — gerçek boy)</span>
+    <span style="width:10px"></span>
+    <div class="strip l"><img src="../menubar/duyargaTemplate-18.png" width="18" height="18"><span>menü çubuğu — açık</span></div>
+    <div class="strip d"><img src="../menubar/duyargaTemplate-18.png" width="18" height="18"><span>menü çubuğu — koyu (OS çevirir)</span></div>
+    <div class="strip d"><img src="../icons/tray/tray-16.png" width="16" height="16"><img src="../icons/tray/tray-24.png" width="24" height="24"><span>sistem tepsisi (16 · 24)</span></div>
+  </div>
+
+  <div class="foot"><span>Duyarga marka sunumu v1.0 — A + C yönü · bu sayfa Chrome headless ile HTML/CSS’ten üretilmiştir; Inter/JetBrains Mono kurulu değilse sistem yedek yazı tipleri kullanılır.</span><span>brand/final/guide/presentation.png</span></div>
+</div>
+</body></html>

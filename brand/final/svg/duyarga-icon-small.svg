@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256" role="img" aria-label="Duyarga favicon">
+  <!-- Favicon tile master for 16-48 px: rounded tile r 58 (22.7%), small-cut symbol at scale 1.25 (glyph 190 wide = 74% of tile): ring stroke ~2.9 px at 16 px, core dot ~4.5 px, gap ~1.8 px. -->
+<rect width="256" height="256" rx="58" fill="#0E1F26"/>
+  <g transform="translate(128,128) scale(1.25) translate(-128,-148.5)">
+    <path fill="#F6F4EF" fill-rule="evenodd" d="M128 73 A76 76 0 1 0 128 225 A76 76 0 1 0 128 73 Z M128 82 A46 46 0 1 1 128 174 A46 46 0 1 1 128 82 Z"/>
+    <rect x="174" y="72" width="30" height="152" fill="#F6F4EF"/>
+    <circle cx="128" cy="149" r="23" fill="#F4B45F"/>
+  </g>
+</svg>

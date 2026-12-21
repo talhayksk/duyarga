@@ -1,0 +1,12 @@
+{
+  "name": "clean-web",
+  "version": "1.0.0",
+  "private": true,
+  "dependencies": {
+    "@angular/core": "^22.1.0",
+    "lodash": "4.17.21"
+  },
+  "devDependencies": {
+    "@angular/cli": "^22.1.0"
+  }
+}

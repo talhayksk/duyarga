@@ -1,0 +1,128 @@
+import { describe, expect, it } from 'vitest';
+import { userMessageForError } from './errors';
+
+const CANONICAL_CODES = [
+  'INVALID_REQUEST',
+  'INVALID_PARAMS',
+  'UNKNOWN_METHOD',
+  'INTERNAL_ERROR',
+  'DB_ERROR',
+  'DB_WRITE_FAILED',
+  'SCHEMA_MIGRATION_FAILED',
+  'SCHEMA_TOO_NEW',
+  'CONSENT_REQUIRED',
+  'WORKSPACE_UNREADABLE',
+  'WORKSPACE_NOT_FOUND',
+  'NO_ACTIVE_WORKSPACE',
+  'SCAN_NOT_FOUND',
+  'SCAN_ALREADY_RUNNING',
+  'SESSION_NOT_FOUND',
+  'FINDING_NOT_FOUND',
+  'CONSENT_NOT_FOUND',
+  'NOT_FOUND',
+  'SETTING_UNKNOWN',
+  'KB_UNAVAILABLE',
+  'RULE_PACK_BAD_FORMAT',
+  'OFFLINE',
+  'UNSUPPORTED',
+] as const;
+
+const FALLBACK = 'Beklenmeyen bir hata oluştu. Yeniden deneyin.';
+
+describe('error code -> Turkish user message mapping (architecture §5.1, UX §8.5)', () => {
+  it('covers every canonical crates/contract ErrorCode with dedicated Turkish copy', () => {
+    const intentionallyGeneric = new Set(['UNKNOWN_METHOD', 'INTERNAL_ERROR']);
+    for (const code of CANONICAL_CODES) {
+      const message = userMessageForError({ code, message: 'english diagnostic' });
+      if (!intentionallyGeneric.has(code)) {
+        expect(message, code).not.toBe(FALLBACK);
+      }
+      expect(message, code).toMatch(/[çğıİöşüÇĞÖŞÜa-zA-Z]/);
+      expect(message, code).not.toContain('english diagnostic');
+      expect(message.length, code).toBeGreaterThan(10);
+    }
+  });
+
+  it('maps the fixed copy for key canonical codes', () => {
+    expect(userMessageForError({ code: 'SESSION_NOT_FOUND', message: 'No session with id x' })).toBe(
+      'Tarama oturumu yüklenemedi.',
+    );
+    expect(userMessageForError({ code: 'CONSENT_REQUIRED', message: 'not granted' })).toBe(
+      'Gizlilik onayı kaydı bulunamadı. Devam etmek için gizlilik bilgilendirmesini kabul edin.',
+    );
+    expect(userMessageForError({ code: 'OFFLINE', message: 'offline' })).toBe(
+      'Çevrimdışısınız. Tarama, mevcut testleri çalıştırma ve rapor son kayıtlı bilgiyle çalışır; AI, aktif test, git/CI ve eklenti internet gerektirir.',
+    );
+    expect(userMessageForError({ code: 'DB_WRITE_FAILED', message: 'disk full' })).toBe(
+      'Kayıt yazılamadı (disk dolu veya klasör izni yok). Diskte yer açıp yeniden deneyin.',
+    );
+    expect(userMessageForError({ code: 'NO_ACTIVE_WORKSPACE', message: 'none' })).toBe(
+      'Henüz bir çalışma klasörü seçilmedi. Önce çalışma klasörünü seçin.',
+    );
+    expect(userMessageForError({ code: 'KB_UNAVAILABLE', message: 'kb.db missing' })).toBe(
+      'Bilgi tabanı açılamadı. Gömülü başlangıç sürümü kullanılamıyor.',
+    );
+    expect(userMessageForError({ code: 'UNSUPPORTED', message: 'not in this build' })).toBe(
+      'Bu işlem bu sürümde desteklenmiyor.',
+    );
+  });
+
+  it('selects the workspace copy from WORKSPACE_UNREADABLE details.reason', () => {
+    expect(
+      userMessageForError({
+        code: 'WORKSPACE_UNREADABLE',
+        message: 'Permission denied',
+        details: { reason: 'permission_denied' },
+      }),
+    ).toBe('Klasör okunamadı: erişim izni yok. Başka bir klasör seçin veya bu klasör için okuma izni verin.');
+    expect(
+      userMessageForError({
+        code: 'WORKSPACE_UNREADABLE',
+        message: 'does not exist',
+        details: { reason: 'not_found' },
+      }),
+    ).toBe('Klasör bulunamadı: taşınmış veya silinmiş olabilir. Başka bir klasör seçin.');
+    expect(userMessageForError({ code: 'WORKSPACE_UNREADABLE', message: 'io error' })).toBe(
+      'Klasör okunamadı: erişim izni yok. Başka bir klasör seçin veya bu klasör için okuma izni verin.',
+    );
+  });
+
+  it('never leaks the English diagnostic `message`', () => {
+    const english = 'Approval payload hash no longer matches.';
+    const message = userMessageForError({
+      code: 'INVALID_PARAMS',
+      message: english,
+      details: { field: 'sort' },
+    });
+    expect(message).not.toContain(english);
+    expect(message).not.toContain('Approval');
+    expect(message).toBe('İstek geçersiz. Alanları kontrol edip yeniden deneyin.');
+  });
+
+  it('handles KB_HTTP_<n> by prefix and falls back for unknown / retired UI-only codes', () => {
+    expect(userMessageForError({ code: 'KB_HTTP_503', message: 'Service Unavailable' })).toBe(
+      'Bilgi tabanı güncellenemedi (kaynak sunucu yanıt vermedi: HTTP 503). Son başarılı sürüm kullanılmaya devam ediyor.',
+    );
+    expect(userMessageForError({ code: 'SOMETHING_NEW', message: 'Internal english text' })).toBe(FALLBACK);
+    // Codes that only existed in the round-1 hand-written UI contract are gone.
+    for (const retired of [
+      'CONSENT_SAVE_FAILED',
+      'WORKSPACE_NOT_PROJECT_ROOT',
+      'SCAN_FAILED',
+      'FINDINGS_SESSION_NOT_FOUND',
+      'FINDINGS_LOAD_FAILED',
+      'INTERNAL',
+    ]) {
+      expect(userMessageForError({ code: retired, message: 'x' }), retired).toBe(FALLBACK);
+    }
+  });
+
+  it('keeps "temiz" and "güvenli" out of every dictionary entry', () => {
+    const codes = [...CANONICAL_CODES, 'KB_NETWORK', 'RULE_PACK_BAD_SIGNATURE', 'AI_AUTH_FAILED', 'AI_OFFLINE', 'APPROVAL_CONTEXT_CHANGED'];
+    for (const code of codes) {
+      const msg = userMessageForError({ code, message: 'diagnostic' }).toLocaleLowerCase('tr-TR');
+      expect(msg, code).not.toMatch(/\btemiz\b/);
+      expect(msg, code).not.toMatch(/güvenli/);
+    }
+  });
+});

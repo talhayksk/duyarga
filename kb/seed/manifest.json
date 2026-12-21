@@ -1,0 +1,43 @@
+{
+  "built_at": "2026-12-21T15:00:00.000Z",
+  "counts": {
+    "advisories": 2,
+    "epss": 1,
+    "kev": 0
+  },
+  "ecosystems": [
+    "NuGet",
+    "npm"
+  ],
+  "files": [
+    {
+      "bytes": 49152,
+      "path": "kb.db",
+      "sha256": "b0e3b399b4608636da25d2dd48aa3873cad30911c870b6004b647cbc8b40b89a"
+    }
+  ],
+  "generated_by": "crates/kbgen (cargo run -p kbgen)",
+  "kb_schema_version": 1,
+  "schema": "duyarga.kbseed/v1",
+  "sources": [
+    {
+      "fetched_at": "2026-12-21",
+      "licence": "CC-BY-4.0 (GHSA records)",
+      "name": "OSV / GitHub Advisory Database (subset, verified via api.osv.dev)",
+      "url": "https://api.osv.dev/v1/vulns/"
+    },
+    {
+      "fetched_at": "2026-12-21",
+      "licence": "FIRST EPSS (public data, attribution required)",
+      "name": "FIRST EPSS API",
+      "url": "https://api.first.org/data/v1/epss"
+    },
+    {
+      "fetched_at": null,
+      "licence": "CC0",
+      "name": "CISA KEV",
+      "url": "https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json"
+    }
+  ],
+  "version": "2026.12.21"
+}

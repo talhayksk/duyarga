@@ -1,0 +1,12 @@
+[package]
+name = "duyarga-store"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+duyarga-contract = { path = "../contract" }
+rusqlite = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+base64 = { workspace = true }

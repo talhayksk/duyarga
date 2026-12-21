@@ -1,0 +1,387 @@
+/* Shared component styles. Colour is never the only carrier of meaning:
+   badges pair an icon shape + text + border pattern. */
+
+/* ---------- Buttons ---------- */
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-2);
+  min-height: var(--target-min);
+  min-width: var(--target-min);
+  padding: var(--space-2) var(--space-4);
+  border-radius: var(--radius-md);
+  border: 1px solid transparent;
+  font-weight: 600;
+  font-size: var(--text-base);
+  cursor: pointer;
+  text-decoration: none;
+  transition: background-color 120ms ease;
+}
+
+.btn:disabled,
+.btn[aria-disabled='true'] {
+  cursor: not-allowed;
+}
+
+.btnPrimary {
+  background: var(--color-ink);
+  color: var(--color-paper);
+  border-color: var(--color-ink);
+}
+
+.btnPrimary:hover:not(:disabled) {
+  background: var(--color-ink-800);
+}
+
+.btnPrimary:disabled {
+  background: var(--color-mist);
+  color: var(--color-steel);
+  border-color: var(--color-border);
+}
+
+.btnSecondary {
+  background: var(--color-white);
+  color: var(--color-ink);
+  border-color: var(--color-border);
+}
+
+.btnSecondary:hover:not(:disabled) {
+  background: var(--color-mist);
+}
+
+.btnSecondary:disabled {
+  background: var(--color-paper);
+  color: var(--color-steel);
+  border-color: var(--color-border);
+  border-style: dashed;
+}
+
+.btnDanger {
+  background: var(--color-white);
+  color: var(--color-ink);
+  border-color: var(--color-ink);
+  border-width: 2px;
+}
+
+.btnDanger:hover:not(:disabled) {
+  background: var(--color-mist);
+}
+
+.btnLink {
+  min-height: var(--target-min);
+  padding: 0 var(--space-2);
+  background: transparent;
+  border: none;
+  color: var(--color-link);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  font-weight: 500;
+}
+
+.btnSmall {
+  min-height: var(--target-min);
+  padding: var(--space-1) var(--space-3);
+  font-size: var(--text-sm);
+}
+
+.btnRow {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-3);
+  align-items: center;
+}
+
+/* ---------- Badges (icon + text + border pattern) ---------- */
+.badge {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: 2px var(--space-2);
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--color-ink);
+  background: var(--color-white);
+  color: var(--color-ink);
+  font-size: var(--text-xs);
+  font-weight: 600;
+  line-height: 1.6;
+  white-space: nowrap;
+}
+
+.badgeIcon {
+  flex: none;
+}
+
+.sevCritical {
+  background: var(--color-ink);
+  color: var(--color-paper);
+  border: 2px solid var(--color-ink);
+}
+
+.sevHigh {
+  border: 2px solid var(--color-ink);
+}
+
+.sevMedium {
+  border: 1px solid var(--color-ink);
+}
+
+.sevLow {
+  border: 1px solid var(--color-border);
+  font-weight: 500;
+}
+
+.sevInfo {
+  border: 1px dashed var(--color-border);
+  font-weight: 500;
+}
+
+.sevUnknown {
+  border: 1px dashed var(--color-ink);
+  font-weight: 500;
+}
+
+.statusOpen {
+  border-style: solid;
+  border-color: var(--color-ink);
+}
+
+.statusUntouched {
+  border-style: dashed;
+}
+
+.statusRisk {
+  border-style: double;
+  border-width: 3px;
+  border-color: var(--color-ink);
+}
+
+.statusFixedUnverified {
+  border-style: dotted;
+  border-width: 2px;
+}
+
+.statusVerified {
+  border-width: 2px;
+  background: var(--color-ink);
+  color: var(--color-paper);
+}
+
+/* ---------- Feedback: error box, callout, empty state ---------- */
+.errorBox {
+  border: 2px solid var(--color-ink);
+  border-left-width: 6px;
+  border-radius: var(--radius-md);
+  background: var(--color-white);
+  padding: var(--space-4);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+.errorTitle {
+  font-size: var(--text-base);
+  font-weight: 600;
+}
+
+.callout {
+  border: 1px solid var(--color-border);
+  border-left-width: 4px;
+  border-radius: var(--radius-md);
+  background: var(--color-white);
+  padding: var(--space-3) var(--space-4);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.calloutInfo {
+  border-left-color: var(--color-ink);
+}
+
+.calloutWarning {
+  border-left-style: dashed;
+  border-left-width: 4px;
+  border-left-color: var(--color-ink);
+}
+
+.calloutLabel {
+  font-weight: 600;
+  font-size: var(--text-sm);
+}
+
+.emptyState {
+  border: 1px dashed var(--color-border);
+  border-radius: var(--radius-lg);
+  background: var(--color-white);
+  padding: var(--space-5);
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--space-3);
+}
+
+.emptyTitle {
+  font-size: var(--text-lg);
+  font-weight: 600;
+}
+
+/* ---------- Text field ---------- */
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+
+.fieldLabel {
+  font-weight: 600;
+  font-size: var(--text-sm);
+}
+
+.fieldHint {
+  font-size: var(--text-xs);
+  color: var(--color-text-secondary);
+}
+
+.input,
+.select {
+  min-height: var(--target-min);
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--color-white);
+  color: var(--color-ink);
+  max-width: 100%;
+}
+
+.select {
+  padding-right: var(--space-5);
+}
+
+/* ---------- Drawer (E-18) ---------- */
+.drawerOverlay {
+  position: fixed;
+  inset: 0;
+  z-index: 50;
+  background: rgba(14, 31, 38, 0.45);
+  display: flex;
+  justify-content: flex-end;
+}
+
+.drawerModal {
+  width: min(480px, 100vw);
+  height: 100%;
+  background: var(--color-white);
+  border-left: 1px solid var(--color-border);
+  box-shadow: -8px 0 24px rgba(14, 31, 38, 0.2);
+  outline: none;
+}
+
+.drawerDialog {
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  outline: none;
+}
+
+.drawerHeader {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--space-3);
+  padding: var(--space-4);
+  border-bottom: 1px solid var(--color-border);
+  background: var(--color-paper);
+}
+
+.drawerEyebrow {
+  font-size: var(--text-xs);
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--color-text-secondary);
+  margin-bottom: var(--space-1);
+}
+
+.drawerTitle {
+  font-size: var(--text-xl);
+  overflow-wrap: anywhere;
+}
+
+.drawerBody {
+  padding: var(--space-4);
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-5);
+  flex: 1 1 auto;
+}
+
+@media (max-width: 767px) {
+  .drawerModal {
+    width: 100vw;
+    border-left: none;
+  }
+}
+
+/* ---------- Screen heading and brand ---------- */
+.screenTitle {
+  font-size: var(--text-2xl);
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.brandLockup {
+  display: block;
+  flex: none;
+}
+
+/* ---------- Privacy notice blocks (E-01, E-06) ---------- */
+.privacyBlocks {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+}
+
+.privacyBlock {
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--color-white);
+  padding: var(--space-4);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.privacyBlockTitle {
+  font-size: var(--text-lg);
+  font-weight: 600;
+}
+
+.privacyBlockSubTitle {
+  font-size: var(--text-base);
+  font-weight: 600;
+}
+
+.bulletList {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding-left: var(--space-5);
+  list-style: disc;
+}
+
+/* ---------- Misc ---------- */
+.visuallySpaced {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+.mono {
+  font-family: var(--font-mono);
+}
+
+.muted {
+  color: var(--color-text-secondary);
+}

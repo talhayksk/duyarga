@@ -1,0 +1,4 @@
+{
+  "source_note": "CISA KEV feed is intentionally not bundled in the seed snapshot (the feed was not fetched in this build pass). No CVE in the bundled seed subset is known to be on the KEV list, and because the feed itself is absent every KEV lookup returns NULL (unknown) until a KB update adds KEV data.",
+  "entries": []
+}

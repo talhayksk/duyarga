@@ -1,0 +1,130 @@
+/**
+ * E-14 — Güvenlik ana ekranı, "Pasif tarama" sekmesi (#02).
+ * Empty state, last-scan card, KB status card, offline note. The active-test
+ * and package tabs are visibly disabled with "yakında" until later tickets.
+ */
+import { Tab, TabList, TabPanel, Tabs } from 'react-aria-components';
+import { useNavigate } from 'react-router-dom';
+import type { ScanSummary } from '../../ipc/contract';
+import {
+  formatLastScanLine,
+  kbCardLine,
+  rulePackLine,
+  rulePackViews,
+  type ShellData,
+} from '../../ipc/adapters';
+import { useStartScan } from '../../app/queries';
+import { useOffline } from '../../app/useOffline';
+import { UNSUPPORTED_SCAN_MESSAGE } from '../../domain/modules';
+import { useAppStore } from '../../state/appStore';
+import { Button } from '../../components/Button';
+import { EmptyState } from '../../components/Feedback';
+import { ScreenTitle } from '../../components/ScreenTitle';
+import styles from '../screens.module.css';
+
+export function SecurityScreen({ shell }: { shell: ShellData }) {
+  const navigate = useNavigate();
+  const offline = useOffline();
+  const setReportTarget = useAppStore((s) => s.setReportTarget);
+  const scanNotice = useAppStore((s) => s.scanNotice);
+  const { start } = useStartScan();
+
+  const unsupported = shell.activeWorkspace?.kind === 'unsupported';
+  const lastScan: ScanSummary | null = shell.lastScan;
+  const kb = shell.kb;
+  const rulePacks = rulePackLine(rulePackViews(kb));
+
+  function openReport(scan: ScanSummary) {
+    setReportTarget({ scanId: scan.scan_id, sessionId: scan.session_id });
+    navigate('/security/report');
+  }
+
+  return (
+    <div className={styles.page}>
+      <ScreenTitle>Güvenlik</ScreenTitle>
+
+      <Tabs defaultSelectedKey="passive" className={styles.stack}>
+        <TabList aria-label="Güvenlik sekmeleri" className={styles.tabList}>
+          <Tab id="passive" className={styles.tab}>
+            Pasif tarama
+          </Tab>
+          <Tab id="active" isDisabled className={styles.tab}>
+            Yetkili aktif test <span className={styles.soonTag}>yakında</span>
+          </Tab>
+          <Tab id="packages" isDisabled className={styles.tab}>
+            Sürüm ve paketler <span className={styles.soonTag}>yakında</span>
+          </Tab>
+        </TabList>
+
+        <TabPanel id="passive" className={styles.tabPanel}>
+          <div className={styles.stack}>
+            {scanNotice ? (
+              <p role="status" className={styles.noticeStatus}>
+                {scanNotice}
+              </p>
+            ) : null}
+
+            {unsupported ? (
+              <EmptyState
+                actions={
+                  <Button variant="primary" onClick={() => navigate('/onboarding/workspace')}>
+                    Başka klasör seç
+                  </Button>
+                }
+              >
+                <p className={styles.lead}>{UNSUPPORTED_SCAN_MESSAGE}</p>
+              </EmptyState>
+            ) : lastScan ? (
+              <section className={styles.card} aria-labelledby="last-scan-card-title">
+                <h2 id="last-scan-card-title" className={styles.cardTitle}>
+                  Son tarama
+                </h2>
+                <p className={styles.summaryHeadline}>{formatLastScanLine(lastScan)}</p>
+                <div className={styles.consentActions}>
+                  <Button variant="primary" onClick={() => openReport(lastScan)}>
+                    İnteraktif raporu aç
+                  </Button>
+                  <Button variant="secondary" onClick={() => void start()}>
+                    Yeniden tara
+                  </Button>
+                </div>
+              </section>
+            ) : (
+              <EmptyState
+                actions={
+                  <Button variant="primary" onClick={() => void start()}>
+                    Taramayı başlat
+                  </Button>
+                }
+              >
+                <p className={styles.lead}>
+                  Bu proje için henüz tarama yapılmadı. Pasif tarama kodu inceler, hiçbir ağ
+                  isteği göndermez; AI anahtarı olmadan çalışır.
+                </p>
+              </EmptyState>
+            )}
+
+            <section className={styles.card} aria-labelledby="kb-card-title">
+              <h2 id="kb-card-title" className={styles.cardTitle}>
+                Bilgi tabanı
+              </h2>
+              <p>{kbCardLine(kb)}</p>
+              <p>{rulePacks}</p>
+              {offline ? (
+                <p className={styles.muted}>
+                  Çevrimdışı: son kayıtlı bilgi tabanı ({kb.active_version}) kullanılacak.
+                </p>
+              ) : null}
+              <p className={styles.muted}>
+                Pasif tarama hiçbir ağ isteği göndermez; AI anahtarı olmadan çalışır.
+              </p>
+            </section>
+          </div>
+        </TabPanel>
+
+        <TabPanel id="active" className={styles.tabPanel} />
+        <TabPanel id="packages" className={styles.tabPanel} />
+      </Tabs>
+    </div>
+  );
+}

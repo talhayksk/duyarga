@@ -1,0 +1,11 @@
+{
+  "source_note": "FIRST EPSS API (https://api.first.org/data/v1/epss?cve=CVE-2020-8203) fetched 2026-12-21; the score itself is dated 2026-12-20.",
+  "scores": [
+    {
+      "cve": "CVE-2020-8203",
+      "epss": 0.05213,
+      "percentile": 0.92899,
+      "date": "2026-12-20"
+    }
+  ]
+}

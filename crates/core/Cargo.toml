@@ -1,0 +1,16 @@
+[package]
+name = "duyarga-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+duyarga-contract = { path = "../contract" }
+duyarga-store = { path = "../store" }
+duyarga-knowledge = { path = "../knowledge" }
+duyarga-scan = { path = "../scan" }
+serde = { workspace = true }
+serde_json = { workspace = true }
+uuid = { workspace = true }
+chrono = { workspace = true }
+sha2 = { workspace = true }

@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512" role="img" aria-label="Duyarga">
+  <!-- PWA maskable 512 master: full-bleed Mürekkep, symbol bbox 280 wide (54.7%), inscribed circle radius 198.7 < safe-zone 204.8 (80% of 512). -->
+<rect width="512" height="512" fill="#0E1F26"/>
+  <g transform="translate(256,256) scale(1.842) translate(-128,-148.5)">
+    <path fill="#F6F4EF" fill-rule="evenodd" d="M128 73 A76 76 0 1 0 128 225 A76 76 0 1 0 128 73 Z M128 86 A42 42 0 1 1 128 170 A42 42 0 1 1 128 86 Z"/>
+    <rect x="170" y="72" width="34" height="152" fill="#F6F4EF"/>
+    <circle cx="128" cy="149" r="18" fill="#F4B45F"/>
+  </g>
+</svg>

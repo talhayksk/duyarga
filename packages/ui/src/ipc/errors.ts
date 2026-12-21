@@ -1,0 +1,111 @@
+/**
+ * Error code -> Turkish user message dictionary (architecture §5.1, UX §8.5).
+ *
+ * Codes are the canonical UPPER_SNAKE values from `crates/contract`
+ * (`ErrorCode` in src/generated/ErrorCode.ts) plus the external-call codes
+ * defined by architecture §5.9 for later tickets. The English diagnostic
+ * `message` from the core is never rendered; only `code` and enumerated,
+ * UI-authored `details` fields are read.
+ */
+import type { ErrorCode } from './contract';
+
+/** Canonical + §5.9 external-call codes mapped to fixed Turkish copy. */
+const MESSAGES: Record<string, string> = {
+  /* --- canonical crates/contract ErrorCode values --- */
+  INVALID_REQUEST: 'İstek geçersiz. Alanları kontrol edip yeniden deneyin.',
+  INVALID_PARAMS: 'İstek geçersiz. Alanları kontrol edip yeniden deneyin.',
+  UNKNOWN_METHOD: 'Beklenmeyen bir hata oluştu. Yeniden deneyin.',
+  INTERNAL_ERROR: 'Beklenmeyen bir hata oluştu. Yeniden deneyin.',
+  DB_ERROR: 'Yerel veritabanı okunamadı veya yazılamadı. Yeniden deneyin.',
+  DB_WRITE_FAILED: 'Kayıt yazılamadı (disk dolu veya klasör izni yok). Diskte yer açıp yeniden deneyin.',
+  SCHEMA_MIGRATION_FAILED:
+    'Yerel veritabanı güncellenemedi. Uygulama açılamıyor; lütfen yeniden deneyin.',
+  SCHEMA_TOO_NEW: 'Yerel veritabanı bu uygulama sürümünden daha yeni. Uygulamayı güncelleyin.',
+  CONSENT_REQUIRED:
+    'Gizlilik onayı kaydı bulunamadı. Devam etmek için gizlilik bilgilendirmesini kabul edin.',
+  WORKSPACE_UNREADABLE:
+    'Klasör okunamadı: erişim izni yok. Başka bir klasör seçin veya bu klasör için okuma izni verin.',
+  WORKSPACE_NOT_FOUND: 'Klasör bulunamadı: taşınmış veya silinmiş olabilir. Başka bir klasör seçin.',
+  NO_ACTIVE_WORKSPACE: 'Henüz bir çalışma klasörü seçilmedi. Önce çalışma klasörünü seçin.',
+  SCAN_NOT_FOUND: 'Tarama kaydı bulunamadı.',
+  SCAN_ALREADY_RUNNING: 'Zaten sürmekte olan bir tarama var. Önce onu durdurun.',
+  SESSION_NOT_FOUND: 'Tarama oturumu yüklenemedi.',
+  FINDING_NOT_FOUND: 'Bulgu bulunamadı.',
+  CONSENT_NOT_FOUND: 'Onay kaydı bulunamadı.',
+  NOT_FOUND: 'İstenen kayıt bulunamadı.',
+  SETTING_UNKNOWN: 'Bilinmeyen ayar. Yeniden deneyin.',
+  KB_UNAVAILABLE: 'Bilgi tabanı açılamadı. Gömülü başlangıç sürümü kullanılamıyor.',
+  RULE_PACK_BAD_FORMAT:
+    'Kural paketi biçimi beklenenden farklı; reddedildi. Son başarılı sürüm korunuyor.',
+  OFFLINE:
+    'Çevrimdışısınız. Tarama, mevcut testleri çalıştırma ve rapor son kayıtlı bilgiyle çalışır; AI, aktif test, git/CI ve eklenti internet gerektirir.',
+  UNSUPPORTED: 'Bu işlem bu sürümde desteklenmiyor.',
+
+  /* --- architecture §5.9 external-call codes (later tickets) --- */
+  KB_NETWORK:
+    'Bilgi tabanı güncellenemedi (kaynak sunucuya ulaşılamadı). Son başarılı sürüm kullanılmaya devam ediyor.',
+  KB_BAD_FORMAT:
+    'Bilgi tabanı güncellenemedi (veri biçimi beklenenden farklı). Son başarılı sürüm kullanılmaya devam ediyor.',
+  RULE_PACK_BAD_SIGNATURE:
+    'Kural paketi doğrulanamadı (imza uyuşmuyor); reddedildi. Son başarılı sürüm korunuyor.',
+  RULE_PACK_NETWORK:
+    'Kural paketi güncellenemedi (kaynak sunucuya ulaşılamadı). Son başarılı sürüm korunuyor.',
+  REGISTRY_NETWORK:
+    'Paket kaynağına ulaşılamadı. Güncelleme doğrulanmadı; geri dönerek güncelleme öncesi duruma geçebilirsiniz.',
+  REGISTRY_NOT_FOUND: 'Paket kaynağında paket bulunamadı.',
+  AI_KEY_MISSING:
+    'Bu işlem AI anahtarı gerektirir. Tespit, tarama, mevcut testleri çalıştırma ve envanter AI olmadan çalışmaya devam eder.',
+  AI_AUTH_FAILED:
+    "AI sağlayıcısı yanıt vermedi (401: anahtar geçersiz). Bağlam gönderilmedi; dosyalarda değişiklik yok. AI bağlantınızı Ayarlar'dan yenileyin.",
+  AI_OFFLINE: 'AI sağlayıcısına ulaşılamadı (çevrimdışı). Bağlam gönderilmedi.',
+  AI_TIMEOUT:
+    'AI sağlayıcısı zaman aşımına uğradı. Bağlam gönderildi; yanıt alınamadı. Yeniden deneyebilirsiniz.',
+  AI_RATE_LIMITED:
+    'AI sağlayıcısı istek sınırına ulaştı (429). Kısa bir süre sonra yeniden deneyin.',
+  AI_BAD_RESPONSE: 'AI sağlayıcısından beklenmeyen bir yanıt alındı. Yeniden deneyin.',
+  AI_CONTENT_FILTER: 'AI sağlayıcısı bu içeriği güvenlik filtresi nedeniyle reddetti.',
+  APPROVAL_CONTEXT_CHANGED:
+    'Onaylanacak içerik onaydan önce değişti. Güncel içerikle yeniden onaylayın.',
+  APPROVAL_CONFIRMATION_REQUIRED: 'Devam etmek için gerekli onay kutularını işaretleyin.',
+  APPROVAL_ALREADY_DECIDED: 'Bu onay zaten sonuçlandırıldı.',
+  GITHUB_NOT_CONNECTED: 'GitHub bağlı değil. Commit, push ve PR için GitHub bağlantısı gerekir.',
+  GITHUB_AUTH_FAILED:
+    'GitHub kimlik doğrulaması başarısız (belirteç süresi dolmuş). Commit ve push yapılmadı; çalışma alanınız değişmedi.',
+  GIT_AUTH_FAILED:
+    'Git kimlik doğrulaması başarısız. Commit ve push yapılmadı; çalışma alanınız değişmedi.',
+};
+
+const FALLBACK = 'Beklenmeyen bir hata oluştu. Yeniden deneyin.';
+
+/**
+ * Accepts an error code + details. A diagnostic `message` may be present on
+ * the input (it comes with the payload) but is deliberately never read.
+ */
+export interface ErrorLike {
+  code: ErrorCode | (string & {});
+  details?: unknown;
+  message?: string;
+}
+
+function readDetail(details: unknown, key: string): unknown {
+  if (typeof details !== 'object' || details === null) return undefined;
+  return (details as Record<string, unknown>)[key];
+}
+
+export function userMessageForError(error: ErrorLike): string {
+  const code = error.code;
+
+  if (code === 'WORKSPACE_UNREADABLE') {
+    // BE details.reason: 'not_found' | 'permission_denied' | 'unreadable'
+    const reason = readDetail(error.details, 'reason');
+    if (reason === 'not_found') return MESSAGES.WORKSPACE_NOT_FOUND as string;
+    return MESSAGES.WORKSPACE_UNREADABLE as string;
+  }
+
+  if (code.startsWith('KB_HTTP_')) {
+    const status = code.slice('KB_HTTP_'.length);
+    return `Bilgi tabanı güncellenemedi (kaynak sunucu yanıt vermedi: HTTP ${status}). Son başarılı sürüm kullanılmaya devam ediyor.`;
+  }
+
+  return MESSAGES[code] ?? FALLBACK;
+}

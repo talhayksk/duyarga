@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256" role="img" aria-label="Duyarga concept A: Odak">
+  <!-- Concept A "Odak" v1 — lowercase a as a sensing lens.
+       Bowl ring: outer R 76 / counter r 38, centre (128,149). Stem 38 wide, tangent right.
+       Core dot r 18 = sensor core inside the lens counter. -->
+  <g fill="#000000">
+    <path fill-rule="evenodd" d="M128 73 A76 76 0 1 0 128 225 A76 76 0 1 0 128 73 Z M128 111 A38 38 0 1 1 128 187 A38 38 0 1 1 128 111 Z"/>
+    <rect x="166" y="72" width="38" height="152"/>
+    <circle cx="128" cy="149" r="18"/>
+  </g>
+</svg>

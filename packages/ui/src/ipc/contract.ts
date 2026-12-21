@@ -1,0 +1,138 @@
+/**
+ * UI <-> core IPC contract glue.
+ *
+ * CANONICAL WIRE TYPES: `crates/contract` (Rust), exported by ts-rs into
+ * `src/generated/*.ts` (BE-owned, read-only — never edit that directory).
+ * This module re-exports the generated types and adds only the UI-side glue:
+ *  - the typed method map used by IpcClient (method -> params/result),
+ *  - the Transport seam (Tauri invoke bridge in the desktop shell, in-memory
+ *    mock in browser preview and tests),
+ *  - event name + event payload types (`evt.scan.progress`, `evt.scan.updated`,
+ *    `evt.findings.updated`).
+ *
+ * UI view-model transformations built on top of these wire shapes live in
+ * `src/ipc/adapters.ts`; components consume those view models.
+ */
+import {
+  EVENT_NAMES,
+  type AppBootstrap,
+  type AppInfo,
+  type ApiError,
+  type Consent,
+  type ConsentGrantParams,
+  type ConsentRevokeParams,
+  type ConsentsListResult,
+  type FindingDetail,
+  type FindingsCounts,
+  type FindingsCountsParams,
+  type FindingsGetParams,
+  type FindingsListParams,
+  type FindingsListResult,
+  type KbStatus,
+  type NoParams,
+  type RuntimeStopAllResult,
+  type ScanCancelResult,
+  type ScanIdParams,
+  type ScanListParams,
+  type ScanListResult,
+  type ScanStartParams,
+  type ScanStartResult,
+  type ScanSummary,
+  type SettingsGetParams,
+  type SettingsGetResult,
+  type Workspace,
+  type WorkspaceChooseResult,
+  type WorkspaceDetection,
+  type WorkspaceGetActiveResult,
+  type WorkspacePathParams,
+  type WorkspaceSetActiveParams,
+} from '../generated';
+
+export type * from '../generated';
+export {
+  CONTRACT_VERSION,
+  EVENT_NAMES,
+  PRIVACY_TEXT_ID,
+  PRIVACY_TEXT_VERSION,
+  TAURI_EVENT_CHANNEL,
+  TAURI_IPC_COMMAND,
+} from '../generated';
+
+/** UI-friendly aliases over the generated vocabulary names. */
+export type { Origin as FindingOrigin, Location as FindingLocation } from '../generated';
+
+/* ------------------------------------------------------------------ */
+/* Envelope (architecture §5.1)                                        */
+/* ------------------------------------------------------------------ */
+
+export type RequestId = string;
+
+export interface IpcRequest<P = Record<string, unknown>> {
+  id: RequestId;
+  method: string;
+  params: P;
+}
+
+export type IpcErrorPayload = ApiError;
+
+export interface IpcSuccess<R = unknown> {
+  id: RequestId;
+  result: R;
+}
+
+export interface IpcFailure {
+  id: RequestId;
+  error: ApiError;
+}
+
+export type IpcResponse<R = unknown> = IpcSuccess<R> | IpcFailure;
+
+/* ------------------------------------------------------------------ */
+/* Transport seam and events                                           */
+/* ------------------------------------------------------------------ */
+
+export type EventListener = (event: string, payload: unknown) => void;
+
+/**
+ * Transport seam between the UI and the core.
+ *  - `TauriTransport` sends the envelope through Tauri `invoke(TAURI_IPC_COMMAND, { request })`
+ *    and receives `{name, payload}` events on `TAURI_EVENT_CHANNEL`.
+ *  - `MockTransport` is the in-memory BE-shaped stand-in for browser preview and tests.
+ * Both return identical generated wire payloads.
+ */
+export interface Transport {
+  /** Sends the request envelope and resolves the raw response envelope (or rejects with an ApiError-shaped value). */
+  call(request: IpcRequest): Promise<unknown>;
+  /** Subscribes to core -> UI events; returns an unsubscribe function. */
+  subscribe(listener: EventListener): () => void;
+}
+
+/** Core -> UI event names (from the generated barrel). */
+export const EVENTS = EVENT_NAMES;
+
+/* ------------------------------------------------------------------ */
+/* Method registry (compile-time map used by IpcClient)                */
+/* ------------------------------------------------------------------ */
+
+export interface MethodMap {
+  'app.info': { params: NoParams; result: AppInfo };
+  'app.bootstrap': { params: NoParams; result: AppBootstrap };
+  'consents.list': { params: NoParams; result: ConsentsListResult };
+  'consents.grant': { params: ConsentGrantParams; result: Consent };
+  'consents.revoke': { params: ConsentRevokeParams; result: Consent };
+  'workspace.detect': { params: WorkspacePathParams; result: WorkspaceDetection };
+  'workspace.choose': { params: WorkspacePathParams; result: WorkspaceChooseResult };
+  'workspace.setActive': { params: WorkspaceSetActiveParams; result: Workspace };
+  'workspace.getActive': { params: NoParams; result: WorkspaceGetActiveResult };
+  'settings.get': { params: SettingsGetParams; result: SettingsGetResult };
+  'kb.status': { params: NoParams; result: KbStatus };
+  'scan.start': { params: ScanStartParams; result: ScanStartResult };
+  'scan.cancel': { params: ScanIdParams; result: ScanCancelResult };
+  'scan.get': { params: ScanIdParams; result: ScanSummary };
+  'scan.summary': { params: ScanIdParams; result: ScanSummary };
+  'scan.list': { params: ScanListParams; result: ScanListResult };
+  'findings.list': { params: FindingsListParams; result: FindingsListResult };
+  'findings.get': { params: FindingsGetParams; result: FindingDetail };
+  'findings.counts': { params: FindingsCountsParams; result: FindingsCounts };
+  'runtime.stopAll': { params: NoParams; result: RuntimeStopAllResult };
+}

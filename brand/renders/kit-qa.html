@@ -1,0 +1,88 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><style>
+  html,body{margin:0;padding:0;background:#fff;font:13px/1.35 "Segoe UI",Arial,sans-serif;color:#111;}
+  .sheet{width:1400px;padding:22px 34px;box-sizing:border-box;}
+  h2{margin:0 0 4px;font-size:18px;}
+  .sub{color:#52646C;font-size:12px;margin-bottom:10px;}
+  h3{margin:20px 0 8px;font-size:12px;font-weight:700;letter-spacing:.04em;text-transform:uppercase;color:#52646C;}
+  .row{display:flex;align-items:flex-end;gap:18px;flex-wrap:nowrap;}
+  .cell{display:flex;flex-direction:column;align-items:center;gap:4px;}
+  .cell span{font-size:11px;color:#52646C;}
+  img{display:block;}
+  .px{image-rendering:pixelated;}
+  .inv{filter:invert(1);}
+  .paper{background:#F6F4EF;border-radius:12px;padding:16px 20px;}
+  .ink{background:#0E1F26;border-radius:12px;padding:16px 20px;}
+  .ink span{color:#A9B9BF;}
+  .strip-l{background:#ECECEC;border-radius:8px;padding:10px 16px;display:flex;align-items:center;gap:18px;}
+  .strip-d{background:#22262A;border-radius:8px;padding:10px 16px;display:flex;align-items:center;gap:18px;}
+  .strip-d span{color:#bbb;}
+  .sep{width:22px;}
+</style></head><body>
+<div class="sheet">
+  <h2>Duyarga — kit QA sayfası (gerçek boyutlar)</h2>
+  <div class="sub">Tüm görseller brand/final altındaki PNG/SVG dosyalarından doğrudan yüklenir; 1:1 piksel.</div>
+
+  <h3>1 · Uygulama ikonu — gerçek boyutlar (icon-small ≤ 32–48; icon-square ≥ 48) + 16/32 nearest zoom</h3>
+  <div class="row">
+    <div class="cell"><img src="../final/icons/linux/duyarga-16.png" width="16" height="16"><span>16</span></div>
+    <div class="cell"><img src="../final/icons/linux/duyarga-24.png" width="24" height="24"><span>24</span></div>
+    <div class="cell"><img src="../final/icons/linux/duyarga-32.png" width="32" height="32"><span>32</span></div>
+    <div class="cell"><img src="../final/icons/linux/duyarga-48.png" width="48" height="48"><span>48</span></div>
+    <div class="cell"><img src="../final/icons/linux/duyarga-64.png" width="64" height="64"><span>64</span></div>
+    <div class="cell"><img src="../final/icons/linux/duyarga-128.png" width="128" height="128"><span>128</span></div>
+    <div class="cell"><img src="../final/icons/icon-192.png" width="192" height="192"><span>192</span></div>
+    <div class="sep"></div>
+    <div class="cell"><img class="px" src="../final/icons/linux/duyarga-16.png" width="128" height="128"><span>16 ×8</span></div>
+    <div class="cell"><img class="px" src="../final/icons/linux/duyarga-32.png" width="128" height="128"><span>32 ×4</span></div>
+    <div class="sep"></div>
+    <div class="cell"><img src="../final/icons/apple-touch-icon.png" width="112" height="112"><span>apple 180 (ölçekli)</span></div>
+    <div class="cell"><img src="../final/icons/icon-maskable-512.png" width="112" height="112"><span>maskable 512</span></div>
+  </div>
+
+  <h3>2 · Menü çubuğu / tepsi template simgesi — açık ve koyu çubukta 16 · 18 · 22 px (+ 32/36/44 @2x) ve 16 ×8 zoom</h3>
+  <div class="row">
+    <div class="strip-l">
+      <div class="cell"><img src="../final/menubar/duyargaTemplate-16.png" width="16" height="16"><span>16</span></div>
+      <div class="cell"><img src="../final/menubar/duyargaTemplate-18.png" width="18" height="18"><span>18</span></div>
+      <div class="cell"><img src="../final/menubar/duyargaTemplate-22.png" width="22" height="22"><span>22</span></div>
+      <div class="cell"><img src="../final/menubar/duyargaTemplate-32.png" width="32" height="32"><span>32</span></div>
+    </div>
+    <div class="strip-d">
+      <div class="cell"><img class="inv" src="../final/menubar/duyargaTemplate-16.png" width="16" height="16"><span>16</span></div>
+      <div class="cell"><img class="inv" src="../final/menubar/duyargaTemplate-18.png" width="18" height="18"><span>18</span></div>
+      <div class="cell"><img class="inv" src="../final/menubar/duyargaTemplate-22.png" width="22" height="22"><span>22</span></div>
+      <div class="cell"><img class="inv" src="../final/menubar/duyargaTemplate-32.png" width="32" height="32"><span>32</span></div>
+    </div>
+    <div class="cell"><img class="px" src="../final/menubar/duyargaTemplate-16.png" width="128" height="128"><span>16 ×8</span></div>
+    <div class="cell"><img class="px" src="../final/menubar/duyargaTemplate-22.png" width="132" height="132"><span>22 ×6</span></div>
+  </div>
+
+  <h3>3 · 16 px kesiti: standart simge vs küçük boy kesiti (8× nearest zoom, 16 px gerçek boy)</h3>
+  <div class="row">
+    <div class="cell"><img src="../final/png/duyarga-symbol-brand-16.png" width="16" height="16"><span>küçük kesit 16 (final)</span></div>
+    <div class="cell"><img class="px" src="../final/png/duyarga-symbol-brand-16.png" width="128" height="128"><span>küçük kesit 16 ×8</span></div>
+    <div class="sep"></div>
+    <div class="cell"><img src="../renders/../final/svg/duyarga-symbol-brand.svg" width="16" height="16"><span>standart kesit 16 (kullanılmaz)</span></div>
+    <div class="cell"><img class="px" src="../final/svg/duyarga-symbol-brand.svg" width="128" height="128"><span>standart 16 ×8</span></div>
+    <div class="sep"></div>
+    <div class="cell"><img src="../final/png/duyarga-symbol-brand-24.png" width="24" height="24"><span>küçük kesit 24</span></div>
+    <div class="cell"><img class="px" src="../final/png/duyarga-symbol-brand-24.png" width="144" height="144"><span>24 ×6</span></div>
+  </div>
+
+  <h3>4 · Lockup'lar (marka renkli, açık ve koyu zemin) + yalnız simge ve sözcük markası küçük boy</h3>
+  <div class="row">
+    <div class="paper"><img src="../final/png/duyarga-lockup-horizontal-brand-1004.png" width="620" height="158"><div class="cell"><span>yatay kilitleme — açık zemin (Kâğıt)</span></div></div>
+    <div class="ink"><img src="../final/png/duyarga-lockup-horizontal-brand-reversed-1004.png" width="620" height="158"><div class="cell"><span>yatay kilitleme — koyu zemin (Mürekkep)</span></div></div>
+  </div>
+  <div class="row" style="margin-top:14px">
+    <div class="paper"><img src="../final/png/duyarga-lockup-stacked-brand-680.png" width="280" height="177"><div class="cell"><span>dikey kilitleme</span></div></div>
+    <div class="ink"><img src="../final/png/duyarga-lockup-stacked-brand-reversed-680.png" width="280" height="177"><div class="cell"><span>dikey kilitleme — koyu</span></div></div>
+    <div class="paper"><img src="../final/png/duyarga-symbol-brand-256.png" width="96" height="96"><div class="cell"><span>simge (marka)</span></div></div>
+    <div class="ink"><img src="../final/png/duyarga-symbol-brand-reversed-256.png" width="96" height="96"><div class="cell"><span>simge — koyu</span></div></div>
+    <div class="cell"><img src="../final/png/duyarga-symbol-mono-512.png" width="96" height="96"><span>simge tek renk (Mürekkep)</span></div>
+    <div class="cell"><img src="../final/png/duyarga-symbol-small-black-16.png" width="16" height="16"><span>simge küçük kesit 16</span></div>
+    <div class="cell"><img src="../final/svg/duyarga-wordmark-brand.svg" width="195" height="60"><span>sözcük markası 195 px (alt sınır)</span></div>
+  </div>
+</div>
+</body></html>

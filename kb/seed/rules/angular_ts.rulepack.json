@@ -1,0 +1,126 @@
+{
+  "schema": "duyarga.rulepack/v1",
+  "pack_id": "angular_ts",
+  "version": "2026.12.1",
+  "language": "typescript",
+  "engine_min_version": "1.0.0",
+  "released_at": "2026-12-21",
+  "rules": [
+    {
+      "id": "DUY-NG-001",
+      "title": "DOM XSS: güvenilmeyen HTML bağlama",
+      "cwe": "CWE-79",
+      "cwe_title": "Improper Neutralization of Input During Web Page Generation ('Cross-site Scripting')",
+      "severity": "high",
+      "category": "xss",
+      "confidence": "high",
+      "query": [
+        "(call_expression function: (member_expression property: (property_identifier) @prop) arguments: (arguments) @args) @node",
+        "(assignment_expression left: (member_expression property: (property_identifier) @prop)) @node"
+      ],
+      "predicates": [
+        {
+          "on": "@prop",
+          "kind": "text_matches",
+          "pattern": "^(?:bypassSecurityTrust(?:Html|Style|Script|Url|ResourceUrl)|write|innerHTML)$"
+        },
+        {
+          "on": "@node",
+          "kind": "text_matches",
+          "pattern": "bypassSecurityTrust|document\\s*\\.\\s*write\\s*\\(|\\.innerHTML\\s*="
+        }
+      ],
+      "message": "Angular DOM API'si (bypassSecurityTrust*, innerHTML, document.write) kaçış olmadan HTML yazıyor.",
+      "why": "Angular normalde değerleri kaçışlar; bypassSecurityTrust* ve doğrudan innerHTML/document.write kullanımı bu korumayı kaldırır ve XSS'e yol açar (CWE-79).",
+      "fix_guidance": {
+        "summary": "Kullanıcı girdisini şablon bağlamasıyla ({{ }} / [textContent]) yazdırın; zorunluysa DomSanitizer.sanitize kullanın.",
+        "steps": [
+          "bypassSecurityTrustHtml/Style/Script/Url çağrılarını kaldırın.",
+          "innerHTML yerine [innerHTML] ile Angular'ın etki alanı temizleyicisini kullanın veya [textContent] yazdırın.",
+          "document.write yerine DOM API'leriyle metin düğümü oluşturun."
+        ],
+        "safe_example": "this.sanitizer.sanitize(SecurityContext.HTML, value)"
+      },
+      "references": [
+        "https://angular.dev/best-practices/security"
+      ],
+      "tags": ["xss", "dom"]
+    },
+    {
+      "id": "DUY-NG-002",
+      "title": "Prototype pollution: kullanıcı girdisiyle derin birleştirme",
+      "cwe": "CWE-1321",
+      "cwe_title": "Improperly Controlled Modification of Object Prototype Attributes ('Prototype Pollution')",
+      "severity": "high",
+      "category": "prototype_pollution",
+      "confidence": "medium",
+      "query": "(call_expression function: (member_expression object: (identifier) @obj property: (property_identifier) @prop) arguments: (arguments) @args) @node",
+      "predicates": [
+        {
+          "on": "@obj",
+          "kind": "text_matches",
+          "pattern": "^(?:Object|_|lodash|jQuery|\\$)$"
+        },
+        {
+          "on": "@prop",
+          "kind": "text_matches",
+          "pattern": "^(?:assign|extend|merge|defaultsDeep)$"
+        },
+        {
+          "on": "@args",
+          "kind": "text_matches",
+          "pattern": "^\\s*\\(\\s*(?:\\{\\s*\\}\\s*,\\s*[A-Za-z_$]|true\\s*,|[A-Za-z_$][\\w$.]*\\s*,\\s*[A-Za-z_$])"
+        }
+      ],
+      "message": "Kullanıcıdan gelen nesne Object.assign({}, ...), jQuery.extend(true, ...) veya _.merge ile hedefe kopyalanıyor; __proto__ / constructor.prototype kirlenebilir.",
+      "why": "Derin birleştirme ve geniş kopyalama, girdideki __proto__/constructor.prototype anahtarlarını hedefin prototipine taşıyabilir; bu tüm nesneleri etkiler ve bazı durumlarda kod yürütmeye yol açar (CWE-1321).",
+      "fix_guidance": {
+        "summary": "Kullanıcı girdisini derin birleştirme ile kopyalamayın; yalnız izin verilen anahtarları açıkça kopyalayın veya Object.create(null) kullanın.",
+        "steps": [
+          "Object.assign({}, userInput) / $.extend(true, ...) / _.merge çağrılarını kaldırın.",
+          "Girdiyi bir allowlist ile alan alan kopyalayın; __proto__, constructor ve prototype anahtarlarını reddedin.",
+          "Gerekirse şema doğrulaması (ör. zod/JSON Schema) kullanın."
+        ],
+        "safe_example": "const copy = { id: userInput.id, name: userInput.name };"
+      },
+      "references": [
+        "https://owasp.org/www-community/vulnerabilities/Prototype_Pollution"
+      ],
+      "tags": ["prototype-pollution"]
+    },
+    {
+      "id": "DUY-NG-004",
+      "title": "Dinamik kod çalıştırma: eval / new Function",
+      "cwe": "CWE-95",
+      "cwe_title": "Improper Neutralization of Directives in Dynamically Evaluated Code ('Eval Injection')",
+      "severity": "high",
+      "category": "code_injection",
+      "confidence": "high",
+      "query": [
+        "(call_expression function: (identifier) @callee) @node",
+        "(new_expression constructor: (identifier) @callee) @node"
+      ],
+      "predicates": [
+        {
+          "on": "@callee",
+          "kind": "text_matches",
+          "pattern": "^(?:eval|Function)$"
+        }
+      ],
+      "message": "eval(...) veya new Function(...) ile dize çalışma zamanında kod olarak yürütülüyor.",
+      "why": "Girdinin bir kısmı kullanıcıdan geliyorsa saldırgan rastgele JavaScript çalıştırabilir; ayrıca CSP ve statik analiz devre dışı kalır (CWE-95).",
+      "fix_guidance": {
+        "summary": "eval / new Function yerine açık ayrıştırma (JSON.parse) veya sabit bir işlem tablosu kullanın.",
+        "steps": [
+          "eval(...) ve new Function(...) çağrılarını kaldırın.",
+          "Veri biçimlendirme için JSON.parse, hesaplama için sabit fonksiyon haritası kullanın."
+        ],
+        "safe_example": "const config = JSON.parse(text);"
+      },
+      "references": [
+        "https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/eval"
+      ],
+      "tags": ["code-injection", "eval"]
+    }
+  ]
+}

@@ -1,0 +1,158 @@
+//! Forward-only schema migrations with a pre-migration backup (architecture §4.7).
+//!
+//! Each migration runs in its own `BEGIN IMMEDIATE` transaction and is recorded
+//! in `schema_migrations`. Before the first pending migration is applied to a
+//! non-empty database, a copy of the database is written to
+//! `<db_dir>/backups/duyarga-pre-<from>-<ts>.db` (only the two newest backups
+//! are kept). Rollback story: application updates are forward-only; an older
+//! build refuses a newer schema with `SCHEMA_TOO_NEW`; restoring requires
+//! manually copying a backup file back (documented, no automatic downgrade).
+
+use crate::error::{StoreError, StoreErrorKind};
+use rusqlite::{params, Connection, TransactionBehavior};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+pub struct Migration {
+    pub version: u32,
+    pub name: &'static str,
+    pub sql: &'static str,
+}
+
+pub const MIGRATIONS: &[Migration] = &[
+    Migration {
+        version: 1,
+        name: "core_onboarding",
+        sql: include_str!("../migrations/0001_core_onboarding.sql"),
+    },
+    Migration {
+        version: 2,
+        name: "module_a_scan",
+        sql: include_str!("../migrations/0002_module_a_scan.sql"),
+    },
+];
+
+pub const LATEST_SCHEMA_VERSION: u32 = 2;
+pub const BACKUP_KEEP: usize = 2;
+
+pub fn latest_version(migrations: &[Migration]) -> u32 {
+    migrations.iter().map(|m| m.version).max().unwrap_or(0)
+}
+
+fn ensure_migrations_table(conn: &Connection) -> Result<(), StoreError> {
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS schema_migrations (
+           version    INTEGER PRIMARY KEY,
+           name       TEXT NOT NULL,
+           applied_at TEXT NOT NULL
+         );",
+    )
+    .map_err(|e| StoreError::new(StoreErrorKind::SchemaMigrationFailed, e.to_string()))
+}
+
+pub fn current_version(conn: &Connection) -> Result<u32, StoreError> {
+    ensure_migrations_table(conn)?;
+    let version: Option<u32> = conn
+        .query_row("SELECT MAX(version) FROM schema_migrations", [], |row| {
+            row.get(0)
+        })
+        .map_err(|e| StoreError::new(StoreErrorKind::SchemaMigrationFailed, e.to_string()))?;
+    Ok(version.unwrap_or(0))
+}
+
+pub fn backup_dir(db_path: &Path) -> PathBuf {
+    db_path
+        .parent()
+        .map(|p| p.join("backups"))
+        .unwrap_or_else(|| PathBuf::from("backups"))
+}
+
+/// `2026-12-21T15:00:00.123Z` -> `20261221T150000123Z`
+fn compact_ts(ts: &str) -> String {
+    ts.chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .collect::<String>()
+}
+
+pub fn backup_database(conn: &Connection, dest: &Path) -> Result<(), StoreError> {
+    let mut dest_conn = Connection::open(dest).map_err(StoreError::db)?;
+    let backup = rusqlite::backup::Backup::new(conn, &mut dest_conn).map_err(StoreError::db)?;
+    backup
+        .run_to_completion(64, Duration::from_millis(0), None)
+        .map_err(StoreError::db)?;
+    Ok(())
+}
+
+pub fn prune_backups(dir: &Path, keep: usize) -> Result<(), StoreError> {
+    let mut names: Vec<(String, PathBuf)> = Vec::new();
+    for entry in fs::read_dir(dir).map_err(StoreError::db)? {
+        let entry = entry.map_err(StoreError::db)?;
+        let name = entry.file_name().to_string_lossy().to_string();
+        if name.starts_with("duyarga-pre-") && name.ends_with(".db") {
+            names.push((name, entry.path()));
+        }
+    }
+    names.sort();
+    while names.len() > keep {
+        let (_, path) = names.remove(0);
+        let _ = fs::remove_file(path);
+    }
+    Ok(())
+}
+
+/// Applies every pending migration. Returns the resulting schema version.
+pub fn run_migrations(
+    conn: &mut Connection,
+    db_path: &Path,
+    migrations: &[Migration],
+    now: &str,
+) -> Result<u32, StoreError> {
+    let latest = latest_version(migrations);
+    let current = current_version(conn)?;
+    if current > latest {
+        return Err(StoreError::schema_too_new(current, latest));
+    }
+    let pending: Vec<&Migration> = migrations
+        .iter()
+        .filter(|m| m.version > current)
+        .collect();
+    if pending.is_empty() {
+        return Ok(current);
+    }
+
+    if current > 0 {
+        let backups = backup_dir(db_path);
+        fs::create_dir_all(&backups).map_err(StoreError::db)?;
+        conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")
+            .map_err(StoreError::db)?;
+        let dest = backups.join(format!(
+            "duyarga-pre-{}-{}.db",
+            current,
+            compact_ts(now)
+        ));
+        backup_database(conn, &dest)?;
+        prune_backups(&backups, BACKUP_KEEP)?;
+    }
+
+    for migration in pending {
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|e| StoreError::migration(e.to_string()))?;
+        tx.execute_batch(migration.sql)
+            .map_err(|e| {
+                StoreError::migration(format!(
+                    "migration {} ({}) failed: {}",
+                    migration.version, migration.name, e
+                ))
+            })?;
+        tx.execute(
+            "INSERT INTO schema_migrations (version, name, applied_at) VALUES (?1, ?2, ?3)",
+            params![migration.version, migration.name, now],
+        )
+        .map_err(|e| StoreError::migration(e.to_string()))?;
+        tx.commit()
+            .map_err(|e| StoreError::migration(e.to_string()))?;
+    }
+    Ok(latest)
+}

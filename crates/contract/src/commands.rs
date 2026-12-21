@@ -1,0 +1,587 @@
+//! Command DTOs for the build-pass scope (#01 onboarding + #02 passive scan).
+//! Field names are snake_case on the wire (architecture §5.10).
+//!
+//! Every public type also derives `ts_rs::TS` + `#[ts(export)]`: running
+//! `cargo test -p duyarga-contract` writes the TypeScript mirror into
+//! `packages/ui/src/generated/` (`TS_RS_EXPORT_DIR` in `.cargo/config.toml`).
+//! 64-bit integers are annotated as `number` (JSON numbers), JSON `Value`
+//! fields as `unknown` / `Record<string, unknown>`, and fields that the core
+//! omits when absent (`skip_serializing_if` / `serde(default)`) as optional.
+
+use crate::finding::{DependencyInfo, FixGuidance, Location};
+use crate::vocab::{
+    Confidence, ConsentKind, FindingStatus, ModuleStatus, Origin, ScanKind, ScanStatus, ScanTrigger,
+    Severity, WorkspaceKind,
+};
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
+use std::collections::BTreeMap;
+use ts_rs::TS;
+
+// ---------------------------------------------------------------------------
+// app.*
+// ---------------------------------------------------------------------------
+
+/// Result of `app.info`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct AppInfo {
+    pub app_version: String,
+    pub contract_version: u32,
+    pub db_schema: u32,
+    pub platform: String,
+}
+
+/// AI status summary shown in bootstrap. AI is not connected in this build pass.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct AiSummary {
+    pub connected: bool,
+    pub provider: Option<String>,
+}
+
+/// Module D summary: device-level monitoring, disabled by default, not part of
+/// the build-pass scope.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct DSummary {
+    /// `disabled` | `enabling` | `enabled` | `stopping` | `error`
+    pub state: String,
+    /// Whether the D service can be enabled from this build.
+    pub available: bool,
+    /// Stable reason code for the UI copy: `device_level_disabled_by_default`.
+    pub reason_code: String,
+}
+
+/// Result of `app.bootstrap` (shape of the command, not yet the complete object).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct AppBootstrap {
+    pub app: AppInfo,
+    pub consent_required: bool,
+    pub privacy_consent: Option<Consent>,
+    pub active_workspace: Option<Workspace>,
+    pub kb: KbStatus,
+    pub ai: AiSummary,
+    pub d: DSummary,
+    /// Privacy statement identity the onboarding consent must reference.
+    pub privacy_text_id: String,
+    pub privacy_text_version: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default, TS)]
+#[ts(export)]
+pub struct NoParams {}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default, TS)]
+#[ts(export)]
+#[serde(deny_unknown_fields)]
+pub struct ScanListParams {
+    #[serde(default)]
+    #[ts(optional)]
+    pub limit: Option<u32>,
+    #[serde(default)]
+    #[ts(optional)]
+    pub cursor: Option<String>,
+}
+
+// ---------------------------------------------------------------------------
+// consents.*
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct Consent {
+    pub id: String,
+    pub kind: ConsentKind,
+    pub text_id: String,
+    pub text_version: String,
+    pub text_sha256: String,
+    pub subject_label: String,
+    pub granted: bool,
+    pub granted_at: String,
+    pub revoked_at: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct ConsentsListResult {
+    pub items: Vec<Consent>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+#[serde(deny_unknown_fields)]
+pub struct ConsentGrantParams {
+    pub kind: ConsentKind,
+    pub text_id: String,
+    pub text_version: String,
+    pub text_sha256: String,
+    pub subject_label: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+#[serde(deny_unknown_fields)]
+pub struct ConsentRevokeParams {
+    pub id: String,
+}
+
+// ---------------------------------------------------------------------------
+// workspace.*
+// ---------------------------------------------------------------------------
+
+/// Persisted workspace row (architecture §4.2 `workspaces`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct Workspace {
+    pub id: String,
+    pub name: String,
+    pub path: String,
+    pub kind: WorkspaceKind,
+    pub dotnet_tfm: Option<String>,
+    pub dotnet_sdk_pin: Option<String>,
+    pub angular_version: Option<String>,
+    pub is_git_repo: bool,
+    pub git_remote_url: Option<String>,
+    pub git_remote_provider: Option<String>,
+    pub git_default_branch: Option<String>,
+    pub last_opened_at: Option<String>,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+#[serde(deny_unknown_fields)]
+pub struct WorkspacePathParams {
+    pub path: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+#[serde(deny_unknown_fields)]
+pub struct WorkspaceSetActiveParams {
+    pub id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct WorkspaceGetActiveResult {
+    pub workspace: Option<Workspace>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct WorkspaceChooseResult {
+    pub workspace: Workspace,
+    pub detection: WorkspaceDetection,
+}
+
+/// A file skipped by the tree walk / scan limits (`files_skipped_json`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct SkippedFile {
+    pub path: String,
+    pub reason: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    #[ts(type = "number")]
+    pub bytes: Option<u64>,
+}
+
+/// Counts of files discovered in the workspace (E-03, E-16).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default, TS)]
+#[ts(export)]
+pub struct FileCounts {
+    /// Regular files found after directory exclusions (including skipped ones).
+    pub total: u32,
+    /// Files actually readable/processed (total - skipped).
+    pub scanned: u32,
+    pub dotnet: u32,
+    pub angular: u32,
+    /// Text/config files that belong to neither language (json, xml, md, …).
+    pub other: u32,
+    /// Files of a language/technology outside the supported set (e.g. Python).
+    pub unsupported: u32,
+    pub skipped: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct UnsupportedGroup {
+    /// Stable language key, e.g. `python`, `go`, `java`.
+    pub language: String,
+    pub extensions: Vec<String>,
+    pub file_count: u32,
+    /// Fixed UI label required by the acceptance criteria.
+    pub label: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct DetectionNote {
+    /// Stable code, e.g. `DOTNET_EOL`, `ANGULAR_UNSUPPORTED_VERSION`.
+    pub code: String,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct DotnetDetection {
+    pub tfms: Vec<String>,
+    pub sdk_pin: Option<String>,
+    pub project_count: u32,
+    pub project_paths: Vec<String>,
+    pub web_sdk: bool,
+    pub package_count: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct AngularDetection {
+    pub angular_version: Option<String>,
+    pub major: Option<u32>,
+    pub has_angular_json: bool,
+    pub has_lockfile: bool,
+    pub package_count: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct ModuleCard {
+    pub status: ModuleStatus,
+    /// Data for the UI copy (e.g. `owner/repo` for C, reason code otherwise).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub detail: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct ModulesAvailability {
+    pub a: ModuleCard,
+    pub b: ModuleCard,
+    pub c: ModuleCard,
+    pub d: ModuleCard,
+}
+
+/// Result of `workspace.detect` (read-only) and part of `workspace.choose`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct WorkspaceDetection {
+    pub path: String,
+    pub name: String,
+    pub kind: WorkspaceKind,
+    /// Detected build signals (relative paths, package hints).
+    pub signals: Vec<String>,
+    pub dotnet: Option<DotnetDetection>,
+    pub angular: Option<AngularDetection>,
+    pub counts: FileCounts,
+    pub unsupported: Vec<UnsupportedGroup>,
+    pub notes: Vec<DetectionNote>,
+    pub skipped: Vec<SkippedFile>,
+    pub is_git_repo: bool,
+    pub git_remote_url: Option<String>,
+    pub git_remote_provider: Option<String>,
+    pub git_default_branch: Option<String>,
+    pub modules: ModulesAvailability,
+    /// Set when this path is already saved as a workspace.
+    pub saved_workspace_id: Option<String>,
+}
+
+// ---------------------------------------------------------------------------
+// settings.*
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default, TS)]
+#[ts(export)]
+#[serde(deny_unknown_fields)]
+pub struct SettingsGetParams {
+    #[serde(default)]
+    #[ts(optional)]
+    pub keys: Option<Vec<String>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct SettingsGetResult {
+    #[ts(type = "Record<string, unknown>")]
+    pub values: Map<String, Value>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+#[serde(deny_unknown_fields)]
+pub struct SettingsSetParams {
+    pub key: String,
+    #[ts(type = "unknown")]
+    pub value: Value,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct SettingsSetResult {
+    pub key: String,
+    #[ts(type = "unknown")]
+    pub value: Value,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+#[serde(deny_unknown_fields)]
+pub struct SettingsSetManyParams {
+    #[ts(type = "Record<string, unknown>")]
+    pub values: Map<String, Value>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct SettingsSetManyResult {
+    pub keys: Vec<String>,
+    pub updated_at: String,
+}
+
+// ---------------------------------------------------------------------------
+// kb.*
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct KbCounts {
+    pub advisories: u32,
+    pub kev: u32,
+    pub epss: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct RulePackStatus {
+    pub pack_id: String,
+    pub version: String,
+    pub language: String,
+    pub rule_count: u32,
+    pub sha256: String,
+    pub signature_status: String,
+    pub state: String,
+    pub installed_at: String,
+    pub activated_at: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct KbStatus {
+    pub active_version: String,
+    pub built_at: String,
+    pub origin: String,
+    pub signature_status: String,
+    pub source_label: String,
+    pub ecosystems: Vec<String>,
+    pub counts: KbCounts,
+    pub rule_packs: Vec<RulePackStatus>,
+}
+
+// ---------------------------------------------------------------------------
+// scan.* and runtime.*
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+#[serde(deny_unknown_fields)]
+pub struct ScanStartParams {
+    #[serde(default)]
+    #[ts(optional)]
+    pub kind: Option<ScanKind>,
+    #[serde(default)]
+    #[ts(optional)]
+    pub session_id: Option<String>,
+    /// Finding ids being verified by a `rescan` (not supported in this build).
+    #[serde(default)]
+    #[ts(optional)]
+    pub parents: Option<Vec<String>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct ScanStartResult {
+    pub scan_id: String,
+    pub session_id: String,
+    pub status: ScanStatus,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+#[serde(deny_unknown_fields)]
+pub struct ScanIdParams {
+    pub scan_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct ScanCancelResult {
+    pub scan_id: String,
+    /// True when this call caused (or confirmed) the cancellation.
+    pub cancelled: bool,
+    pub status: ScanStatus,
+}
+
+/// Result of `scan.get` and `scan.summary`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct ScanSummary {
+    pub scan_id: String,
+    pub session_id: String,
+    pub workspace_id: String,
+    pub kind: ScanKind,
+    pub trigger: ScanTrigger,
+    pub status: ScanStatus,
+    pub started_at: String,
+    pub finished_at: Option<String>,
+    #[ts(type = "number | null")]
+    pub duration_ms: Option<u64>,
+    pub files_total: Option<u32>,
+    pub files_scanned: Option<u32>,
+    pub files_skipped: Vec<SkippedFile>,
+    pub kb_snapshot_version: String,
+    pub rule_pack_versions: BTreeMap<String, String>,
+    pub findings_total: u32,
+    /// Findings per class, keyed by origin (`code`, `secret`, `dependency`, `active`).
+    pub by_class: BTreeMap<String, u32>,
+    /// Severity distribution keyed by severity value; all six keys are present.
+    pub by_severity: BTreeMap<String, u32>,
+    pub unsupported_files: u32,
+    pub skipped_rules: Vec<String>,
+    pub secret_scan_skipped_files: u32,
+    pub error_code: Option<String>,
+    pub error_message: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct ScanListResult {
+    pub items: Vec<ScanSummary>,
+    pub next_cursor: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct RuntimeStopAllResult {
+    pub cancelled_scan_ids: Vec<String>,
+}
+
+// ---------------------------------------------------------------------------
+// findings.*
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default, TS)]
+#[ts(export)]
+#[serde(deny_unknown_fields)]
+pub struct FindingsFilter {
+    #[serde(default)]
+    #[ts(optional)]
+    pub severity: Option<Vec<Severity>>,
+    #[serde(default)]
+    #[ts(optional)]
+    pub origin: Option<Vec<Origin>>,
+    #[serde(default)]
+    #[ts(optional)]
+    pub status: Option<Vec<FindingStatus>>,
+    /// Exact relative file path as shown in `location.file`.
+    #[serde(default)]
+    #[ts(optional)]
+    pub file: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default, TS)]
+#[ts(export)]
+#[serde(deny_unknown_fields)]
+pub struct FindingsListParams {
+    pub session_id: String,
+    #[serde(default)]
+    #[ts(optional)]
+    pub filter: Option<FindingsFilter>,
+    /// Only `severity_rank:desc` (the default) is supported in this build.
+    #[serde(default)]
+    #[ts(optional)]
+    pub sort: Option<String>,
+    #[serde(default)]
+    #[ts(optional)]
+    pub limit: Option<u32>,
+    #[serde(default)]
+    #[ts(optional)]
+    pub cursor: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+#[serde(deny_unknown_fields)]
+pub struct FindingsGetParams {
+    pub finding_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+#[serde(deny_unknown_fields)]
+pub struct FindingsCountsParams {
+    pub session_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct FindingListItem {
+    pub finding_id: String,
+    pub origin: Origin,
+    pub title: String,
+    pub description: String,
+    pub cwe_id: Option<String>,
+    pub cwe_title: Option<String>,
+    pub severity: Severity,
+    pub severity_source: Option<String>,
+    pub confidence: Option<Confidence>,
+    pub location: Location,
+    pub snippet_masked: Option<String>,
+    pub status: FindingStatus,
+    pub status_note: Option<String>,
+    pub rule_id: Option<String>,
+    pub rule_pack_version: Option<String>,
+    pub category: Option<String>,
+    pub fix_guidance: Option<FixGuidance>,
+    pub dependency: Option<DependencyInfo>,
+    pub decision_history: Vec<crate::finding::DecisionRecord>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct FindingDetail {
+    #[serde(flatten)]
+    pub item: FindingListItem,
+    pub why: Option<String>,
+    pub fingerprint: String,
+    pub first_seen_at: String,
+    pub last_seen_at: String,
+    pub verified_at: Option<String>,
+    pub fixed_at: Option<String>,
+    pub first_scan_id: Option<String>,
+    pub last_scan_id: Option<String>,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct FindingsListResult {
+    pub items: Vec<FindingListItem>,
+    pub next_cursor: Option<String>,
+    pub total: u32,
+}
+
+/// Counts for the status/severity/origin chips of E-17; every key is present.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct FindingsCounts {
+    pub total: u32,
+    pub by_status: BTreeMap<String, u32>,
+    pub by_severity: BTreeMap<String, u32>,
+    pub by_origin: BTreeMap<String, u32>,
+}

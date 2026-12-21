@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256" role="img" aria-label="Duyarga concept B: Açıklık">
+  <!-- Concept B "Açıklık" v3 — sensing ring open at the top (symmetric) + core dot.
+       Ring centre (128,128), outer R 104, inner r 68 (stroke 36).
+       Gap: 44° sector centred on 12 o'clock (-112° .. -68°), ends cut radially.
+       Core dot r 26. -->
+  <g fill="#000000">
+    <path d="M89.04 31.57 A104 104 0 1 0 166.96 31.57 L153.47 64.95 A68 68 0 1 1 102.53 64.95 Z"/>
+    <circle cx="128" cy="128" r="26"/>
+  </g>
+</svg>

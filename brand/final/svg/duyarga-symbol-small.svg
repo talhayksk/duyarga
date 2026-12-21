@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256" role="img" aria-label="Duyarga simgesi (küçük boy)">
+  <!-- Duyarga symbol (A — Odak) — 16–24 px SMALL cut, single colour #000000: ring stroke 30 (was 34), core dot r 23 (was 18), gap to ring 23 (was 24). Use at <= 24 px. -->
+  <path fill="#000000" fill-rule="evenodd" d="M128 73 A76 76 0 1 0 128 225 A76 76 0 1 0 128 73 Z M128 82 A46 46 0 1 1 128 174 A46 46 0 1 1 128 82 Z"/>
+  <rect x="174" y="72" width="30" height="152" fill="#000000"/>
+  <circle cx="128" cy="149" r="23" fill="#000000"/>
+</svg>

@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256" role="img" aria-label="Duyarga simgesi">
+  <!-- Duyarga symbol (A — Odak), brand. cut=std, body #0E1F26, core dot #CC641C. -->
+  <path fill="#0E1F26" fill-rule="evenodd" d="M128 73 A76 76 0 1 0 128 225 A76 76 0 1 0 128 73 Z M128 86 A42 42 0 1 1 128 170 A42 42 0 1 1 128 86 Z"/>
+  <rect x="170" y="72" width="34" height="152" fill="#0E1F26"/>
+  <circle cx="128" cy="149" r="18" fill="#CC641C"/>
+</svg>

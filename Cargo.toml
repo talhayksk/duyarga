@@ -1,0 +1,32 @@
+[workspace]
+resolver = "2"
+members = [
+  "crates/contract",
+  "crates/store",
+  "crates/knowledge",
+  "crates/scan",
+  "crates/core",
+  "crates/kbgen",
+  "crates/app",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+
+[workspace.dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+rusqlite = { version = "0.32", features = ["bundled", "backup"] }
+sha2 = "0.10"
+regex = "1"
+uuid = { version = "=1.11.0", features = ["v7"] }
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+base64 = "0.22"
+tree-sitter = "0.25"
+tree-sitter-c-sharp = "0.23"
+tree-sitter-typescript = "0.23"
+# TS type export for the UI (`cargo test -p duyarga-contract` writes the files
+# into packages/ui/src/generated; see TS_RS_EXPORT_DIR below).
+ts-rs = { version = "11", features = ["serde-json-impl"] }

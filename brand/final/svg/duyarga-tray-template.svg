@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256" role="img" aria-label="Duyarga">
+  <!-- Menu-bar / system-tray TEMPLATE master: pure #000000 + alpha, small cut scaled 1.579 so the glyph fills 240 of 256 units (15 of 16 px). Use as template image (macOS: name *Template); OS inverts colour. -->
+  <g transform="translate(128,128) scale(1.579) translate(-128,-148.5)">
+    <path fill="#000000" fill-rule="evenodd" d="M128 73 A76 76 0 1 0 128 225 A76 76 0 1 0 128 73 Z M128 82 A46 46 0 1 1 128 174 A46 46 0 1 1 128 82 Z"/>
+    <rect x="174" y="72" width="30" height="152" fill="#000000"/>
+    <circle cx="128" cy="149" r="23" fill="#000000"/>
+  </g>
+</svg>

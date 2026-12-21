@@ -1,0 +1,29 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 832 256" width="832" height="256" role="img" aria-label="Duyarga concept C: Duyarga wordmark">
+  <!-- Concept C "Duyarga" v1 — custom geometric lowercase wordmark, constructed as stroked paths (no <text>).
+       Monoline stroke 24, x-height top 66, baseline 170, ascender top 18. Letterforms d u y a r g a.
+       The "y" descender becomes a feeler: it runs down to a solid sensing bulb (r 15) at (266,225). -->
+  <g fill="none" stroke="#000000" stroke-width="24" stroke-linecap="butt" stroke-linejoin="miter" stroke-miterlimit="4">
+    <!-- d -->
+    <circle cx="76" cy="118" r="40"/>
+    <path d="M116 18 V170"/>
+    <!-- u -->
+    <path d="M166 66 V134 A24 24 0 0 0 214 134 V170"/>
+    <path d="M214 134 V66"/>
+    <!-- y (with feeler tail; round join at the V vertex) -->
+    <path stroke-linejoin="round" d="M264 66 L288 148 L312 66"/>
+    <path d="M288 148 L266 225"/>
+    <!-- a -->
+    <circle cx="402" cy="118" r="40"/>
+    <path d="M442 66 V170"/>
+    <!-- r -->
+    <path d="M492 170 V106 A28 28 0 0 1 520 78 H536"/>
+    <!-- g -->
+    <circle cx="626" cy="118" r="40"/>
+    <path d="M666 66 V192 A22 22 0 0 1 644 214 H614"/>
+    <!-- a -->
+    <circle cx="756" cy="118" r="40"/>
+    <path d="M796 66 V170"/>
+  </g>
+  <!-- sensing bulb at the tip of the y feeler -->
+  <circle cx="266" cy="225" r="15" fill="#000000"/>
+</svg>

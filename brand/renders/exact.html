@@ -1,0 +1,13 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><style>
+html,body{margin:0;padding:0;overflow:hidden;background:#ffffff;}
+img{display:block;}
+</style></head><body><script>
+var p=new URLSearchParams(location.search);
+var svg=p.get('svg'), w=+(p.get('w')||256), h=+(p.get('h')||p.get('w')||256);
+var inv=p.get('inv')==='1', bg=p.get('bg')||'#ffffff';
+document.body.style.background=bg;
+var img=new Image(); img.width=w; img.height=h; img.src='../concepts/'+svg;
+if(inv){img.style.filter='invert(1)';}
+document.body.appendChild(img);
+</script></body></html>

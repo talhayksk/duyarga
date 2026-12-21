@@ -1,0 +1,189 @@
+import { useEffect, useState } from 'react';
+import { HashRouter, Navigate, Route, Routes } from 'react-router-dom';
+import { QueryClient, QueryClientProvider, useQueryClient } from '@tanstack/react-query';
+import type { ScanProgressEvent, ScanUpdatedEvent, Transport } from '../ipc/contract';
+import { EVENTS } from '../ipc/contract';
+import { createIpcBundle, MockTransport } from '../ipc';
+import { IpcClient } from '../ipc/client';
+import { browserNativeBridge, type NativeBridge } from '../ipc/native';
+import { resetAppStore, useAppStore } from '../state/appStore';
+import { IpcContext, useIpc, type IpcContextValue } from './ipcContext';
+import { errorMessage, useShellData } from './queries';
+import { ErrorBox } from '../components/Feedback';
+import { PrivacyConsentScreen } from '../screens/onboarding/PrivacyConsentScreen';
+import { WorkspaceSelectScreen } from '../screens/onboarding/WorkspaceSelectScreen';
+import { ProjectDetectionScreen } from '../screens/onboarding/ProjectDetectionScreen';
+import { AppShell } from '../screens/shell/AppShell';
+import { DashboardScreen } from '../screens/dashboard/DashboardScreen';
+import { SettingsPrivacyScreen } from '../screens/settings/SettingsPrivacyScreen';
+import { SecurityScreen } from '../screens/security/SecurityScreen';
+import { ScanRunningScreen } from '../screens/security/ScanRunningScreen';
+import { ScanSummaryScreen } from '../screens/security/ScanSummaryScreen';
+import { FindingReportScreen } from '../screens/security/FindingReportScreen';
+import styles from '../screens/screens.module.css';
+
+/** Forwards core events into the flow store and refreshes affected queries. */
+function EventBridge() {
+  const { client } = useIpc();
+  const queryClient = useQueryClient();
+
+  useEffect(() => {
+    const offProgress = client.on(EVENTS.scanProgress, (payload) => {
+      useAppStore.getState().applyProgress(payload as ScanProgressEvent);
+    });
+    const offUpdated = client.on(EVENTS.scanUpdated, (payload) => {
+      const event = payload as ScanUpdatedEvent;
+      useAppStore.getState().applyScanStatus(event);
+      if (event.status !== 'running') {
+        void queryClient.invalidateQueries({ queryKey: ['shell'] });
+        void queryClient.invalidateQueries({ queryKey: ['scan-summary'] });
+        void queryClient.invalidateQueries({ queryKey: ['findings'] });
+        void queryClient.invalidateQueries({ queryKey: ['finding-counts'] });
+        void queryClient.invalidateQueries({ queryKey: ['finding'] });
+      }
+    });
+    const offFindings = client.on(EVENTS.findingsUpdated, () => {
+      void queryClient.invalidateQueries({ queryKey: ['findings'] });
+      void queryClient.invalidateQueries({ queryKey: ['finding-counts'] });
+      void queryClient.invalidateQueries({ queryKey: ['finding'] });
+    });
+    return () => {
+      offProgress();
+      offUpdated();
+      offFindings();
+    };
+  }, [client, queryClient]);
+
+  return null;
+}
+
+/** Global polite live region for non-screen announcements (e.g. stop errors, AI link). */
+function Announcer() {
+  const announcement = useAppStore((s) => s.announcement);
+  return (
+    <div role="status" aria-live="polite" className="sr-only" data-testid="app-announcer">
+      {announcement}
+    </div>
+  );
+}
+
+function BootSplash() {
+  return (
+    <div className={styles.onboarding}>
+      <main id="main" tabIndex={-1} className={styles.onboardingMain}>
+        <p role="status" className={styles.lead}>
+          Hazırlanıyor…
+        </p>
+      </main>
+    </div>
+  );
+}
+
+function BootErrorScreen({ error, onRetry }: { error: unknown; onRetry: () => void }) {
+  return (
+    <div className={styles.onboarding}>
+      <main id="main" tabIndex={-1} className={styles.onboardingMain}>
+        <h1 className={styles.sectionTitle}>Duyarga açılamadı</h1>
+        <ErrorBox message={errorMessage(error)} actionLabel="Yeniden dene" onAction={onRetry} />
+      </main>
+    </div>
+  );
+}
+
+function AppRoutes() {
+  const shellQuery = useShellData();
+
+  if (shellQuery.isPending) return <BootSplash />;
+  if (shellQuery.isError) {
+    return (
+      <BootErrorScreen error={shellQuery.error} onRetry={() => void shellQuery.refetch()} />
+    );
+  }
+  const shell = shellQuery.data;
+
+  if (shell.consentRequired) {
+    return (
+      <Routes>
+        <Route path="/onboarding/privacy" element={<PrivacyConsentScreen shell={shell} />} />
+        <Route path="*" element={<Navigate to="/onboarding/privacy" replace />} />
+      </Routes>
+    );
+  }
+
+  return (
+    <Routes>
+      <Route
+        path="/onboarding/privacy"
+        element={
+          <Navigate to={shell.activeWorkspace ? '/' : '/onboarding/workspace'} replace />
+        }
+      />
+      <Route path="/onboarding/workspace" element={<WorkspaceSelectScreen shell={shell} />} />
+      <Route path="/onboarding/detect" element={<ProjectDetectionScreen shell={shell} />} />
+
+      {shell.activeWorkspace === null ? (
+        <Route path="*" element={<Navigate to="/onboarding/workspace" replace />} />
+      ) : (
+        <Route element={<AppShell shell={shell} />}>
+          <Route path="/" element={<DashboardScreen shell={shell} />} />
+          <Route path="/security" element={<SecurityScreen shell={shell} />} />
+          <Route path="/security/running" element={<ScanRunningScreen shell={shell} />} />
+          <Route path="/security/summary" element={<ScanSummaryScreen shell={shell} />} />
+          <Route path="/security/report" element={<FindingReportScreen shell={shell} />} />
+          <Route path="/settings/privacy" element={<SettingsPrivacyScreen shell={shell} />} />
+          <Route path="*" element={<Navigate to="/" replace />} />
+        </Route>
+      )}
+    </Routes>
+  );
+}
+
+export interface AppProps {
+  /** Controlled transport (tests / custom preview). Defaults to Tauri inside the shell, MockTransport in a browser. */
+  transport?: Transport;
+  /** Override native shell bridge (tests inject fakes for the folder dialog / window close). */
+  native?: NativeBridge;
+}
+
+/**
+ * App root. Without a transport prop the runtime selects TauriTransport inside
+ * the desktop shell (real `ipc` invoke + `duyarga://event` bridge) and
+ * MockTransport in a plain browser (preview/tests).
+ */
+export function App({ transport, native }: AppProps = {}) {
+  const [bundle] = useState<IpcContextValue>(() => {
+    resetAppStore();
+    if (transport) {
+      return {
+        client: new IpcClient(transport),
+        transport,
+        mocked: transport instanceof MockTransport,
+        native: native ?? browserNativeBridge,
+        tauri: false,
+      };
+    }
+    const created = createIpcBundle();
+    return native ? { ...created, native } : created;
+  });
+
+  const [queryClient] = useState(
+    () =>
+      new QueryClient({
+        defaultOptions: {
+          queries: { retry: false, staleTime: 0, refetchOnWindowFocus: false },
+        },
+      }),
+  );
+
+  return (
+    <IpcContext.Provider value={bundle}>
+      <QueryClientProvider client={queryClient}>
+        <EventBridge />
+        <Announcer />
+        <HashRouter>
+          <AppRoutes />
+        </HashRouter>
+      </QueryClientProvider>
+    </IpcContext.Provider>
+  );
+}

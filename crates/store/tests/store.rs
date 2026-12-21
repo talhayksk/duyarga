@@ -1,0 +1,676 @@
+//! Seam (b): store repositories against a temporary SQLite file —
+//! migrations, constraints, FK behaviour, queries.
+
+use duyarga_contract::vocab::{
+    Confidence, ConsentKind, FindingStatus, Origin, ScanKind, ScanStatus, ScanTrigger, Severity,
+    WorkspaceKind,
+};
+use duyarga_store::migrate::{self, Migration};
+use duyarga_store::repos::{consents, findings, kb, scans, sessions, settings, workspaces};
+use duyarga_store::rows::*;
+use duyarga_store::{Database, StoreErrorKind, StoreError, MIGRATIONS};
+use rusqlite::Connection;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU32, Ordering};
+
+static COUNTER: AtomicU32 = AtomicU32::new(0);
+
+/// Unique temp directory per test (cleaned up by the OS temp folder policy).
+fn temp_dir(name: &str) -> PathBuf {
+    let n = COUNTER.fetch_add(1, Ordering::SeqCst);
+    let dir = std::env::temp_dir().join(format!(
+        "duyarga-store-test-{}-{}-{}",
+        std::process::id(),
+        name,
+        n
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+const NOW: &str = "2026-12-21T15:00:00.000Z";
+const NOW2: &str = "2026-12-21T15:05:00.000Z";
+
+fn open_db(name: &str) -> (Database, PathBuf) {
+    let dir = temp_dir(name);
+    let path = dir.join("duyarga.db");
+    let db = Database::open(&path, NOW).unwrap();
+    (db, dir)
+}
+
+fn insert_workspace(conn: &Connection, id: &str, path: &str) {
+    let row = WorkspaceRow {
+        id: id.into(),
+        name: "SiparisYonetimi".into(),
+        path: path.into(),
+        kind: WorkspaceKind::Dotnet,
+        dotnet_tfm: Some("net10.0".into()),
+        dotnet_sdk_pin: None,
+        angular_version: None,
+        is_git_repo: false,
+        git_remote_url: None,
+        git_remote_provider: None,
+        git_default_branch: None,
+        last_opened_at: Some(NOW.into()),
+        created_at: NOW.into(),
+        updated_at: NOW.into(),
+    };
+    workspaces::insert(conn, &row).unwrap();
+}
+
+fn insert_session(conn: &Connection, id: &str, workspace_id: &str) {
+    sessions::insert(
+        conn,
+        &sessions::NewSession {
+            id,
+            workspace_id,
+            title: "Tarama oturumu".into(),
+            started_at: NOW,
+            app_version: "0.1.0",
+            kb_snapshot_version: Some("2026.12.21"),
+            rule_pack_versions_json: Some("{}"),
+        },
+    )
+    .unwrap();
+}
+
+fn insert_scan(conn: &Connection, id: &str, session_id: &str, workspace_id: &str, started_at: &str) {
+    scans::insert_running(
+        conn,
+        &scans::NewScan {
+            id,
+            session_id,
+            workspace_id,
+            kind: ScanKind::Passive,
+            trigger: ScanTrigger::User,
+            parents_json: None,
+            started_at,
+            kb_snapshot_version: "2026.12.21",
+            rule_pack_versions_json: r#"{"dotnet_csharp":"2026.12.1","angular_ts":"2026.12.1"}"#,
+        },
+    )
+    .unwrap();
+}
+
+fn finding(
+    id: &str,
+    session_id: &str,
+    workspace_id: &str,
+    scan_id: &str,
+    origin: Origin,
+    severity: Severity,
+    fingerprint: &str,
+    file_path: Option<&str>,
+    dependency_json: Option<&str>,
+) -> NewFindingRow {
+    NewFindingRow {
+        id: id.into(),
+        session_id: session_id.into(),
+        workspace_id: workspace_id.into(),
+        origin,
+        rule_id: Some("DUY-TEST-001".into()),
+        rule_pack_version: Some("2026.12.1".into()),
+        title: format!("Finding {id}"),
+        description: "desc".into(),
+        why: None,
+        fix_guidance_json: None,
+        cwe_id: Some("CWE-79".into()),
+        cwe_title: None,
+        category: None,
+        severity,
+        severity_source: Some("rule".into()),
+        confidence: Some(Confidence::High),
+        file_path: file_path.map(|f| f.to_string()),
+        start_line: Some(1),
+        end_line: Some(1),
+        location_json: file_path
+            .map(|f| format!(r#"{{"file":"{f}","start_line":1,"end_line":1}}"#))
+            .unwrap_or_else(|| r#"{"package":"lodash","ecosystem":"npm","version":"4.17.15"}"#.to_string()),
+        snippet_masked: Some("snippet".into()),
+        snippet_sha256: Some("0".repeat(64)),
+        dependency_json: dependency_json.map(|d| d.to_string()),
+        fingerprint: fingerprint.into(),
+        scan_id: scan_id.into(),
+    }
+}
+
+#[test]
+fn open_configures_pragmas_and_records_migrations() {
+    let (db, _dir) = open_db("pragmas");
+    assert_eq!(db.schema_version(), 2);
+    let conn = db.conn();
+    let journal: String = conn
+        .query_row("PRAGMA journal_mode", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(journal.to_lowercase(), "wal");
+    let fk: i64 = conn.query_row("PRAGMA foreign_keys", [], |r| r.get(0)).unwrap();
+    assert_eq!(fk, 1);
+    let secure: i64 = conn.query_row("PRAGMA secure_delete", [], |r| r.get(0)).unwrap();
+    assert_eq!(secure, 1);
+    let busy: i64 = conn.query_row("PRAGMA busy_timeout", [], |r| r.get(0)).unwrap();
+    assert_eq!(busy, 5000);
+
+    let mut stmt = conn
+        .prepare("SELECT version, name, applied_at FROM schema_migrations ORDER BY version")
+        .unwrap();
+    let rows: Vec<(u32, String, String)> = stmt
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+        .unwrap()
+        .map(|r| r.unwrap())
+        .collect();
+    assert_eq!(
+        rows,
+        vec![
+            (1, "core_onboarding".to_string(), NOW.to_string()),
+            (2, "module_a_scan".to_string(), NOW.to_string()),
+        ]
+    );
+}
+
+#[test]
+fn reopening_an_up_to_date_database_is_a_noop() {
+    let dir = temp_dir("reopen");
+    let path = dir.join("duyarga.db");
+    {
+        let db = Database::open(&path, NOW).unwrap();
+        settings::set(&db.conn(), "telemetry_enabled", &serde_json::json!(false), NOW).unwrap();
+    }
+    let db = Database::open(&path, NOW2).unwrap();
+    assert_eq!(db.schema_version(), 2);
+    assert!(!dir.join("backups").exists(), "no backup when nothing is pending");
+    let value = settings::get(&db.conn(), "telemetry_enabled").unwrap();
+    assert_eq!(value, Some(serde_json::json!(false)));
+}
+
+#[test]
+fn pending_migration_takes_a_backup_first_and_prunes_old_ones() {
+    let dir = temp_dir("backup");
+    let path = dir.join("duyarga.db");
+    // Simulate an installation that only has migration 1 applied.
+    {
+        let db = Database::open_with_migrations(&path, &MIGRATIONS[..1], NOW).unwrap();
+        insert_workspace(&db.conn(), "ws-1", "C:/work/a");
+    }
+    // Same database opened by the newer build -> migration 2 + backup.
+    let db = Database::open(&path, NOW2).unwrap();
+    assert_eq!(db.schema_version(), 2);
+    let backups: Vec<PathBuf> = std::fs::read_dir(dir.join("backups"))
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .collect();
+    assert_eq!(backups.len(), 1);
+    let backup_name = backups[0].file_name().unwrap().to_string_lossy().to_string();
+    assert!(backup_name.starts_with("duyarga-pre-1-"), "name was {backup_name}");
+    // The backup still holds the version-1 schema and the earlier data.
+    let backup_conn = Connection::open(&backups[0]).unwrap();
+    let version = migrate::current_version(&backup_conn).unwrap();
+    assert_eq!(version, 1);
+    let ws = workspaces::get(&backup_conn, "ws-1").unwrap();
+    assert!(ws.is_some());
+}
+
+#[test]
+fn newer_schema_is_rejected_with_schema_too_new() {
+    let dir = temp_dir("toonew");
+    let path = dir.join("duyarga.db");
+    let extra = [
+        Migration {
+            version: MIGRATIONS[0].version,
+            name: MIGRATIONS[0].name,
+            sql: MIGRATIONS[0].sql,
+        },
+        Migration {
+            version: 99,
+            name: "future",
+            sql: "CREATE TABLE future_table (id TEXT PRIMARY KEY);",
+        },
+    ];
+    {
+        let db = Database::open_with_migrations(&path, &extra, NOW).unwrap();
+        assert_eq!(db.schema_version(), 99);
+    }
+    let err = match Database::open(&path, NOW2) {
+        Ok(_) => panic!("expected SCHEMA_TOO_NEW"),
+        Err(e) => e,
+    };
+    assert_eq!(err.kind, StoreErrorKind::SchemaTooNew);
+}
+
+#[test]
+fn check_constraints_reject_values_outside_the_vocabularies() {
+    let (db, _dir) = open_db("checks");
+    let conn = db.conn();
+    insert_workspace(&conn, "ws-1", "C:/work/a");
+    insert_session(&conn, "sess-1", "ws-1");
+    insert_scan(&conn, "scan-1", "sess-1", "ws-1", NOW);
+
+    // workspace kind CHECK
+    let bad_ws = WorkspaceRow {
+        id: "ws-bad".into(),
+        name: "x".into(),
+        path: "C:/work/bad".into(),
+        kind: WorkspaceKind::Dotnet,
+        dotnet_tfm: None,
+        dotnet_sdk_pin: None,
+        angular_version: None,
+        is_git_repo: false,
+        git_remote_url: None,
+        git_remote_provider: Some("bitbucket".into()), // not allowed by CHECK
+        git_default_branch: None,
+        last_opened_at: None,
+        created_at: NOW.into(),
+        updated_at: NOW.into(),
+    };
+    assert!(workspaces::insert(&conn, &bad_ws).is_err());
+
+    // settings JSON CHECK
+    let bad_setting = conn.execute(
+        "INSERT INTO settings (key, value_json, updated_at) VALUES ('k', 'not-json', ?1)",
+        rusqlite::params![NOW],
+    );
+    assert!(bad_setting.is_err());
+
+    // consent kind CHECK
+    let bad_consent = conn.execute(
+        "INSERT INTO consents (id, kind, text_id, text_version, text_sha256, subject_label, granted, granted_at)
+         VALUES ('c-bad', 'marketing', 'x', '1', 'h', 'me', 1, ?1)",
+        rusqlite::params![NOW],
+    );
+    assert!(bad_consent.is_err());
+
+    // finding status / severity / origin / confidence CHECKs
+    let raw_bad = |sql: &str| conn.execute(sql, rusqlite::params![NOW]);
+    assert!(raw_bad("INSERT INTO findings (id, session_id, workspace_id, origin, title, description, severity, location_json, fingerprint, status, first_seen_at, last_seen_at, created_at, updated_at) VALUES ('f1','sess-1','ws-1','code','t','d','high','{}','fp','closed',?1,?1,?1,?1)").is_err());
+    assert!(raw_bad("INSERT INTO findings (id, session_id, workspace_id, origin, title, description, severity, location_json, fingerprint, status, first_seen_at, last_seen_at, created_at, updated_at) VALUES ('f2','sess-1','ws-1','code','t','d','urgent','{}','fp','open',?1,?1,?1,?1)").is_err());
+    assert!(raw_bad("INSERT INTO findings (id, session_id, workspace_id, origin, title, description, severity, location_json, fingerprint, status, first_seen_at, last_seen_at, created_at, updated_at) VALUES ('f3','sess-1','ws-1','network','t','d','high','{}','fp','open',?1,?1,?1,?1)").is_err());
+    assert!(raw_bad("INSERT INTO findings (id, session_id, workspace_id, origin, title, description, severity, confidence, location_json, fingerprint, status, first_seen_at, last_seen_at, created_at, updated_at) VALUES ('f4','sess-1','ws-1','code','t','d','high','certain','{}','fp','open',?1,?1,?1,?1)").is_err());
+
+    // scan status CHECK
+    assert!(raw_bad("INSERT INTO scans (id, session_id, workspace_id, kind, trigger, status, started_at, kb_snapshot_version, rule_pack_versions_json) VALUES ('s-bad','sess-1','ws-1','passive','user','paused',?1,'2026.12.21','{}')").is_err());
+}
+
+#[test]
+fn foreign_keys_are_enforced_and_restrict_deletes() {
+    let (db, _dir) = open_db("fks");
+    let conn = db.conn();
+    // session referencing a missing workspace
+    let err = sessions::insert(
+        &conn,
+        &sessions::NewSession {
+            id: "sess-x",
+            workspace_id: "missing",
+            title: "t",
+            started_at: NOW,
+            app_version: "0.1.0",
+            kb_snapshot_version: None,
+            rule_pack_versions_json: None,
+        },
+    );
+    assert!(err.is_err());
+
+    insert_workspace(&conn, "ws-1", "C:/work/a");
+    insert_session(&conn, "sess-1", "ws-1");
+    insert_scan(&conn, "scan-1", "sess-1", "ws-1", NOW);
+
+    // workspace with a session cannot be deleted (ON DELETE RESTRICT)
+    assert!(conn.execute("DELETE FROM workspaces WHERE id = 'ws-1'", []).is_err());
+    // finding referencing a missing session
+    let bad = finding("f-x", "missing", "ws-1", "scan-1", Origin::Code, Severity::Low, "fp", Some("a.cs"), None);
+    let tx_conn_err = conn.execute(
+        "INSERT INTO findings (id, session_id, workspace_id, origin, title, description, severity, location_json, fingerprint, status, first_seen_at, last_seen_at, created_at, updated_at)
+         VALUES (?1, 'missing', 'ws-1', 'code', 't', 'd', 'low', '{}', 'fp', 'open', ?2, ?2, ?2, ?2)",
+        rusqlite::params![bad.id, NOW],
+    );
+    assert!(tx_conn_err.is_err());
+    // consent linked to a missing session is rejected
+    let bad_consent = consents::insert(
+        &conn,
+        &consents::NewConsent {
+            id: "c-x",
+            kind: ConsentKind::DActivation,
+            text_id: "d_disclosure.v1",
+            text_version: "1.0",
+            text_sha256: &"a".repeat(64),
+            subject_label: "Elif",
+            granted_at: NOW,
+            related_session_id: Some("missing"),
+        },
+    );
+    assert!(bad_consent.is_err());
+    // deleting the session cascades to scans and findings
+    findings::insert_many(
+        &conn,
+        &[finding("f-1", "sess-1", "ws-1", "scan-1", Origin::Code, Severity::High, "fp1", Some("a.cs"), None)],
+        NOW,
+    )
+    .unwrap();
+    conn.execute("DELETE FROM sessions WHERE id = 'sess-1'", []).unwrap();
+    assert!(scans::get(&conn, "scan-1").unwrap().is_none());
+    assert!(findings::get(&conn, "f-1").unwrap().is_none());
+}
+
+#[test]
+fn settings_round_trip_and_upsert() {
+    let (db, _dir) = open_db("settings");
+    let conn = db.conn();
+    assert_eq!(settings::get(&conn, "telemetry_enabled").unwrap(), None);
+    settings::set(&conn, "telemetry_enabled", &serde_json::json!(false), NOW).unwrap();
+    settings::set(&conn, "telemetry_enabled", &serde_json::json!(true), NOW2).unwrap();
+    settings::set(&conn, "active_test_default_budget", &serde_json::json!(200), NOW2).unwrap();
+    let all = settings::get_all(&conn).unwrap();
+    assert_eq!(all.get("telemetry_enabled"), Some(&serde_json::json!(true)));
+    assert_eq!(all.get("active_test_default_budget"), Some(&serde_json::json!(200)));
+    assert_eq!(all.len(), 2);
+}
+
+#[test]
+fn consents_insert_find_revoke() {
+    let (db, _dir) = open_db("consents");
+    let conn = db.conn();
+    let sha = "a".repeat(64);
+    consents::insert(
+        &conn,
+        &consents::NewConsent {
+            id: "c-1",
+            kind: ConsentKind::PrivacyOnboarding,
+            text_id: "privacy.v1",
+            text_version: "1.0",
+            text_sha256: &sha,
+            subject_label: "Elif Kaya",
+            granted_at: NOW,
+            related_session_id: None,
+        },
+    )
+    .unwrap();
+    let active = consents::find_active(&conn, ConsentKind::PrivacyOnboarding, "privacy.v1", "1.0")
+        .unwrap()
+        .expect("consent found");
+    assert_eq!(active.subject_label, "Elif Kaya");
+    assert_eq!(active.granted_at, NOW);
+    assert!(active.granted);
+    assert!(consents::latest_granted(&conn, ConsentKind::PrivacyOnboarding).unwrap().is_some());
+    assert!(consents::latest_granted(&conn, ConsentKind::DActivation).unwrap().is_none());
+
+    assert!(consents::revoke(&conn, "c-1", NOW2).unwrap());
+    assert!(!consents::revoke(&conn, "c-1", NOW2).unwrap(), "second revoke is a no-op");
+    assert!(consents::find_active(&conn, ConsentKind::PrivacyOnboarding, "privacy.v1", "1.0")
+        .unwrap()
+        .is_none());
+    let row = consents::get(&conn, "c-1").unwrap().unwrap();
+    assert!(!row.granted);
+    assert_eq!(row.revoked_at.as_deref(), Some(NOW2));
+    assert_eq!(consents::list(&conn).unwrap().len(), 1);
+}
+
+#[test]
+fn workspaces_are_unique_by_path_and_updatable() {
+    let (db, _dir) = open_db("workspaces");
+    let conn = db.conn();
+    insert_workspace(&conn, "ws-1", "C:/work/a");
+    assert!(workspaces::insert(
+        &conn,
+        &WorkspaceRow {
+            id: "ws-2".into(),
+            name: "dup".into(),
+            path: "C:/work/a".into(),
+            kind: WorkspaceKind::Angular,
+            dotnet_tfm: None,
+            dotnet_sdk_pin: None,
+            angular_version: Some("22.1.0".into()),
+            is_git_repo: false,
+            git_remote_url: None,
+            git_remote_provider: None,
+            git_default_branch: None,
+            last_opened_at: None,
+            created_at: NOW.into(),
+            updated_at: NOW.into(),
+        }
+    )
+    .is_err());
+    let mut row = workspaces::get_by_path(&conn, "C:/work/a").unwrap().unwrap();
+    assert_eq!(row.id, "ws-1");
+    row.kind = WorkspaceKind::DotnetAngular;
+    row.angular_version = Some("22.1.0".into());
+    row.updated_at = NOW2.into();
+    workspaces::update(&conn, &row).unwrap();
+    let updated = workspaces::get(&conn, "ws-1").unwrap().unwrap();
+    assert_eq!(updated.kind, WorkspaceKind::DotnetAngular);
+    assert_eq!(updated.angular_version.as_deref(), Some("22.1.0"));
+    // update of a missing row reports NotFound
+    let mut ghost = updated.clone();
+    ghost.id = "ws-ghost".into();
+    assert_eq!(workspaces::update(&conn, &ghost).unwrap_err().kind, StoreErrorKind::NotFound);
+}
+
+#[test]
+fn scans_lifecycle_cancel_recover_and_cursor_listing() {
+    let (db, _dir) = open_db("scans");
+    let conn = db.conn();
+    insert_workspace(&conn, "ws-1", "C:/work/a");
+    insert_session(&conn, "sess-1", "ws-1");
+
+    insert_scan(&conn, "scan-1", "sess-1", "ws-1", "2026-12-21T15:00:00.000Z");
+    insert_scan(&conn, "scan-2", "sess-1", "ws-1", "2026-12-21T15:01:00.000Z");
+    insert_scan(&conn, "scan-3", "sess-1", "ws-1", "2026-12-21T15:02:00.000Z");
+
+    // newest first, limit 2 -> cursor -> remaining
+    let (page1, cursor1) = scans::list(&conn, 2, None).unwrap();
+    assert_eq!(page1.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(), vec!["scan-3", "scan-2"]);
+    let cursor1 = cursor1.expect("next cursor");
+    let (page2, cursor2) = scans::list(&conn, 2, Some(&cursor1)).unwrap();
+    assert_eq!(page2.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(), vec!["scan-1"]);
+    assert!(cursor2.is_none());
+
+    // complete: only when running
+    let ok = scans::complete_running(
+        &conn,
+        &scans::CompleteScan {
+            id: "scan-1",
+            finished_at: NOW2,
+            duration_ms: 1200,
+            files_total: 10,
+            files_scanned: 9,
+            files_skipped_json: "[]",
+            summary_json: r#"{"findings_total":0,"by_class":{},"by_severity":{},"unsupported_files":0,"skipped_rules":[],"secret_scan_skipped_files":0}"#,
+        },
+    )
+    .unwrap();
+    assert!(ok);
+    assert!(!scans::complete_running(
+        &conn,
+        &scans::CompleteScan {
+            id: "scan-1",
+            finished_at: NOW2,
+            duration_ms: 1200,
+            files_total: 10,
+            files_scanned: 9,
+            files_skipped_json: "[]",
+            summary_json: "{}",
+        }
+    )
+    .unwrap());
+    let completed = scans::get(&conn, "scan-1").unwrap().unwrap();
+    assert_eq!(completed.status, ScanStatus::Completed);
+    assert_eq!(completed.duration_ms, Some(1200));
+
+    // cancel: running -> cancelled; a completed scan cannot be cancelled
+    assert!(scans::mark_cancelled(&conn, "scan-2", NOW2, Some(10), Some(3), Some(1)).unwrap());
+    assert!(!scans::mark_cancelled(&conn, "scan-2", NOW2, None, None, None).unwrap());
+    assert!(!scans::mark_cancelled(&conn, "scan-1", NOW2, None, None, None).unwrap());
+    assert_eq!(scans::get(&conn, "scan-2").unwrap().unwrap().status, ScanStatus::Cancelled);
+
+    // crash recovery marks leftover running scans interrupted
+    let changed = scans::recover_interrupted(&conn, NOW2).unwrap();
+    assert_eq!(changed, 1);
+    let interrupted = scans::get(&conn, "scan-3").unwrap().unwrap();
+    assert_eq!(interrupted.status, ScanStatus::Interrupted);
+    assert_eq!(interrupted.error_code.as_deref(), Some("APP_RESTARTED"));
+}
+
+#[test]
+fn findings_sort_filters_paginate_and_count() {
+    let (db, _dir) = open_db("findings");
+    let conn = db.conn();
+    insert_workspace(&conn, "ws-1", "C:/work/a");
+    insert_session(&conn, "sess-1", "ws-1");
+    insert_scan(&conn, "scan-1", "sess-1", "ws-1", NOW);
+
+    let dep_kev = r#"{"ecosystem":"npm","name":"a","installed_version":"1.0.0","osv_id":"OSV-1","aliases":[],"cve_ids":[],"kev":true,"kev_due_date":null,"epss":0.5,"epss_percentile":0.9,"fixed_versions":["1.0.1"],"recommended_version":"1.0.1"}"#;
+    let dep_epss = r#"{"ecosystem":"npm","name":"b","installed_version":"1.0.0","osv_id":"OSV-2","aliases":[],"cve_ids":[],"kev":null,"kev_due_date":null,"epss":0.9,"epss_percentile":0.9,"fixed_versions":["1.0.1"],"recommended_version":"1.0.1"}"#;
+    let dep_unknown = r#"{"ecosystem":"npm","name":"c","installed_version":"1.0.0","osv_id":"OSV-3","aliases":[],"cve_ids":[],"kev":null,"kev_due_date":null,"epss":null,"epss_percentile":null,"fixed_versions":["1.0.1"],"recommended_version":"1.0.1"}"#;
+
+    let rows = vec![
+        finding("f1", "sess-1", "ws-1", "scan-1", Origin::Code, Severity::Critical, "aaa", Some("src/A.cs"), None),
+        finding("f2", "sess-1", "ws-1", "scan-1", Origin::Dependency, Severity::High, "bbb", None, Some(dep_kev)),
+        finding("f3", "sess-1", "ws-1", "scan-1", Origin::Dependency, Severity::High, "ccc", None, Some(dep_epss)),
+        finding("f4", "sess-1", "ws-1", "scan-1", Origin::Secret, Severity::High, "ddd", Some("appsettings.json"), None),
+        finding("f5", "sess-1", "ws-1", "scan-1", Origin::Code, Severity::Medium, "eee", Some("src/A.cs"), None),
+        finding("f6", "sess-1", "ws-1", "scan-1", Origin::Dependency, Severity::High, "fff", None, Some(dep_unknown)),
+    ];
+    findings::insert_many(&conn, &rows, NOW).unwrap();
+
+    // every inserted finding starts as "open"
+    let first = findings::get(&conn, "f1").unwrap().unwrap();
+    assert_eq!(first.status, FindingStatus::Open);
+    assert_eq!(first.first_scan_id.as_deref(), Some("scan-1"));
+    assert_eq!(first.last_scan_id.as_deref(), Some("scan-1"));
+
+    // default order: severity_rank DESC, kev DESC, epss DESC, fingerprint ASC
+    let query = findings::FindingQuery {
+        session_id: "sess-1".into(),
+        ..Default::default()
+    };
+    let page1 = findings::list(&conn, &query, None, Some(2)).unwrap();
+    assert_eq!(page1.rows.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(), vec!["f1", "f2"]);
+    assert_eq!(page1.total, 6);
+    let cursor = page1.next_cursor.expect("has next");
+    let page2 = findings::list(&conn, &query, Some(&cursor), Some(2)).unwrap();
+    assert_eq!(page2.rows.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(), vec!["f3", "f4"]);
+    let cursor = page2.next_cursor.expect("has next");
+    let page3 = findings::list(&conn, &query, Some(&cursor), Some(2)).unwrap();
+    assert_eq!(page3.rows.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(), vec!["f6", "f5"]);
+    assert!(page3.next_cursor.is_none());
+
+    // walking with limit 1 yields each finding exactly once in the same order
+    let mut seen = Vec::new();
+    let mut cursor: Option<String> = None;
+    loop {
+        let page = findings::list(&conn, &query, cursor.as_deref(), Some(1)).unwrap();
+        for r in &page.rows {
+            seen.push(r.id.clone());
+        }
+        match page.next_cursor {
+            Some(c) => cursor = Some(c),
+            None => break,
+        }
+    }
+    assert_eq!(seen, vec!["f1", "f2", "f3", "f4", "f6", "f5"]);
+
+    // limit above the cap is clamped to 200 (no error)
+    let big = findings::list(&conn, &query, None, Some(9999)).unwrap();
+    assert_eq!(big.rows.len(), 6);
+
+    // filters
+    let by_sev = findings::FindingQuery {
+        session_id: "sess-1".into(),
+        severity: vec![Severity::High],
+        ..Default::default()
+    };
+    let page = findings::list(&conn, &by_sev, None, None).unwrap();
+    assert_eq!(page.rows.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(), vec!["f2", "f3", "f4", "f6"]);
+    assert_eq!(page.total, 4);
+
+    let by_origin = findings::FindingQuery {
+        session_id: "sess-1".into(),
+        origin: vec![Origin::Dependency],
+        ..Default::default()
+    };
+    let page = findings::list(&conn, &by_origin, None, None).unwrap();
+    assert_eq!(page.rows.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(), vec!["f2", "f3", "f6"]);
+
+    let by_file = findings::FindingQuery {
+        session_id: "sess-1".into(),
+        file: Some("src/A.cs".into()),
+        ..Default::default()
+    };
+    let page = findings::list(&conn, &by_file, None, None).unwrap();
+    assert_eq!(page.rows.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(), vec!["f1", "f5"]);
+
+    let by_status = findings::FindingQuery {
+        session_id: "sess-1".into(),
+        status: vec![FindingStatus::Verified],
+        ..Default::default()
+    };
+    let page = findings::list(&conn, &by_status, None, None).unwrap();
+    assert!(page.rows.is_empty());
+    assert_eq!(page.total, 0);
+
+    // counts cover every vocabulary key
+    let counts = findings::counts(&conn, "sess-1").unwrap();
+    assert_eq!(counts.total, 6);
+    assert_eq!(counts.by_status.get("open"), Some(&6));
+    assert_eq!(counts.by_status.get("verified"), Some(&0));
+    assert_eq!(counts.by_status.len(), 5);
+    assert_eq!(counts.by_severity.get("high"), Some(&4));
+    assert_eq!(counts.by_severity.get("critical"), Some(&1));
+    assert_eq!(counts.by_severity.get("unknown"), Some(&0));
+    assert_eq!(counts.by_severity.len(), 6);
+    assert_eq!(counts.by_origin.get("dependency"), Some(&3));
+    assert_eq!(counts.by_origin.get("active"), Some(&0));
+    assert_eq!(counts.by_origin.len(), 4);
+
+    // invalid cursor is a store error, not a panic
+    let bad = findings::list(&conn, &query, Some("!!!not-base64!!!"), None);
+    assert!(matches!(bad, Err(StoreError { kind: StoreErrorKind::InvalidData, .. })));
+}
+
+#[test]
+fn kb_snapshot_and_rule_pack_rows_upsert() {
+    let (db, _dir) = open_db("kb");
+    let conn = db.conn();
+    let snap = KbSnapshotRow {
+        id: "kb-1".into(),
+        version: "2026.12.21".into(),
+        built_at: NOW.into(),
+        activated_at: Some(NOW.into()),
+        state: "active".into(),
+        origin: "bundled_seed".into(),
+        source_manifest_json: "[]".into(),
+        ecosystems_json: r#"["NuGet","npm"]"#.into(),
+        counts_json: r#"{"advisories":2,"kev":0,"epss":1}"#.into(),
+        manifest_sha256: "sha".into(),
+        signature_status: "bundled_seed".into(),
+        db_path: "kb/seed/kb.db".into(),
+    };
+    kb::upsert_snapshot(&conn, &snap).unwrap();
+    kb::upsert_snapshot(&conn, &snap).unwrap();
+    let active = kb::get_active_snapshot(&conn).unwrap().unwrap();
+    assert_eq!(active.version, "2026.12.21");
+
+    let pack = RulePackRow {
+        id: "rp-1".into(),
+        pack_id: "dotnet_csharp".into(),
+        version: "2026.12.1".into(),
+        language: "csharp".into(),
+        engine_min_version: "1.0.0".into(),
+        rule_count: 12,
+        sha256: "sha".into(),
+        signature_status: "bundled_seed".into(),
+        signer_key_id: None,
+        installed_at: NOW.into(),
+        activated_at: Some(NOW.into()),
+        state: "active".into(),
+    };
+    kb::upsert_rule_pack(&conn, &pack).unwrap();
+    kb::upsert_rule_pack(&conn, &pack).unwrap();
+    let packs = kb::list_active_rule_packs(&conn).unwrap();
+    assert_eq!(packs.len(), 1);
+    assert_eq!(packs[0].rule_count, 12);
+
+    // pack_id CHECK keeps the architecture's two language packs
+    let mut bad = pack.clone();
+    bad.id = "rp-bad".into();
+    bad.pack_id = "secrets".into();
+    assert!(kb::upsert_rule_pack(&conn, &bad).is_err());
+}

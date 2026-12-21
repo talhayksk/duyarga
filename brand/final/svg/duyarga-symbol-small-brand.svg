@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256" role="img" aria-label="Duyarga simgesi (küçük boy)">
+  <!-- Duyarga symbol (A — Odak) — 16–24 px SMALL cut in colour: Mürekkep body + Kehribar core dot (same geometry as duyarga-symbol-small.svg). -->
+  <path fill="#0E1F26" fill-rule="evenodd" d="M128 73 A76 76 0 1 0 128 225 A76 76 0 1 0 128 73 Z M128 82 A46 46 0 1 1 128 174 A46 46 0 1 1 128 82 Z"/>
+  <rect x="174" y="72" width="30" height="152" fill="#0E1F26"/>
+  <circle cx="128" cy="149" r="23" fill="#CC641C"/>
+</svg>

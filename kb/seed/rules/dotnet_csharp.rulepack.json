@@ -1,0 +1,325 @@
+{
+  "schema": "duyarga.rulepack/v1",
+  "pack_id": "dotnet_csharp",
+  "version": "2026.12.1",
+  "language": "csharp",
+  "engine_min_version": "1.0.0",
+  "released_at": "2026-12-21",
+  "rules": [
+    {
+      "id": "DUY-NET-001",
+      "title": "Güvenli olmayan deserialization (BinaryFormatter)",
+      "cwe": "CWE-502",
+      "cwe_title": "Deserialization of Untrusted Data",
+      "severity": "critical",
+      "category": "unsafe_deserialization",
+      "confidence": "high",
+      "query": ["(object_creation_expression) @node", "(assignment_expression) @node"],
+      "predicates": [
+        {
+          "on": "@node",
+          "kind": "text_matches",
+          "pattern": "new\\s+(?:[A-Za-z_][A-Za-z0-9_]*\\.)*(?:BinaryFormatter|NetDataContractSerializer)\\s*\\(|TypeNameHandling\\s*\\.\\s*(?:All|Auto)\\b"
+        }
+      ],
+      "message": "BinaryFormatter / NetDataContractSerializer veya TypeNameHandling.All/Auto ile güvenilmeyen veri çözülüyor.",
+      "why": "BinaryFormatter tür bilgisini veriyle birlikte taşır; saldırgan tür seçimini değiştirerek kod yürütebilir veya hizmet dışı bırakabilir (CWE-502).",
+      "fix_guidance": {
+        "summary": "BinaryFormatter yerine tür listesiyle sınırlı bir serileştirici kullanın.",
+        "steps": [
+          "BinaryFormatter / NetDataContractSerializer kullanımını kaldırın.",
+          "System.Text.Json ile JsonSerializerOptions.TypeInfoResolver (veya açık tür listesi) kullanın.",
+          "TypeNameHandling.Auto/All yerine açık tür listesi veya System.Text.Json kullanın."
+        ],
+        "safe_example": "JsonSerializer.Deserialize<Order>(json, options)"
+      },
+      "references": [
+        "https://learn.microsoft.com/dotnet/standard/serialization/binaryformatter-security-guide"
+      ],
+      "tags": ["deserialization"]
+    },
+    {
+      "id": "DUY-NET-002",
+      "title": "Aşırı bağlama (overposting / mass assignment)",
+      "cwe": "CWE-915",
+      "cwe_title": "Improperly Controlled Modification of Dynamically-Determined Object Attributes",
+      "severity": "high",
+      "category": "overposting",
+      "confidence": "medium",
+      "query": ["(invocation_expression) @node", "(attribute) @node"],
+      "predicates": [
+        {
+          "on": "@node",
+          "kind": "text_matches",
+          "pattern": "TryUpdateModel(?:Async)?\\s*\\(|^Bind\\s*\\("
+        }
+      ],
+      "message": "Denetleyici eylemi istek gövdesini geniş bağlama ile ([Bind(...)] veya TryUpdateModel) doğrudan model/veritabanı nesnesine bağlıyor.",
+      "why": "İstemci formda göndermediği halde hassas alanları (ör. Role, IsAdmin, Price) doldurabilir; aşırı bağlama yetki yükseltmeye veya veri bozulmasına yol açar (CWE-915).",
+      "fix_guidance": {
+        "summary": "İstek gövdesini yalnız izin verilen alanları içeren bir DTO'ya bağlayın; varlık sınıfını doğrudan bağlamayın.",
+        "steps": [
+          "[Bind(...)] ve TryUpdateModel çağrılarını kaldırın.",
+          "Eylem parametresi olarak yalnız güncellenebilir alanları taşıyan bir DTO kullanın.",
+          "DTO alanlarını varlık alanlarına açıkça eşleyin."
+        ],
+        "safe_example": "public IActionResult Update(int id, [FromBody] OrderUpdateDto dto)"
+      },
+      "references": [
+        "https://learn.microsoft.com/aspnet/core/mvc/models/model-binding"
+      ],
+      "tags": ["overposting", "mass-assignment"]
+    },
+    {
+      "id": "DUY-NET-003",
+      "title": "Razor XSS: Html.Raw ile kaçışsız çıktı",
+      "cwe": "CWE-79",
+      "cwe_title": "Improper Neutralization of Input During Web Page Generation ('Cross-site Scripting')",
+      "severity": "high",
+      "category": "razor_xss",
+      "confidence": "medium",
+      "predicates": [
+        {
+          "on": "@file",
+          "kind": "text_matches",
+          "pattern": "\\bHtml\\s*\\.\\s*Raw\\s*\\("
+        }
+      ],
+      "message": "Razor görünümünde veya denetleyicide Html.Raw(...) kullanıcı girdisini HTML kaçışı olmadan çıktıya yazıyor.",
+      "why": "Html.Raw içeriği olduğu gibi HTML'e koyar; kullanıcı girdisi içeren değerlerle kullanıldığında depolanan veya yansıtılan XSS oluşur (CWE-79).",
+      "fix_guidance": {
+        "summary": "Kullanıcı girdisini Razor'un otomatik HTML kaçışlı çıktısıyla (@Model...) yazdırın; Html.Raw'ı kaldırın.",
+        "steps": [
+          "Html.Raw(...) çağrısını kaldırın.",
+          "Değeri @Model.Alan biçiminde (otomatik kaçış) veya Html.Encode ile yazdırın.",
+          "Zengin HTML gerekiyorsa içeriği sunucuda HTML temizleyicisinden (allowlist) geçirin."
+        ],
+        "safe_example": "<div>@Model.Aciklama</div>"
+      },
+      "references": [
+        "https://learn.microsoft.com/aspnet/core/security/cross-site-scripting"
+      ],
+      "tags": ["xss", "razor"]
+    },
+    {
+      "id": "DUY-NET-006",
+      "title": "SQL enjeksiyonu: FromSqlRaw içinde dize birleştirme",
+      "cwe": "CWE-89",
+      "cwe_title": "Improper Neutralization of Special Elements used in an SQL Command ('SQL Injection')",
+      "severity": "high",
+      "category": "sql_injection",
+      "confidence": "high",
+      "query": "(invocation_expression function: (member_access_expression name: (identifier) @name) arguments: (argument_list) @args) @node",
+      "predicates": [
+        {
+          "on": "@name",
+          "kind": "text_matches",
+          "pattern": "^(?:FromSqlRaw|ExecuteSqlRaw|ExecuteSqlRawAsync|FromSql|ExecuteSqlCommand|ExecuteSqlCommandAsync)$"
+        },
+        {
+          "on": "@args",
+          "kind": "text_matches",
+          "pattern": "\\$@?\"|\\bstring\\.Format\\s*\\(|\\+\\s*[A-Za-z_@\"]"
+        }
+      ],
+      "message": "FromSqlRaw / ExecuteSqlRaw çağrısına interpolasyonlu veya birleştirilmiş SQL dizesi veriliyor.",
+      "why": "Kullanıcı girdisi SQL metnine gömülürse saldırgan sorguyu değiştirebilir; parametreli sorgular bunu engeller (CWE-89).",
+      "fix_guidance": {
+        "summary": "SQL metnine kullanıcı girdisi gömeyin; parametre yer tutucuları veya FromSqlInterpolated kullanın.",
+        "steps": [
+          "FromSqlRaw içindeki interpolasyonlu veya birleştirilmiş dizeyi kaldırın.",
+          "FromSqlInterpolated($\"...\") ya da FromSqlRaw(\"... {0}\", deger) biçiminde parametre kullanın.",
+          "Girdi türünü ve aralığını doğrulayın."
+        ],
+        "safe_example": "_context.Orders.FromSqlInterpolated($\"SELECT * FROM Orders WHERE CustomerId = {customerId}\")"
+      },
+      "references": [
+        "https://learn.microsoft.com/ef/core/querying/sql-queries"
+      ],
+      "tags": ["sql-injection"]
+    },
+    {
+      "id": "DUY-SEC-AWSKEY",
+      "title": "Gömülü sır: AWS erişim anahtarı",
+      "cwe": "CWE-798",
+      "cwe_title": "Use of Hard-coded Credentials",
+      "severity": "high",
+      "category": "secret",
+      "confidence": "high",
+      "class": "secret",
+      "pattern": "\\bAKIA[0-9A-Z]{16}\\b",
+      "capture_group": 0,
+      "message": "Kaynak kodda AWS erişim anahtarı (AKIA...) bulundu.",
+      "why": "Depoya gömülen erişim anahtarı kodu görebilen herkes tarafından AWS hesabına erişmek için kullanılabilir (CWE-798).",
+      "fix_guidance": {
+        "summary": "Anahtarı koddan çıkarın, ortam değişkeni/secret store kullanın ve anahtarı döndürün (rotate).",
+        "steps": [
+          "AWS hesabında anahtarı iptal edip yenisini oluşturun.",
+          "appsettings.json yerine ortam değişkeni veya bir secret store kullanın.",
+          "Depo geçmişindeki anahtarı da temizleyin."
+        ]
+      },
+      "tags": ["secret", "aws"]
+    },
+    {
+      "id": "DUY-SEC-PRIVATEKEY",
+      "title": "Gömülü sır: özel anahtar bloğu",
+      "cwe": "CWE-798",
+      "cwe_title": "Use of Hard-coded Credentials",
+      "severity": "critical",
+      "category": "secret",
+      "confidence": "high",
+      "class": "secret",
+      "pattern": "-----BEGIN (?:RSA |EC |OPENSSH |DSA |PGP )?PRIVATE KEY-----[\\s\\S]*?-----END (?:RSA |EC |OPENSSH |DSA |PGP )?PRIVATE KEY-----",
+      "capture_group": 0,
+      "message": "Kaynak kodda özel anahtar bloğu (PEM) bulundu.",
+      "why": "Özel anahtar kimlik doğrulama veya şifre çözme için doğrudan kullanılabilir; depoda tutulması anahtarın açığa çıktığı anlamına gelir (CWE-798).",
+      "fix_guidance": {
+        "summary": "Özel anahtarı koddan çıkarın, iptal edip yenisini üretin ve bir secret store'da saklayın.",
+        "steps": [
+          "Anahtarı iptal edin ve yeni bir anahtar çifti üretin.",
+          "Özel anahtarı dosya yerine OS kasası/secret store veya ortam değişkeninden yükleyin.",
+          "Depo geçmişini temizleyin."
+        ]
+      },
+      "tags": ["secret", "private-key"]
+    },
+    {
+      "id": "DUY-SEC-CONNSTR",
+      "title": "Gömülü sır: bağlantı dizesinde parola",
+      "cwe": "CWE-798",
+      "cwe_title": "Use of Hard-coded Credentials",
+      "severity": "high",
+      "category": "secret",
+      "confidence": "high",
+      "class": "secret",
+      "pattern": "(?i)(?:^|[;\"'\\s])(?:Password|Pwd)\\s*=\\s*([^;\"'\\s]{4,})",
+      "capture_group": 1,
+      "min_entropy": 2.5,
+      "message": "Bağlantı dizesinde açık yazılmış parola (Password=...) bulundu.",
+      "why": "Yapılandırma dosyasına gömülen veritabanı parolası kaynağı görebilen herkese açığa çıkar (CWE-798).",
+      "fix_guidance": {
+        "summary": "Parolayı yapılandırmadan çıkarın; ortam değişkeni, kullanıcı sırrı (user-secrets) veya yönetilen kimlik kullanın.",
+        "steps": [
+          "Veritabanı parolasını değiştirin.",
+          "Bağlantı dizesini parola içermeyen bir biçime (Integrated Security / yönetilen kimlik / ortam değişkeni) taşıyın.",
+          "appsettings.json içinden parolayı kaldırın."
+        ]
+      },
+      "tags": ["secret", "connection-string"]
+    },
+    {
+      "id": "DUY-SEC-JWT",
+      "title": "Gömülü sır: JWT imzalama anahtarı",
+      "cwe": "CWE-798",
+      "cwe_title": "Use of Hard-coded Credentials",
+      "severity": "high",
+      "category": "secret",
+      "confidence": "medium",
+      "class": "secret",
+      "pattern": "(?i)\"?jwt[_.:-]?(?:signing[_.:-]?)?(?:secret|key)\"?\\s*[:=]\\s*[\"']([^\"'\\s]{12,})[\"']",
+      "capture_group": 1,
+      "min_entropy": 2.5,
+      "message": "JWT imzalama anahtarı (jwtSecret / Jwt:Key) sabit bir değerle yazılmış.",
+      "why": "İmzalama anahtarını bilen biri geçerli JWT üretebilir; anahtarın kodda/yapılandırmada sabit olması token sahteciliğine yol açar (CWE-798).",
+      "fix_guidance": {
+        "summary": "JWT imzalama anahtarını koddan çıkarın; yeterli uzunlukta rastgele bir anahtarı OS kasası/secret store veya ortam değişkeninden yükleyin ve anahtarı döndürün.",
+        "steps": [
+          "Kodda/yapılandırmadaki sabit anahtarı kaldırın ve yeni bir rastgele anahtar üretin.",
+          "Anahtarı ortam değişkeni veya secret store'dan okuyun.",
+          "Mevcut token'ların süresini kısaltıp yeniden üretin."
+        ]
+      },
+      "tags": ["secret", "jwt"]
+    },
+    {
+      "id": "DUY-SEC-GITHUB",
+      "title": "Gömülü sır: GitHub belirteci",
+      "cwe": "CWE-798",
+      "cwe_title": "Use of Hard-coded Credentials",
+      "severity": "high",
+      "category": "secret",
+      "confidence": "high",
+      "class": "secret",
+      "pattern": "\\b(?:ghp_[A-Za-z0-9]{36}|github_pat_[A-Za-z0-9_]{30,})\\b",
+      "capture_group": 0,
+      "message": "Kaynak kodda GitHub erişim belirteci (ghp_ / github_pat_) bulundu.",
+      "why": "GitHub belirteci depolara ve CI'a erişim sağlar; kodda bulunması yetkisiz erişime yol açar (CWE-798).",
+      "fix_guidance": {
+        "summary": "Belirteci GitHub'da iptal edin, yenisini üretin ve secret store/ortam değişkeni kullanın.",
+        "steps": [
+          "GitHub ayarlarından belirteci iptal edin.",
+          "Yeni, en az yetkili bir belirteç üretip secret store'a koyun.",
+          "Depo geçmişindeki belirteci temizleyin."
+        ]
+      },
+      "tags": ["secret", "github"]
+    },
+    {
+      "id": "DUY-SEC-GOOGLE",
+      "title": "Gömülü sır: Google API anahtarı",
+      "cwe": "CWE-798",
+      "cwe_title": "Use of Hard-coded Credentials",
+      "severity": "high",
+      "category": "secret",
+      "confidence": "high",
+      "class": "secret",
+      "pattern": "\\bAIza[0-9A-Za-z_\\-]{35}\\b",
+      "capture_group": 0,
+      "message": "Kaynak kodda Google API anahtarı (AIza...) bulundu.",
+      "why": "API anahtarı koda gömüldüğünde üçüncü kişiler kotanıza ve faturalandırmanıza erişebilir (CWE-798).",
+      "fix_guidance": {
+        "summary": "Anahtarı iptal edin, yenisini üretin ve istemci tarafında değil sunucu tarafında ortam değişkeninden kullanın.",
+        "steps": [
+          "Google Cloud konsolunda anahtarı iptal edin ve yeni bir anahtar üretin.",
+          "Anahtarı ortam değişkeni/secret store'dan okuyun ve API kısıtlamaları ekleyin."
+        ]
+      },
+      "tags": ["secret", "gcp"]
+    },
+    {
+      "id": "DUY-SEC-AZURE",
+      "title": "Gömülü sır: Azure Storage hesap anahtarı",
+      "cwe": "CWE-798",
+      "cwe_title": "Use of Hard-coded Credentials",
+      "severity": "high",
+      "category": "secret",
+      "confidence": "high",
+      "class": "secret",
+      "pattern": "AccountKey=([A-Za-z0-9+/]{40,}={0,2})",
+      "capture_group": 1,
+      "message": "Bağlantı dizesinde Azure Storage hesap anahtarı (AccountKey=) bulundu.",
+      "why": "Hesap anahtarı depolama hesabına tam yetki verir; kodda bulunması veri sızıntısına yol açar (CWE-798).",
+      "fix_guidance": {
+        "summary": "Hesap anahtarını döndürün (rotate) ve bağlantı dizesini yönetilen kimlik/secret store ile değiştirin.",
+        "steps": [
+          "Azure portalında depolama hesabı anahtarını yenileyin.",
+          "Bağlantı dizesi yerine yönetilen kimlik veya secret store kullanın."
+        ]
+      },
+      "tags": ["secret", "azure"]
+    },
+    {
+      "id": "DUY-SEC-STRIPE",
+      "title": "Gömülü sır: Stripe canlı gizli anahtarı",
+      "cwe": "CWE-798",
+      "cwe_title": "Use of Hard-coded Credentials",
+      "severity": "critical",
+      "category": "secret",
+      "confidence": "high",
+      "class": "secret",
+      "pattern": "\\bsk_live_[0-9A-Za-z]{16,}\\b",
+      "capture_group": 0,
+      "message": "Kaynak kodda Stripe canlı gizli anahtarı (sk_live_) bulundu.",
+      "why": "Canlı gizli anahtar ödeme ve müşteri verilerine tam erişim verir (CWE-798).",
+      "fix_guidance": {
+        "summary": "Anahtarı Stripe panelinden iptal edin, yenisini üretin ve sunucu tarafında secret store'dan kullanın.",
+        "steps": [
+          "Stripe panelinde anahtarı iptal edin (rotate).",
+          "Yeni anahtarı ortam değişkeni/secret store'a koyun."
+        ]
+      },
+      "tags": ["secret", "stripe"]
+    }
+  ]
+}

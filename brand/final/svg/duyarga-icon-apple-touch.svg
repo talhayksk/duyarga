@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 180 180" width="180" height="180" role="img" aria-label="Duyarga">
+  <!-- apple-touch-icon master: opaque full-bleed square (no rounding, iOS rounds), symbol bbox 112 wide (62.2%). -->
+<rect width="180" height="180" fill="#0E1F26"/>
+  <g transform="translate(90,90) scale(0.7368) translate(-128,-148.5)">
+    <path fill="#F6F4EF" fill-rule="evenodd" d="M128 73 A76 76 0 1 0 128 225 A76 76 0 1 0 128 73 Z M128 86 A42 42 0 1 1 128 170 A42 42 0 1 1 128 86 Z"/>
+    <rect x="170" y="72" width="34" height="152" fill="#F6F4EF"/>
+    <circle cx="128" cy="149" r="18" fill="#F4B45F"/>
+  </g>
+</svg>

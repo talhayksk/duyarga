@@ -1,0 +1,95 @@
+{
+  "note": "Cross-layer contract fixture (#01 + #02): request shapes the UI sends (packages/ui/src) and the core must accept. Placeholders: <WORKSPACE> = real project folder, <SCAN_ID>/<SESSION_ID>/<FINDING_ID> = ids returned by earlier steps. Both packages/ui/src/qa.cross-layer.test.tsx (FE emits these) and crates/core/tests/qa_cross_layer.rs (BE accepts these) consume this file.",
+  "steps": [
+    {
+      "step": "bootstrap-before-consent",
+      "method": "app.bootstrap",
+      "params": {},
+      "expectKeys": ["app", "consent_required", "privacy_consent", "active_workspace", "kb", "ai", "d", "privacy_text_id", "privacy_text_version"]
+    },
+    {
+      "step": "settings-get",
+      "method": "settings.get",
+      "params": {},
+      "expectKeys": ["values"]
+    },
+    {
+      "step": "consents-grant",
+      "method": "consents.grant",
+      "params": {
+        "kind": "privacy_onboarding",
+        "text_id": "privacy.v1",
+        "text_version": "1.0",
+        "text_sha256": "293905886006d747d9e23a067f4010ebb57bddcea368c5bea5074e97d74c0ee3",
+        "subject_label": "yerel kullanıcı"
+      },
+      "expectKeys": ["id", "kind", "text_id", "text_version", "text_sha256", "subject_label", "granted", "granted_at", "revoked_at"]
+    },
+    {
+      "step": "workspace-detect",
+      "method": "workspace.detect",
+      "params": { "path": "<WORKSPACE>" },
+      "expectKeys": ["path", "name", "kind", "signals", "dotnet", "angular", "counts", "unsupported", "notes", "skipped", "modules", "saved_workspace_id"]
+    },
+    {
+      "step": "workspace-choose",
+      "method": "workspace.choose",
+      "params": { "path": "<WORKSPACE>" },
+      "expectKeys": ["workspace", "detection"]
+    },
+    {
+      "step": "scan-list",
+      "method": "scan.list",
+      "params": { "limit": 50 },
+      "expectKeys": ["items", "next_cursor"]
+    },
+    {
+      "step": "scan-start",
+      "method": "scan.start",
+      "params": { "kind": "passive" },
+      "expectKeys": ["scan_id", "session_id", "status"]
+    },
+    {
+      "step": "scan-summary",
+      "method": "scan.summary",
+      "params": { "scan_id": "<SCAN_ID>" },
+      "expectKeys": ["scan_id", "session_id", "workspace_id", "kind", "trigger", "status", "started_at", "finished_at", "duration_ms", "files_total", "files_scanned", "files_skipped", "kb_snapshot_version", "rule_pack_versions", "findings_total", "by_class", "by_severity", "unsupported_files", "skipped_rules", "secret_scan_skipped_files", "error_code", "error_message"]
+    },
+    {
+      "step": "consents-list",
+      "method": "consents.list",
+      "params": {},
+      "expectKeys": ["items"]
+    },
+    {
+      "step": "findings-counts",
+      "method": "findings.counts",
+      "params": { "session_id": "<SESSION_ID>" },
+      "expectKeys": ["total", "by_status", "by_severity", "by_origin"]
+    },
+    {
+      "step": "findings-list",
+      "method": "findings.list",
+      "params": { "session_id": "<SESSION_ID>", "sort": "severity_rank:desc", "limit": 200 },
+      "expectKeys": ["items", "next_cursor", "total"]
+    },
+    {
+      "step": "finding-get",
+      "method": "findings.get",
+      "params": { "finding_id": "<FINDING_ID>" },
+      "expectKeys": ["finding_id", "origin", "title", "description", "cwe_id", "severity", "location", "status", "fix_guidance", "dependency", "decision_history", "why", "fingerprint", "first_scan_id", "last_scan_id", "first_seen_at", "last_seen_at", "verified_at", "fixed_at", "created_at", "updated_at"]
+    },
+    {
+      "step": "scan-cancel-after-completed",
+      "method": "scan.cancel",
+      "params": { "scan_id": "<SCAN_ID>" },
+      "expectKeys": ["scan_id", "cancelled", "status"]
+    },
+    {
+      "step": "runtime-stop-all",
+      "method": "runtime.stopAll",
+      "params": {},
+      "expectKeys": ["cancelled_scan_ids"]
+    }
+  ]
+}

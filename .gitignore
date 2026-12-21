@@ -1,0 +1,19 @@
+# Rust
+/target/
+**/*.rs.bk
+
+# Tauri generated (capability schema + ACL manifests)
+crates/app/gen/
+
+# Frontend
+/packages/ui/node_modules/
+/packages/ui/dist/
+
+# Team workspace (local: artifacts, memory, run checkpoints)
+/.team/
+
+# Local env / logs
+*.log
+.env
+.env.*
+!.env.example

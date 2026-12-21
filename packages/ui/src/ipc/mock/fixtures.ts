@@ -1,0 +1,713 @@
+/**
+ * BE-shaped sample data for MockTransport (browser preview + tests).
+ * Shapes mirror crates/contract (ts-rs output in src/generated) exactly so the
+ * mock and the Tauri transport return identical wire payloads.
+ *
+ * Sample project: "SiparisYonetimi" (Anadolu Lojistik A.Ş.) — .NET/C# API +
+ * Angular web app; six findings matching the UX worked example. KB version,
+ * source label and rule packs mirror the BE embedded seed.
+ */
+import type {
+  AngularDetection,
+  AppInfo,
+  DetectionNote,
+  DotnetDetection,
+  FileCounts,
+  FindingDetail,
+  KbStatus,
+  ModulesAvailability,
+  RulePackStatus,
+  SkippedFile,
+  UnsupportedGroup,
+  Workspace,
+  WorkspaceDetection,
+  WorkspaceKind,
+} from '../contract';
+import { countFindingsByOrigin, countFindingsBySeverity } from '../../domain/findings';
+
+export const APP_VERSION = '0.1.0';
+export const FIRST_SCAN_ID = '0193b7c4-7c11-7a10-9f0e-3d2c1b0a9988';
+export const FIRST_SESSION_ID = '0193b7c4-8f2a-7c31-9a11-5e0d7b6c4a21';
+export const KB_SNAPSHOT_VERSION = '2026.12.21';
+export const KB_BUILT_AT = '2026-12-21T15:00:00.000Z';
+export const KB_SOURCE_LABEL = 'OSV/GHSA (NuGet, npm) + FIRST EPSS - gömülü başlangıç';
+export const SCAN_DURATION_MS = 72_000; // 1 dk 12 sn
+
+/** Defaults mirror crates/core/src/settings.rs. */
+export const DEFAULT_SETTINGS: Record<string, unknown> = {
+  auto_update_kb: true,
+  auto_update_rules: true,
+  system_notifications_enabled: false,
+  telemetry_enabled: false,
+  active_test_default_budget: 200,
+  active_test_default_rate: 5,
+  active_test_max_budget: 1000,
+  active_test_max_rate: 20,
+  d_retention_days: 30,
+  d_retention_max_events: 1_000_000,
+  update_channel: 'stable',
+  auto_select_enabled: false,
+};
+
+export function appInfo(): AppInfo {
+  return {
+    app_version: APP_VERSION,
+    contract_version: 1,
+    db_schema: 1,
+    platform: 'windows',
+  };
+}
+
+export function kbStatus(): KbStatus {
+  const installedAt = KB_BUILT_AT;
+  const rulePacks: RulePackStatus[] = [
+    {
+      pack_id: 'angular_ts',
+      version: '2026.12.1',
+      language: 'typescript',
+      rule_count: 3,
+      sha256: '2'.repeat(64),
+      signature_status: 'bundled_seed',
+      state: 'active',
+      installed_at: installedAt,
+      activated_at: installedAt,
+    },
+    {
+      pack_id: 'dotnet_csharp',
+      version: '2026.12.1',
+      language: 'csharp',
+      rule_count: 12,
+      sha256: '1'.repeat(64),
+      signature_status: 'bundled_seed',
+      state: 'active',
+      installed_at: installedAt,
+      activated_at: installedAt,
+    },
+  ];
+  return {
+    active_version: KB_SNAPSHOT_VERSION,
+    built_at: KB_BUILT_AT,
+    origin: 'bundled_seed',
+    signature_status: 'bundled_seed',
+    source_label: KB_SOURCE_LABEL,
+    ecosystems: ['NuGet', 'npm'],
+    counts: { advisories: 6, kev: 2, epss: 6 },
+    rule_packs: rulePacks,
+  };
+}
+
+export const RULE_PACK_SIGNATURE_STATUS = 'bundled_seed';
+
+/** Current rule pack versions map as used by ScanSummary.rule_pack_versions. */
+export function rulePackVersions(): Record<string, string> {
+  return { angular_ts: '2026.12.1', dotnet_csharp: '2026.12.1' };
+}
+
+/* ------------------------------------------------------------------ */
+/* Mock folders (E-02 / E-03)                                          */
+/* ------------------------------------------------------------------ */
+
+export const MOCK_PATHS = {
+  siparis: 'C:\\Projeler\\SiparisYonetimi',
+  unreadable: 'C:\\Projeler\\SaltOkunur',
+  notProject: 'C:\\Projeler\\Belgeler',
+  pythonOnly: 'C:\\Projeler\\PythonAraci',
+  cleanApi: 'C:\\Projeler\\KutuphaneApi',
+} as const;
+
+export interface FolderSpec {
+  name: string;
+  kind: WorkspaceKind;
+  signals: string[];
+  dotnet: DotnetDetection | null;
+  angular: AngularDetection | null;
+  counts: FileCounts;
+  unsupported: UnsupportedGroup[];
+  notes: DetectionNote[];
+  skipped: SkippedFile[];
+  is_git_repo: boolean;
+  git_remote_url: string | null;
+  git_remote_provider: string | null;
+  git_default_branch: string | null;
+  modules: ModulesAvailability;
+  /** 'default' = the six sample findings; 'none' = zero findings. */
+  findingSet: 'default' | 'none';
+}
+
+const MODULES_SUPPORTED: ModulesAvailability = {
+  a: { status: 'ready' },
+  b: { status: 'ready', detail: 'test_discovery_pending_ticket_13_15' },
+  c: { status: 'not_connected' },
+  d: { status: 'device_level', detail: 'disabled_by_default' },
+};
+
+const MODULES_UNSUPPORTED: ModulesAvailability = {
+  a: { status: 'unavailable', detail: 'unsupported_language' },
+  b: { status: 'unavailable', detail: 'unsupported_language' },
+  c: { status: 'not_connected' },
+  d: { status: 'device_level', detail: 'disabled_by_default' },
+};
+
+const UNSUPPORTED_PYTHON = (count: number): UnsupportedGroup => ({
+  language: 'python',
+  extensions: ['.py'],
+  file_count: count,
+  label: 'desteklenmiyor',
+});
+
+const NOT_A_PROJECT_ROOT_NOTE: DetectionNote = {
+  code: 'NOT_A_PROJECT_ROOT',
+  message:
+    'Bu klasör bir .NET veya Angular proje kökü gibi görünmüyor (ne .csproj/.sln ne package.json/angular.json bulundu).',
+};
+
+const SIPARIS_SKIPPED: SkippedFile[] = [
+  { path: 'src/Siparis.Web/src/assets/logo.png', reason: 'binary', bytes: 18_432 },
+  { path: 'src/Siparis.Web/src/main.js.map', reason: 'source_map', bytes: 1_204_224 },
+  { path: 'src/Siparis.Web/src/vendor.min.js', reason: 'minified', bytes: 91_552 },
+];
+
+const SIPARIS_SPEC: FolderSpec = {
+  name: 'SiparisYonetimi',
+  kind: 'dotnet_angular',
+  signals: ['Siparis.sln', 'src/Siparis.Api/Siparis.Api.csproj', 'src/Siparis.Web/package.json'],
+  dotnet: {
+    tfms: ['net10.0'],
+    sdk_pin: null,
+    project_count: 4,
+    project_paths: [
+      'Siparis.sln',
+      'src/Siparis.Api/Siparis.Api.csproj',
+      'src/Siparis.Web/Siparis.Web.csproj',
+      'tests/Siparis.Api.Tests/Siparis.Api.Tests.csproj',
+    ],
+    web_sdk: true,
+    package_count: 14,
+  },
+  angular: {
+    angular_version: '16.2.0',
+    major: 16,
+    has_angular_json: true,
+    has_lockfile: true,
+    package_count: 23,
+  },
+  counts: { total: 315, scanned: 312, dotnet: 148, angular: 87, other: 74, unsupported: 3, skipped: 3 },
+  unsupported: [UNSUPPORTED_PYTHON(3)],
+  notes: [
+    {
+      code: 'UNSUPPORTED_FILES',
+      message: 'Desteklenmeyen dosyalar (3 .py) — desteklenmiyor.',
+    },
+  ],
+  skipped: SIPARIS_SKIPPED,
+  is_git_repo: true,
+  git_remote_url: 'https://github.com/anadolulojistik/siparis-yonetimi.git',
+  git_remote_provider: 'github',
+  git_default_branch: 'main',
+  modules: {
+    ...MODULES_SUPPORTED,
+    c: { status: 'not_connected', detail: 'anadolulojistik/siparis-yonetimi' },
+  },
+  findingSet: 'default',
+};
+
+const KUTUPHANE_SPEC: FolderSpec = {
+  name: 'KutuphaneApi',
+  kind: 'dotnet',
+  signals: ['KutuphaneApi.sln', 'src/Kutuphane.Api/Kutuphane.Api.csproj'],
+  dotnet: {
+    tfms: ['net10.0'],
+    sdk_pin: null,
+    project_count: 1,
+    project_paths: ['src/Kutuphane.Api/Kutuphane.Api.csproj'],
+    web_sdk: true,
+    package_count: 5,
+  },
+  angular: null,
+  counts: { total: 315, scanned: 312, dotnet: 309, angular: 0, other: 0, unsupported: 3, skipped: 3 },
+  unsupported: [UNSUPPORTED_PYTHON(3)],
+  notes: [
+    {
+      code: 'UNSUPPORTED_FILES',
+      message: 'Desteklenmeyen dosyalar (3 .py) — desteklenmiyor.',
+    },
+  ],
+  skipped: [
+    { path: 'tools/export.py.map', reason: 'source_map', bytes: 2_048 },
+    { path: 'assets/sample.bin', reason: 'binary', bytes: 8_192 },
+    { path: 'vendor/lib.min.js', reason: 'minified', bytes: 40_960 },
+  ],
+  is_git_repo: false,
+  git_remote_url: null,
+  git_remote_provider: null,
+  git_default_branch: null,
+  modules: MODULES_SUPPORTED,
+  findingSet: 'none',
+};
+
+const PYTHON_ONLY_SPEC: FolderSpec = {
+  name: 'PythonAraci',
+  kind: 'unsupported',
+  signals: [],
+  dotnet: null,
+  angular: null,
+  counts: { total: 13, scanned: 13, dotnet: 0, angular: 0, other: 1, unsupported: 12, skipped: 0 },
+  unsupported: [UNSUPPORTED_PYTHON(12)],
+  notes: [
+    {
+      code: 'UNSUPPORTED_FILES',
+      message: 'Desteklenmeyen dosyalar (12 .py) — desteklenmiyor.',
+    },
+    NOT_A_PROJECT_ROOT_NOTE,
+  ],
+  skipped: [],
+  is_git_repo: false,
+  git_remote_url: null,
+  git_remote_provider: null,
+  git_default_branch: null,
+  modules: MODULES_UNSUPPORTED,
+  findingSet: 'none',
+};
+
+/** Folder that is not a .NET/Angular project root (BE: kind unsupported + NOT_A_PROJECT_ROOT note). */
+export const NOT_PROJECT_SPEC: FolderSpec = {
+  name: 'Belgeler',
+  kind: 'unsupported',
+  signals: [],
+  dotnet: null,
+  angular: null,
+  counts: { total: 0, scanned: 0, dotnet: 0, angular: 0, other: 0, unsupported: 0, skipped: 0 },
+  unsupported: [],
+  notes: [NOT_A_PROJECT_ROOT_NOTE],
+  skipped: [],
+  is_git_repo: false,
+  git_remote_url: null,
+  git_remote_provider: null,
+  git_default_branch: null,
+  modules: MODULES_UNSUPPORTED,
+  findingSet: 'none',
+};
+
+/** Keyed by normalized path (forward slashes, lower-case). */
+export const FOLDERS: Record<string, FolderSpec> = {
+  [normalizeMockPath(MOCK_PATHS.siparis)]: SIPARIS_SPEC,
+  [normalizeMockPath(MOCK_PATHS.cleanApi)]: KUTUPHANE_SPEC,
+  [normalizeMockPath(MOCK_PATHS.pythonOnly)]: PYTHON_ONLY_SPEC,
+  [normalizeMockPath(MOCK_PATHS.notProject)]: NOT_PROJECT_SPEC,
+};
+
+export function normalizeMockPath(path: string): string {
+  return path.trim().replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
+}
+
+/** BE `WorkspaceDetection.path` uses forward slashes (crates/scan detect). */
+export function toWirePath(path: string): string {
+  return path.trim().replace(/\\/g, '/').replace(/\/+$/, '');
+}
+
+export function pathBasename(path: string): string {
+  const normalized = toWirePath(path);
+  const idx = normalized.lastIndexOf('/');
+  return idx >= 0 ? normalized.slice(idx + 1) : normalized;
+}
+
+export function folderSpecFor(path: string): FolderSpec | null {
+  return FOLDERS[normalizeMockPath(path)] ?? null;
+}
+
+export function detectionFromSpec(path: string, spec: FolderSpec): WorkspaceDetection {
+  return {
+    path: toWirePath(path),
+    name: spec.name,
+    kind: spec.kind,
+    signals: [...spec.signals],
+    dotnet: spec.dotnet ? { ...spec.dotnet } : null,
+    angular: spec.angular ? { ...spec.angular } : null,
+    counts: { ...spec.counts },
+    unsupported: spec.unsupported.map((group) => ({ ...group, extensions: [...group.extensions] })),
+    notes: spec.notes.map((note) => ({ ...note })),
+    skipped: spec.skipped.map((file) => ({ ...file })),
+    is_git_repo: spec.is_git_repo,
+    git_remote_url: spec.git_remote_url,
+    git_remote_provider: spec.git_remote_provider,
+    git_default_branch: spec.git_default_branch,
+    modules: {
+      a: { ...spec.modules.a },
+      b: { ...spec.modules.b },
+      c: { ...spec.modules.c },
+      d: { ...spec.modules.d },
+    },
+    saved_workspace_id: null,
+  };
+}
+
+export function workspaceFromDetection(
+  id: string,
+  detection: WorkspaceDetection,
+  timestamp: string,
+): Workspace {
+  const tfms = detection.dotnet?.tfms ?? [];
+  return {
+    id,
+    name: detection.name,
+    path: detection.path,
+    kind: detection.kind,
+    dotnet_tfm: tfms.length > 0 ? tfms.join(';') : null,
+    dotnet_sdk_pin: detection.dotnet?.sdk_pin ?? null,
+    angular_version: detection.angular?.angular_version ?? null,
+    is_git_repo: detection.is_git_repo,
+    git_remote_url: detection.git_remote_url,
+    git_remote_provider: detection.git_remote_provider,
+    git_default_branch: detection.git_default_branch,
+    last_opened_at: timestamp,
+    created_at: timestamp,
+    updated_at: timestamp,
+  };
+}
+
+/* ------------------------------------------------------------------ */
+/* Findings (#02 sample session)                                       */
+/* ------------------------------------------------------------------ */
+
+const FIRST_TS = '2026-12-21T11:05:00.000Z';
+
+/** Six findings in BE server order (severity_rank DESC, kev DESC, epss DESC, fingerprint ASC). */
+export const SAMPLE_FINDING_DETAILS: FindingDetail[] = [
+  {
+    finding_id: '0193b7c4-9a01-7d52-b7c3-2f1e0a9d8c44',
+    origin: 'code',
+    title: 'Güvenli olmayan deserialization (BinaryFormatter)',
+    description:
+      'Kullanıcıdan gelen dosya akışı BinaryFormatter ile deserialize ediliyor; saldırgan akış içeriğiyle tür oluşturabilir.',
+    why: "BinaryFormatter (CWE-502: Güvenilmeyen verinin deserialization'ı) tür bilgisini verinin kendisinden okur. Saldırgan, akışa zararlı bir tür yerleştirerek kod çalıştırabilir.",
+    cwe_id: 'CWE-502',
+    cwe_title: "Güvenilmeyen verinin deserialization'ı",
+    severity: 'critical',
+    severity_source: 'rule',
+    confidence: 'high',
+    location: {
+      file: 'src/Siparis.Api/Services/OrderImportService.cs',
+      start_line: 48,
+      end_line: 48,
+    },
+    snippet_masked: 'var obj = new BinaryFormatter().Deserialize(stream);',
+    status: 'open',
+    status_note: null,
+    rule_id: 'DUY-NET-001',
+    rule_pack_version: '2026.12.1',
+    category: 'unsafe_deserialization',
+    fix_guidance: {
+      summary: 'BinaryFormatter yerine tür listesiyle sınırlı bir serileştirici kullanın.',
+      steps: [
+        'BinaryFormatter kullanımını kaldırın.',
+        'System.Text.Json + içe aktarılan tür listesi kullanın.',
+      ],
+      safe_example:
+        'var options = new JsonSerializerOptions { TypeInfoResolver = new DefaultJsonTypeInfoResolver() };\nvar siparis = await JsonSerializer.DeserializeAsync<Siparis>(stream, options);',
+    },
+    dependency: null,
+    decision_history: [],
+    fingerprint: 'fp-code-deser-502',
+    first_seen_at: FIRST_TS,
+    last_seen_at: FIRST_TS,
+    verified_at: null,
+    fixed_at: null,
+    first_scan_id: null,
+    last_scan_id: null,
+    created_at: FIRST_TS,
+    updated_at: FIRST_TS,
+  },
+  {
+    finding_id: '0193b7c4-9a03-7d52-8e10-71c2a4b6d910',
+    origin: 'dependency',
+    title: 'Zafiyetli bağımlılık: Newtonsoft.Json 12.0.3',
+    description:
+      'Newtonsoft.Json 12.0.3 bilinen yüksek önemli bir açık içeriyor; önerilen sürüm 13.0.3 (major).',
+    why: 'CVE-2024-21907: Newtonsoft.Json 13.0.1 öncesi sürümlerde kötü biçimlendirilmiş girdi StackOverflowException ile hizmet dışı bırakmaya yol açabilir.',
+    cwe_id: null,
+    cwe_title: null,
+    severity: 'high',
+    severity_source: 'ghsa_label',
+    confidence: 'high',
+    location: { package: 'Newtonsoft.Json', ecosystem: 'NuGet', version: '12.0.3' },
+    snippet_masked: null,
+    status: 'open',
+    status_note: null,
+    rule_id: 'OSV-NuGet-GHSA-5crp-9r3v-q9x3',
+    rule_pack_version: null,
+    category: 'dependency',
+    fix_guidance: {
+      summary: 'Newtonsoft.Json paketini en az 13.0.3 sürümüne güncelleyin.',
+      steps: [
+        'Siparis.Api.csproj içindeki Newtonsoft.Json sürümünü 13.0.3 yapın.',
+        'Paketleri geri yükleyip derleyin ve mevcut testleri çalıştırın.',
+      ],
+      safe_example: '<PackageReference Include="Newtonsoft.Json" Version="13.0.3" />',
+    },
+    dependency: {
+      ecosystem: 'NuGet',
+      name: 'Newtonsoft.Json',
+      installed_version: '12.0.3',
+      osv_id: 'GHSA-5crp-9r3v-q9x3',
+      aliases: ['GHSA-5crp-9r3v-q9x3'],
+      cve_ids: ['CVE-2024-21907'],
+      kev: false,
+      kev_due_date: null,
+      epss: 0.0043,
+      epss_percentile: 0.62,
+      fixed_versions: ['13.0.3'],
+      recommended_version: '13.0.3',
+      summary: 'Kötü biçimlendirilmiş girdi yığın taşmasına ve hizmet kesintisine yol açabilir.',
+      cvss_score: 7.5,
+      cvss_vector: 'CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:H',
+    },
+    decision_history: [],
+    fingerprint: 'fp-dep-newtonsoft',
+    first_seen_at: FIRST_TS,
+    last_seen_at: FIRST_TS,
+    verified_at: null,
+    fixed_at: null,
+    first_scan_id: null,
+    last_scan_id: null,
+    created_at: FIRST_TS,
+    updated_at: FIRST_TS,
+  },
+  {
+    finding_id: '0193b7c4-9a02-7d52-8e10-71c2a4b6d909',
+    origin: 'secret',
+    title: 'Gömülü sır: AWS erişim anahtarı',
+    description: 'appsettings.json içinde AWS erişim anahtarı düz metin olarak duruyor.',
+    why: 'CWE-798: Kaynak kodda bırakılan kimlik bilgileri sürüm kontrolü ve dosya paylaşımıyla sızabilir. Anahtar bulunduğu anda sızmış sayılmalıdır.',
+    cwe_id: 'CWE-798',
+    cwe_title: 'Kodda sabit kodlanmış kimlik bilgileri',
+    severity: 'high',
+    severity_source: 'rule',
+    confidence: 'high',
+    location: { file: 'src/Siparis.Api/appsettings.json', start_line: 17, end_line: 17 },
+    snippet_masked: '"AccessKey": "AKIA••••••••7Q2M"',
+    status: 'open',
+    status_note: null,
+    rule_id: 'DUY-SEC-AWSKEY',
+    rule_pack_version: '2026.12.1',
+    category: 'secret',
+    fix_guidance: {
+      summary:
+        'Anahtarı koddan çıkarın, ortam değişkeni/secret store kullanın ve anahtarı döndürün (rotate).',
+      steps: [
+        'AWS hesabında anahtarı iptal edip yenisini oluşturun.',
+        'appsettings.json yerine ortam değişkeni kullanın.',
+      ],
+      safe_example: '"AccessKey": "${AWS_ACCESS_KEY_ID}"',
+    },
+    dependency: null,
+    decision_history: [],
+    fingerprint: 'fp-secret-awskey',
+    first_seen_at: FIRST_TS,
+    last_seen_at: FIRST_TS,
+    verified_at: null,
+    fixed_at: null,
+    first_scan_id: null,
+    last_scan_id: null,
+    created_at: FIRST_TS,
+    updated_at: FIRST_TS,
+  },
+  {
+    finding_id: '0193b7c4-9a04-7d52-8e10-71c2a4b6d911',
+    origin: 'code',
+    title: 'DOM XSS (bypassSecurityTrustHtml)',
+    description:
+      'Sipariş açıklaması Angular güvenlik denetimini atlatarak doğrudan DOM’a yazılıyor.',
+    why: 'CWE-79: Kullanıcı girdisi güvenilir HTML olarak işaretlenince tarayıcı içindeki betik çalışır; saldırgan oturum bilgilerini çalabilir.',
+    cwe_id: 'CWE-79',
+    cwe_title: 'Web sayfasına yerleştirilen girdilerde yetersiz etkisizleştirme (XSS)',
+    severity: 'medium',
+    severity_source: 'rule',
+    confidence: 'high',
+    location: {
+      file: 'src/Siparis.Web/src/app/siparis/siparis-list.component.ts',
+      start_line: 63,
+      end_line: 63,
+    },
+    snippet_masked: 'this.sanitizer.bypassSecurityTrustHtml(row.aciklama);',
+    status: 'open',
+    status_note: null,
+    rule_id: 'DUY-NG-004',
+    rule_pack_version: '2026.12.1',
+    category: 'xss',
+    fix_guidance: {
+      summary: 'Kullanıcı girdisini HTML olarak işaretlemeyin; normal metin bağlaması kullanın.',
+      steps: [
+        'bypassSecurityTrustHtml çağrısını kaldırın.',
+        'Şablonda metin ara değer bağlaması ({{ }}) kullanın.',
+      ],
+      safe_example: '<p>{{ siparis.aciklama }}</p>',
+    },
+    dependency: null,
+    decision_history: [],
+    fingerprint: 'fp-code-dom-xss',
+    first_seen_at: FIRST_TS,
+    last_seen_at: FIRST_TS,
+    verified_at: null,
+    fixed_at: null,
+    first_scan_id: null,
+    last_scan_id: null,
+    created_at: FIRST_TS,
+    updated_at: FIRST_TS,
+  },
+  {
+    finding_id: '0193b7c4-9a05-7d52-8e10-71c2a4b6d912',
+    origin: 'code',
+    title: 'Aşırı veri bağlama (overposting): [Bind] tüm alanlar',
+    description:
+      'Güncelleme uç noktası istek gövdesindeki tüm alanları doğrudan Siparis modeline bağlıyor.',
+    why: 'CWE-915: İstemcinin göndermediği gereken alanlar (ör. ToplamTutar, Durum) da güncellenebilir; yetki yükseltme ve veri bozulması doğurur.',
+    cwe_id: 'CWE-915',
+    cwe_title: 'İstenmeden erişilebilen veya değiştirilebilen veri öznitelikleri',
+    severity: 'medium',
+    severity_source: 'rule',
+    confidence: 'high',
+    location: {
+      file: 'src/Siparis.Api/Controllers/SiparislerController.cs',
+      start_line: 31,
+      end_line: 31,
+    },
+    snippet_masked: 'public IActionResult Guncelle([Bind] Siparis siparis)',
+    status: 'open',
+    status_note: null,
+    rule_id: 'DUY-NET-007',
+    rule_pack_version: '2026.12.1',
+    category: 'overposting',
+    fix_guidance: {
+      summary: 'Yalnız güncellenebilir alanları taşıyan bir istek modeli (DTO) kullanın.',
+      steps: ['[Bind] özniteliğini kaldırın.', 'SiparisGuncellemeIstegi adlı bir DTO tanımlayıp eşleyin.'],
+      safe_example: 'public IActionResult Guncelle(SiparisGuncellemeIstegi istek)',
+    },
+    dependency: null,
+    decision_history: [],
+    fingerprint: 'fp-code-overpost',
+    first_seen_at: FIRST_TS,
+    last_seen_at: FIRST_TS,
+    verified_at: null,
+    fixed_at: null,
+    first_scan_id: null,
+    last_scan_id: null,
+    created_at: FIRST_TS,
+    updated_at: FIRST_TS,
+  },
+  {
+    finding_id: '0193b7c4-9a06-7d52-8e10-71c2a4b6d913',
+    origin: 'dependency',
+    title: 'Zafiyetli bağımlılık: lodash 4.17.20',
+    description: 'lodash 4.17.20 düşük önemli bilinen bir açık içeriyor; önerilen sürüm 4.17.21.',
+    why: 'GHSA-35jh-r3h4-6jhm: lodash komut enjeksiyonuna yol açabilen bir zafiyet içerir.',
+    cwe_id: null,
+    cwe_title: null,
+    severity: 'low',
+    severity_source: 'ghsa_label',
+    confidence: 'high',
+    location: { package: 'lodash', ecosystem: 'npm', version: '4.17.20' },
+    snippet_masked: null,
+    status: 'open',
+    status_note: null,
+    rule_id: 'OSV-npm-GHSA-35jh-r3h4-6jhm',
+    rule_pack_version: null,
+    category: 'dependency',
+    fix_guidance: {
+      summary: 'lodash paketini 4.17.21 sürümüne güncelleyin.',
+      steps: ['package.json içindeki lodash sürümünü 4.17.21 yapın.', 'npm install çalıştırın.'],
+      safe_example: '"lodash": "4.17.21"',
+    },
+    dependency: {
+      ecosystem: 'npm',
+      name: 'lodash',
+      installed_version: '4.17.20',
+      osv_id: 'GHSA-35jh-r3h4-6jhm',
+      aliases: ['GHSA-35jh-r3h4-6jhm'],
+      cve_ids: [],
+      kev: null,
+      kev_due_date: null,
+      epss: null,
+      epss_percentile: null,
+      fixed_versions: ['4.17.21'],
+      recommended_version: '4.17.21',
+      summary: 'Komut enjeksiyonuna yol açabilen bir zafiyet içerir.',
+      cvss_score: 5.3,
+      cvss_vector: null,
+    },
+    decision_history: [],
+    fingerprint: 'fp-dep-lodash',
+    first_seen_at: FIRST_TS,
+    last_seen_at: FIRST_TS,
+    verified_at: null,
+    fixed_at: null,
+    first_scan_id: null,
+    last_scan_id: null,
+    created_at: FIRST_TS,
+    updated_at: FIRST_TS,
+  },
+];
+
+/** BE `FindingListItem` view of a detail row (detail-only fields are not sent by findings.list). */
+export function toFindingListItem(detail: FindingDetail) {
+  const {
+    why: _why,
+    fingerprint: _fingerprint,
+    first_seen_at: _firstSeen,
+    last_seen_at: _lastSeen,
+    verified_at: _verified,
+    fixed_at: _fixed,
+    first_scan_id: _firstScan,
+    last_scan_id: _lastScan,
+    created_at: _created,
+    updated_at: _updated,
+    ...item
+  } = detail;
+  return item;
+}
+
+/* ------------------------------------------------------------------ */
+/* Scan summary builder (BE ScanSummary shape)                         */
+/* ------------------------------------------------------------------ */
+
+export function buildScanSummary(args: {
+  scan_id: string;
+  session_id: string;
+  workspace_id: string;
+  kind: 'passive' | 'rescan';
+  status: 'completed' | 'cancelled' | 'failed';
+  started_at: string;
+  finished_at: string | null;
+  duration_ms: number | null;
+  spec: FolderSpec | null;
+  findings: FindingDetail[];
+  error_code?: string | null;
+  error_message?: string | null;
+}): import('../contract').ScanSummary {
+  const { spec, findings } = args;
+  const cancelled = args.status === 'cancelled';
+  const failed = args.status === 'failed';
+  return {
+    scan_id: args.scan_id,
+    session_id: args.session_id,
+    workspace_id: args.workspace_id,
+    kind: args.kind,
+    trigger: 'user',
+    status: args.status,
+    started_at: args.started_at,
+    finished_at: args.finished_at,
+    duration_ms: args.duration_ms,
+    files_total: cancelled ? null : (spec?.counts.total ?? null),
+    files_scanned: cancelled ? null : (spec?.counts.scanned ?? null),
+    files_skipped: cancelled || failed ? [] : (spec?.skipped ?? []),
+    kb_snapshot_version: KB_SNAPSHOT_VERSION,
+    rule_pack_versions: rulePackVersions(),
+    findings_total: cancelled || failed ? 0 : findings.length,
+    by_class: cancelled || failed ? {} : countFindingsByOrigin(findings),
+    by_severity: cancelled || failed ? {} : countFindingsBySeverity(findings),
+    unsupported_files: cancelled || failed ? 0 : (spec?.counts.unsupported ?? 0),
+    skipped_rules: [],
+    secret_scan_skipped_files: 0,
+    error_code: args.error_code ?? null,
+    error_message: args.error_message ?? null,
+  };
+}

@@ -1,0 +1,16 @@
+[package]
+name = "duyarga-scan"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+duyarga-contract = { path = "../contract" }
+duyarga-knowledge = { path = "../knowledge" }
+serde = { workspace = true }
+serde_json = { workspace = true }
+regex = { workspace = true }
+sha2 = { workspace = true }
+tree-sitter = { workspace = true }
+tree-sitter-c-sharp = { workspace = true }
+tree-sitter-typescript = { workspace = true }

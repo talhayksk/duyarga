@@ -1,0 +1,10 @@
+{
+  "version": 1,
+  "projects": {
+    "clean-web": {
+      "root": "",
+      "sourceRoot": "src",
+      "projectType": "application"
+    }
+  }
+}

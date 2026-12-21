@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512" role="img" aria-label="Duyarga uygulama simgesi (tek renk)">
+  <!-- App icon mono: rounded tile, Mürekkep bg, single Kâğıt mark (core dot same colour). -->
+<rect width="512" height="512" rx="112" fill="#0E1F26"/>
+  <g transform="translate(256,256) scale(2.105) translate(-128,-148.5)">
+    <path fill="#F6F4EF" fill-rule="evenodd" d="M128 73 A76 76 0 1 0 128 225 A76 76 0 1 0 128 73 Z M128 86 A42 42 0 1 1 128 170 A42 42 0 1 1 128 86 Z"/>
+    <rect x="170" y="72" width="34" height="152" fill="#F6F4EF"/>
+    <circle cx="128" cy="149" r="18" fill="#F6F4EF"/>
+  </g>
+</svg>
