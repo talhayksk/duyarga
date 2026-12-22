@@ -1,18 +1,14 @@
-import { useAppStore } from '../state/appStore';
+import { useNavigate } from 'react-router-dom';
 import { Button } from './Button';
 
 /**
- * "AI anahtarı bağla" link (E-04 status bar, E-17 invite). BYOK settings are a
- * later ticket (#07); until then the action explains that it is not wired yet.
+ * "AI anahtarı bağla" invite/link (E-04 status bar, E-17 invite, B-08):
+ * opens the BYOK settings page E-07.
  */
 export function AiKeyLink({ className }: { className?: string }) {
-  const setAnnouncement = useAppStore((s) => s.setAnnouncement);
+  const navigate = useNavigate();
   return (
-    <Button
-      variant="link"
-      className={className}
-      onClick={() => setAnnouncement('AI anahtarı bağlama bu sürümde henüz hazır değil (yakında).')}
-    >
+    <Button variant="link" className={className} onClick={() => navigate('/settings/ai')}>
       AI anahtarı bağla
     </Button>
   );

@@ -10,8 +10,9 @@
 
 use crate::finding::{DependencyInfo, FixGuidance, Location};
 use crate::vocab::{
-    Confidence, ConsentKind, FindingStatus, ModuleStatus, Origin, ScanKind, ScanStatus, ScanTrigger,
-    Severity, WorkspaceKind,
+    AiCallDecision, AiProvider, ApprovalDecision, Confidence, ConsentKind, FindingDecisionOption,
+    FindingStatus, FixPrepareMode, ModuleStatus, Origin, ScanKind, ScanStatus, ScanTrigger, Severity,
+    WorkspaceKind,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -660,4 +661,350 @@ pub struct FindingsCounts {
     pub by_status: BTreeMap<String, u32>,
     pub by_severity: BTreeMap<String, u32>,
     pub by_origin: BTreeMap<String, u32>,
+}
+
+// ---------------------------------------------------------------------------
+// findings.decide / findings.clearDecision (#06)
+// ---------------------------------------------------------------------------
+
+/// `findings.decide` params: file-non-changing decisions for one or more findings.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+#[serde(deny_unknown_fields)]
+pub struct FindingsDecideParams {
+    pub finding_ids: Vec<String>,
+    pub option: FindingDecisionOption,
+    #[serde(default)]
+    #[ts(optional)]
+    pub note: Option<String>,
+    #[serde(default)]
+    #[ts(optional)]
+    pub client_request_id: Option<String>,
+}
+
+/// Updated findings (with their decision history) in request order.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct FindingsDecideResult {
+    pub items: Vec<FindingListItem>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+#[serde(deny_unknown_fields)]
+pub struct FindingsClearDecisionParams {
+    pub finding_id: String,
+}
+
+// ---------------------------------------------------------------------------
+// ai.* (#07)
+// ---------------------------------------------------------------------------
+
+/// Static description of one BYOK provider (E-07 provider picker).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct AiProviderInfo {
+    pub id: AiProvider,
+    pub display_name: String,
+    pub needs_model: bool,
+    pub needs_base_url: bool,
+    pub default_model: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct AiProvidersListResult {
+    pub providers: Vec<AiProviderInfo>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+#[serde(deny_unknown_fields)]
+pub struct AiKeySetParams {
+    pub provider: AiProvider,
+    pub api_key: String,
+    pub model: String,
+    #[serde(default)]
+    #[ts(optional)]
+    pub base_url: Option<String>,
+}
+
+/// Connection status returned by `ai.keyStatus`, `ai.keySet` and embedded in `app.bootstrap`.
+/// Never contains the raw key: only the masked hint (`••••••••7kQ2`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct AiKeyStatusResult {
+    pub connected: bool,
+    pub provider: Option<AiProvider>,
+    pub display_name: Option<String>,
+    pub model: Option<String>,
+    pub base_url: Option<String>,
+    pub masked_hint: Option<String>,
+    pub connected_at: Option<String>,
+    pub last_used_at: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct AiKeyRemoveResult {
+    pub removed: bool,
+    pub connected: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+#[serde(deny_unknown_fields)]
+pub struct AiDecideParams {
+    pub ai_call_id: String,
+    pub decision: AiCallDecision,
+}
+
+/// Result of `ai.decide`. `status` is the resulting `ai_calls.status`
+/// (`denied`, `succeeded`, or `failed` when an error envelope accompanies a consumed call).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct AiDecideResult {
+    pub ai_call_id: String,
+    pub status: String,
+    pub decision: AiCallDecision,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub fix_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub guard_result: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub summary: Option<String>,
+}
+
+/// One manifest item shown on the E-13 consent screen (preview only, no full content).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct AiContextItem {
+    pub key: String,
+    pub label: String,
+    pub kind: String,
+    pub bytes: u32,
+    pub sha256: String,
+    pub preview: String,
+    pub truncated: bool,
+}
+
+// ---------------------------------------------------------------------------
+// fix.* (#08)
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+#[serde(deny_unknown_fields)]
+pub struct FixPrepareAiParams {
+    pub finding_id: String,
+    pub mode: FixPrepareMode,
+    #[serde(default)]
+    #[ts(optional)]
+    pub client_request_id: Option<String>,
+}
+
+/// Result of `fix.prepareAi`: an `ai_calls` row awaiting the E-13 consent decision.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct FixPrepareAiResult {
+    pub ai_call_id: String,
+    pub finding_id: String,
+    pub provider: AiProvider,
+    pub display_name: String,
+    pub model: String,
+    pub context_hash: String,
+    pub context_bytes: u32,
+    pub status: String,
+    pub items: Vec<AiContextItem>,
+    pub not_sent: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+#[serde(deny_unknown_fields)]
+pub struct FixIdParams {
+    pub fix_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+#[serde(deny_unknown_fields)]
+pub struct FixPrepareApplyParams {
+    pub fix_id: String,
+    #[serde(default)]
+    #[ts(optional)]
+    pub confirmations: Option<ApprovalConfirmations>,
+    #[serde(default)]
+    #[ts(optional)]
+    pub client_request_id: Option<String>,
+}
+
+/// Result of `fix.prepareApply`: a pending `approvals` row (E-20).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct FixPrepareApplyResult {
+    pub approval_id: String,
+    pub fix_id: String,
+    pub payload_hash: String,
+    #[ts(type = "unknown")]
+    pub payload: Value,
+    pub requires_confirmations: Vec<String>,
+}
+
+/// One changed file of a fix (`fixes.files_json` entry).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct FixFileItem {
+    pub path: String,
+    pub change_type: String,
+    pub added: u32,
+    pub removed: u32,
+    pub is_test_file: bool,
+    pub diff: String,
+}
+
+/// One entry of `fixes.base_manifest_json`: the file hash at proposal time.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct FixBaseFile {
+    pub path: String,
+    pub sha256: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct FixDetail {
+    pub fix_id: String,
+    pub session_id: String,
+    pub finding_id: Option<String>,
+    pub ai_call_id: Option<String>,
+    pub approval_id: Option<String>,
+    /// `ai_solve` | `ai_own_proposal` | `user_edited` | `ai_test_fix` | `ai_update_fix`
+    pub origin: String,
+    /// `proposed` | `rejected` | `invalidated` | `applied` | `failed` | `reverted`
+    pub state: String,
+    pub summary: String,
+    pub files: Vec<FixFileItem>,
+    pub summary_added: u32,
+    pub summary_removed: u32,
+    /// `ok` | `expectation_requires_confirm` | `blocked_test_removal_or_skip` | `blocked_only_directive` | `blocked_binary`
+    pub guard_result: String,
+    pub touches_tests: bool,
+    pub test_expectation_changed: bool,
+    pub base_manifest: Vec<FixBaseFile>,
+    pub snapshot_id: Option<String>,
+    pub rescan_scan_id: Option<String>,
+    /// `verified` | `still_open` | `unverified`
+    pub rescan_outcome: Option<String>,
+    pub created_at: String,
+    pub applied_at: Option<String>,
+    pub reverted_at: Option<String>,
+    pub invalidated_reason: Option<String>,
+}
+
+// ---------------------------------------------------------------------------
+// approvals.* (the single approval gate, §5.3)
+// ---------------------------------------------------------------------------
+
+/// Explicit confirmation flags stored in `approvals.confirmations_json`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default, TS)]
+#[ts(export)]
+#[serde(deny_unknown_fields)]
+pub struct ApprovalConfirmations {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub major_risk: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub test_expectation_change: Option<bool>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct Approval {
+    pub approval_id: String,
+    pub session_id: Option<String>,
+    pub kind: String,
+    pub subject_type: String,
+    pub subject_id: String,
+    pub status: String,
+    #[ts(type = "unknown")]
+    pub payload: Value,
+    pub payload_hash: String,
+    pub confirmations: Option<ApprovalConfirmations>,
+    pub client_request_id: Option<String>,
+    pub requested_at: String,
+    pub decided_at: Option<String>,
+    pub decided_by: Option<String>,
+    pub executed_at: Option<String>,
+    pub invalidated_reason: Option<String>,
+    #[ts(type = "unknown | null")]
+    pub result: Option<Value>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+#[serde(deny_unknown_fields)]
+pub struct ApprovalsListParams {
+    pub session_id: String,
+    #[serde(default)]
+    #[ts(optional)]
+    pub status: Option<String>,
+    #[serde(default)]
+    #[ts(optional)]
+    pub limit: Option<u32>,
+    #[serde(default)]
+    #[ts(optional)]
+    pub cursor: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct ApprovalsListResult {
+    pub items: Vec<Approval>,
+    pub next_cursor: Option<String>,
+    pub total: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+#[serde(deny_unknown_fields)]
+pub struct ApprovalsGetParams {
+    pub approval_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+#[serde(deny_unknown_fields)]
+pub struct ApprovalsDecideParams {
+    pub approval_id: String,
+    pub decision: ApprovalDecision,
+    #[serde(default)]
+    #[ts(optional)]
+    pub confirmations: Option<ApprovalConfirmations>,
+    #[serde(default)]
+    #[ts(optional)]
+    pub client_request_id: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct ApprovalsDecideResult {
+    pub approval: Approval,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+#[serde(deny_unknown_fields)]
+pub struct ApprovalsCancelParams {
+    pub approval_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct ApprovalsCancelResult {
+    pub approval: Approval,
 }

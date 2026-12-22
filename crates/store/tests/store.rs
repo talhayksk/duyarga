@@ -132,13 +132,14 @@ fn finding(
         dependency_json: dependency_json.map(|d| d.to_string()),
         fingerprint: fingerprint.into(),
         scan_id: scan_id.into(),
+        supersedes_finding_id: None,
     }
 }
 
 #[test]
 fn open_configures_pragmas_and_records_migrations() {
     let (db, _dir) = open_db("pragmas");
-    assert_eq!(db.schema_version(), 3);
+    assert_eq!(db.schema_version(), 4);
     let conn = db.conn();
     let journal: String = conn
         .query_row("PRAGMA journal_mode", [], |r| r.get(0))
@@ -165,8 +166,279 @@ fn open_configures_pragmas_and_records_migrations() {
             (1, "core_onboarding".to_string(), NOW.to_string()),
             (2, "module_a_scan".to_string(), NOW.to_string()),
             (3, "kb_update_runs".to_string(), NOW.to_string()),
+            (4, "decisions_ai_fixes".to_string(), NOW.to_string()),
         ]
     );
+}
+
+#[test]
+fn round_three_tables_record_decisions_ai_calls_approvals_snapshots_and_fixes() {
+    let (db, _dir) = open_db("round3");
+    let conn = db.conn();
+    insert_workspace(&conn, "ws-r3", "C:/work/r3");
+    insert_session(&conn, "sess-r3", "ws-r3");
+    insert_scan(&conn, "scan-r3", "sess-r3", "ws-r3", NOW);
+    findings::insert_many(
+        &conn,
+        &[finding(
+            "f-r3",
+            "sess-r3",
+            "ws-r3",
+            "scan-r3",
+            Origin::Code,
+            Severity::High,
+            "fp-r3",
+            Some("src/A.cs"),
+            None,
+        )],
+        NOW,
+    )
+    .unwrap();
+
+    // finding_decisions: valid rows + CHECK rejections.
+    duyarga_store::repos::decisions::insert(
+        &conn,
+        &NewDecisionRow {
+            id: "d-r3",
+            finding_id: "f-r3",
+            session_id: "sess-r3",
+            option: "leave",
+            status_before: FindingStatus::Open,
+            status_after: FindingStatus::UntouchedUserDecision,
+            user_note: Some("not"),
+            own_proposal_text: None,
+            ai_call_id: None,
+            fix_id: None,
+            approval_id: None,
+            rescan_scan_id: None,
+            outcome: Some("not_applicable"),
+            is_bulk: false,
+            decided_by: "yerel kullanıcı",
+            decided_at: NOW,
+            client_request_id: Some("req-r3"),
+        },
+    )
+    .unwrap();
+    let history = duyarga_store::repos::decisions::for_finding(&conn, "f-r3").unwrap();
+    assert_eq!(history.len(), 1);
+    assert_eq!(history[0].status_after, FindingStatus::UntouchedUserDecision);
+    let bad_option = duyarga_store::repos::decisions::insert(
+        &conn,
+        &NewDecisionRow {
+            id: "d-bad",
+            finding_id: "f-r3",
+            session_id: "sess-r3",
+            option: "closed",
+            status_before: FindingStatus::Open,
+            status_after: FindingStatus::Open,
+            user_note: None,
+            own_proposal_text: None,
+            ai_call_id: None,
+            fix_id: None,
+            approval_id: None,
+            rescan_scan_id: None,
+            outcome: None,
+            is_bulk: false,
+            decided_by: "yerel kullanıcı",
+            decided_at: NOW,
+            client_request_id: None,
+        },
+    );
+    assert!(bad_option.is_err(), "unknown decision option must be rejected by CHECK");
+
+    // ai_calls: key_verify may exist without session/workspace; finding_fix requires both.
+    let manifest = r#"{"schema":"duyarga.ai_context/v1"}"#;
+    duyarga_store::repos::ai::insert_call(
+        &conn,
+        &NewAiCallRow {
+            id: "call-r3",
+            session_id: None,
+            workspace_id: None,
+            provider: "openai",
+            model: "gpt-4o-mini",
+            base_url: None,
+            purpose: "key_verify",
+            linked_entity_type: None,
+            linked_entity_id: None,
+            context_manifest_json: manifest,
+            context_hash: "h",
+            context_bytes: 1,
+            status: "approved",
+            decided_at: Some(NOW),
+            decided_by: Some("yerel kullanıcı"),
+            client_request_id: None,
+            created_at: NOW,
+        },
+    )
+    .unwrap();
+    let orphan_fix_call = duyarga_store::repos::ai::insert_call(
+        &conn,
+        &NewAiCallRow {
+            id: "call-bad",
+            session_id: None,
+            workspace_id: None,
+            provider: "openai",
+            model: "gpt-4o-mini",
+            base_url: None,
+            purpose: "finding_fix",
+            linked_entity_type: None,
+            linked_entity_id: None,
+            context_manifest_json: manifest,
+            context_hash: "h",
+            context_bytes: 1,
+            status: "awaiting_approval",
+            decided_at: None,
+            decided_by: None,
+            client_request_id: None,
+            created_at: NOW,
+        },
+    );
+    assert!(orphan_fix_call.is_err(), "finding_fix calls need session and workspace");
+    assert!(duyarga_store::repos::ai::get_call(&conn, "call-r3").unwrap().is_some());
+    duyarga_store::repos::ai::insert_call(
+        &conn,
+        &NewAiCallRow {
+            id: "call-r3-fix",
+            session_id: Some("sess-r3"),
+            workspace_id: Some("ws-r3"),
+            provider: "openai",
+            model: "gpt-4o-mini",
+            base_url: None,
+            purpose: "finding_fix",
+            linked_entity_type: Some("finding"),
+            linked_entity_id: Some("f-r3"),
+            context_manifest_json: manifest,
+            context_hash: "h",
+            context_bytes: 1,
+            status: "awaiting_approval",
+            decided_at: None,
+            decided_by: None,
+            client_request_id: None,
+            created_at: NOW,
+        },
+    )
+    .unwrap();
+    assert!(duyarga_store::repos::ai::mark_denied(&conn, "call-r3-fix", NOW, "yerel kullanıcı").unwrap());
+    assert!(!duyarga_store::repos::ai::mark_approved(&conn, "call-r3-fix", NOW, "x").unwrap());
+
+    // approvals: pending → approved → executed; unique client_request_id.
+    duyarga_store::repos::approvals::insert(
+        &conn,
+        &NewApprovalRow {
+            id: "ap-r3",
+            session_id: Some("sess-r3"),
+            kind: "fix_apply",
+            subject_type: "fix",
+            subject_id: "fix-r3",
+            payload_json: r#"{"kind":"fix_apply"}"#,
+            payload_hash: "hash",
+            confirmations_json: None,
+            client_request_id: Some("client-ap"),
+            requested_at: NOW,
+        },
+    )
+    .unwrap();
+    assert!(duyarga_store::repos::approvals::insert(
+        &conn,
+        &NewApprovalRow {
+            id: "ap-dup",
+            session_id: Some("sess-r3"),
+            kind: "fix_apply",
+            subject_type: "fix",
+            subject_id: "fix-r3",
+            payload_json: r#"{"kind":"fix_apply"}"#,
+            payload_hash: "hash",
+            confirmations_json: None,
+            client_request_id: Some("client-ap"),
+            requested_at: NOW,
+        }
+    )
+    .is_err());
+    assert!(duyarga_store::repos::approvals::mark_approved(&conn, "ap-r3", NOW, "yerel kullanıcı", None).unwrap());
+    assert!(!duyarga_store::repos::approvals::mark_approved(&conn, "ap-r3", NOW, "x", None).unwrap());
+    assert!(duyarga_store::repos::approvals::mark_executed(&conn, "ap-r3", NOW, "{}").unwrap());
+    assert_eq!(
+        duyarga_store::repos::approvals::get(&conn, "ap-r3").unwrap().unwrap().status,
+        "executed"
+    );
+    assert_eq!(
+        duyarga_store::repos::approvals::list(&conn, "sess-r3", None, 10, None).unwrap().total,
+        1
+    );
+
+    // snapshots + fixes with FKs.
+    duyarga_store::repos::snapshots::insert(
+        &conn,
+        &NewSnapshotRow {
+            id: "snap-r3",
+            session_id: "sess-r3",
+            workspace_id: "ws-r3",
+            purpose: "fix_apply",
+            ref_id: "fix-r3",
+            dir_path: "snapshots/snap-r3",
+            manifest_json: "[]",
+            file_count: 0,
+            bytes: 0,
+            created_at: NOW,
+        },
+    )
+    .unwrap();
+    duyarga_store::repos::fixes::insert(
+        &conn,
+        &NewFixRow {
+            id: "fix-r3",
+            session_id: "sess-r3",
+            finding_id: Some("f-r3"),
+            origin: "ai_solve",
+            ai_call_id: Some("call-r3-fix"),
+            state: "proposed",
+            base_manifest_json: "[]",
+            files_json: "[]",
+            diff_json: "{}",
+            summary_added: 1,
+            summary_removed: 1,
+            guard_result: "ok",
+            touches_tests: false,
+            test_expectation_changed: false,
+            created_at: NOW,
+        },
+    )
+    .unwrap();
+    assert!(duyarga_store::repos::fixes::mark_applied(&conn, "fix-r3", "ap-r3", "snap-r3", NOW).unwrap());
+    assert!(duyarga_store::repos::fixes::mark_rescan(&conn, "fix-r3", "scan-r3", "verified").unwrap());
+    let fix = duyarga_store::repos::fixes::get(&conn, "fix-r3").unwrap().unwrap();
+    assert_eq!(fix.state, "applied");
+    assert_eq!(fix.rescan_outcome.as_deref(), Some("verified"));
+    assert!(duyarga_store::repos::fixes::insert(
+        &conn,
+        &NewFixRow {
+            id: "fix-bad",
+            session_id: "sess-missing",
+            finding_id: None,
+            origin: "ai_solve",
+            ai_call_id: None,
+            state: "proposed",
+            base_manifest_json: "[]",
+            files_json: "[]",
+            diff_json: "{}",
+            summary_added: 0,
+            summary_removed: 0,
+            guard_result: "ok",
+            touches_tests: false,
+            test_expectation_changed: false,
+            created_at: NOW,
+        }
+    )
+    .is_err());
+
+    // Deleting the session cascades to decisions, calls, approvals-fed rows, fixes, snapshots.
+    conn.execute("DELETE FROM sessions WHERE id = 'sess-r3'", []).unwrap();
+    assert!(duyarga_store::repos::decisions::for_finding(&conn, "f-r3").unwrap().is_empty());
+    assert!(duyarga_store::repos::ai::get_call(&conn, "call-r3-fix").unwrap().is_none());
+    assert!(duyarga_store::repos::ai::get_call(&conn, "call-r3").unwrap().is_some(), "key_verify calls have no session");
+    assert!(duyarga_store::repos::fixes::get(&conn, "fix-r3").unwrap().is_none());
+    assert!(duyarga_store::repos::snapshots::get(&conn, "snap-r3").unwrap().is_none());
+    assert!(duyarga_store::repos::approvals::get(&conn, "ap-r3").unwrap().is_none());
 }
 
 #[test]
@@ -178,7 +450,7 @@ fn reopening_an_up_to_date_database_is_a_noop() {
         settings::set(&db.conn(), "telemetry_enabled", &serde_json::json!(false), NOW).unwrap();
     }
     let db = Database::open(&path, NOW2).unwrap();
-    assert_eq!(db.schema_version(), 3);
+    assert_eq!(db.schema_version(), 4);
     assert!(!dir.join("backups").exists(), "no backup when nothing is pending");
     let value = settings::get(&db.conn(), "telemetry_enabled").unwrap();
     assert_eq!(value, Some(serde_json::json!(false)));
@@ -195,7 +467,7 @@ fn pending_migration_takes_a_backup_first_and_prunes_old_ones() {
     }
     // Same database opened by the newer build -> pending migrations + backup.
     let db = Database::open(&path, NOW2).unwrap();
-    assert_eq!(db.schema_version(), 3);
+    assert_eq!(db.schema_version(), 4);
     let backups: Vec<PathBuf> = std::fs::read_dir(dir.join("backups"))
         .unwrap()
         .map(|e| e.unwrap().path())

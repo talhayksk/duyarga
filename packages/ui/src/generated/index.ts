@@ -8,23 +8,47 @@ export const PRIVACY_TEXT_ID = 'privacy.v1';
 export const PRIVACY_TEXT_VERSION = '1.0';
 
 // Event names emitted by the core on the Tauri event channel `duyarga://event`
-// as { name, payload }; payload types are ScanProgressEvent / ScanUpdatedEvent / FindingsUpdatedEvent / KbUpdatedEvent.
+// as { name, payload }; payload types are ScanProgressEvent / ScanUpdatedEvent / FindingsUpdatedEvent / KbUpdatedEvent /
+// AiUpdatedEvent / FixUpdatedEvent.
 export const EVENT_NAMES = {
   scanProgress: 'evt.scan.progress',
   scanUpdated: 'evt.scan.updated',
   findingsUpdated: 'evt.findings.updated',
   kbUpdated: 'evt.kb.updated',
+  aiUpdated: 'evt.ai.updated',
+  fixUpdated: 'evt.fix.updated',
 } as const;
 
 // Tauri command + event channel names used by the desktop shell (crates/app).
 export const TAURI_IPC_COMMAND = 'ipc';
 export const TAURI_EVENT_CHANNEL = 'duyarga://event';
 
+export type { AiCallDecision } from './AiCallDecision';
+export type { AiContextItem } from './AiContextItem';
+export type { AiDecideParams } from './AiDecideParams';
+export type { AiDecideResult } from './AiDecideResult';
+export type { AiKeyRemoveResult } from './AiKeyRemoveResult';
+export type { AiKeySetParams } from './AiKeySetParams';
+export type { AiKeyStatusResult } from './AiKeyStatusResult';
+export type { AiProvider } from './AiProvider';
+export type { AiProviderInfo } from './AiProviderInfo';
+export type { AiProvidersListResult } from './AiProvidersListResult';
 export type { AiSummary } from './AiSummary';
+export type { AiUpdatedEvent } from './AiUpdatedEvent';
 export type { AngularDetection } from './AngularDetection';
 export type { ApiError } from './ApiError';
 export type { AppBootstrap } from './AppBootstrap';
 export type { AppInfo } from './AppInfo';
+export type { Approval } from './Approval';
+export type { ApprovalConfirmations } from './ApprovalConfirmations';
+export type { ApprovalDecision } from './ApprovalDecision';
+export type { ApprovalsCancelParams } from './ApprovalsCancelParams';
+export type { ApprovalsCancelResult } from './ApprovalsCancelResult';
+export type { ApprovalsDecideParams } from './ApprovalsDecideParams';
+export type { ApprovalsDecideResult } from './ApprovalsDecideResult';
+export type { ApprovalsGetParams } from './ApprovalsGetParams';
+export type { ApprovalsListParams } from './ApprovalsListParams';
+export type { ApprovalsListResult } from './ApprovalsListResult';
 export type { Confidence } from './Confidence';
 export type { Consent } from './Consent';
 export type { ConsentGrantParams } from './ConsentGrantParams';
@@ -38,17 +62,31 @@ export type { DotnetDetection } from './DotnetDetection';
 export type { DSummary } from './DSummary';
 export type { ErrorCode } from './ErrorCode';
 export type { FileCounts } from './FileCounts';
+export type { FindingDecisionOption } from './FindingDecisionOption';
 export type { FindingDetail } from './FindingDetail';
 export type { FindingListItem } from './FindingListItem';
+export type { FindingsClearDecisionParams } from './FindingsClearDecisionParams';
 export type { FindingsCounts } from './FindingsCounts';
 export type { FindingsCountsParams } from './FindingsCountsParams';
+export type { FindingsDecideParams } from './FindingsDecideParams';
+export type { FindingsDecideResult } from './FindingsDecideResult';
 export type { FindingsFilter } from './FindingsFilter';
 export type { FindingsGetParams } from './FindingsGetParams';
 export type { FindingsListParams } from './FindingsListParams';
 export type { FindingsListResult } from './FindingsListResult';
 export type { FindingStatus } from './FindingStatus';
 export type { FindingsUpdatedEvent } from './FindingsUpdatedEvent';
+export type { FixBaseFile } from './FixBaseFile';
+export type { FixDetail } from './FixDetail';
+export type { FixFileItem } from './FixFileItem';
 export type { FixGuidance } from './FixGuidance';
+export type { FixIdParams } from './FixIdParams';
+export type { FixPrepareAiParams } from './FixPrepareAiParams';
+export type { FixPrepareAiResult } from './FixPrepareAiResult';
+export type { FixPrepareApplyParams } from './FixPrepareApplyParams';
+export type { FixPrepareApplyResult } from './FixPrepareApplyResult';
+export type { FixPrepareMode } from './FixPrepareMode';
+export type { FixUpdatedEvent } from './FixUpdatedEvent';
 export type { KbCheckResult } from './KbCheckResult';
 export type { KbCounts } from './KbCounts';
 export type { KbHistoryParams } from './KbHistoryParams';

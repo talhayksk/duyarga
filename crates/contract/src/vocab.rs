@@ -136,6 +136,71 @@ string_enum!(ScanStep {
     Report => "report",
 });
 
+// ---------------------------------------------------------------------------
+// #06/#07/#08 vocabularies (additive)
+// ---------------------------------------------------------------------------
+
+// BYOK AI providers (architecture §4.2 `ai_calls.provider`; the schema also
+// tolerates the `google` alias for `gemini`).
+string_enum!(AiProvider {
+    OpenAi => "openai",
+    Anthropic => "anthropic",
+    Gemini => "gemini",
+    AzureOpenAi => "azure_openai",
+    OpenAiCompatible => "openai_compatible",
+});
+
+// File-non-changing per-finding decisions accepted by `findings.decide`.
+string_enum!(FindingDecisionOption {
+    Leave => "leave",
+    AcceptRisk => "accept_risk",
+});
+
+// Decision on a pending approval (`approvals.decide`).
+string_enum!(ApprovalDecision {
+    Approve => "approve",
+    Reject => "reject",
+});
+
+// Decision on an `ai_calls` row awaiting consent (`ai.decide`).
+string_enum!(AiCallDecision {
+    Approve => "approve",
+    Deny => "deny",
+});
+
+// Mode of `fix.prepareAi`; only `solve` is implemented in this build (#09 owns `own_proposal`).
+string_enum!(FixPrepareMode {
+    Solve => "solve",
+    OwnProposal => "own_proposal",
+});
+
+impl AiProvider {
+    pub fn display_name(self) -> &'static str {
+        match self {
+            AiProvider::OpenAi => "OpenAI",
+            AiProvider::Anthropic => "Anthropic",
+            AiProvider::Gemini => "Google Gemini",
+            AiProvider::AzureOpenAi => "Azure OpenAI",
+            AiProvider::OpenAiCompatible => "OpenAI uyumlu",
+        }
+    }
+
+    /// True when the provider needs a user-supplied HTTPS base URL.
+    pub fn needs_base_url(self) -> bool {
+        matches!(self, AiProvider::AzureOpenAi | AiProvider::OpenAiCompatible)
+    }
+
+    pub fn default_model(self) -> Option<&'static str> {
+        match self {
+            AiProvider::OpenAi => Some("gpt-4o-mini"),
+            AiProvider::Anthropic => Some("claude-3-5-sonnet-latest"),
+            AiProvider::Gemini => Some("gemini-2.0-flash"),
+            AiProvider::AzureOpenAi => None,
+            AiProvider::OpenAiCompatible => None,
+        }
+    }
+}
+
 impl Severity {
     /// Deterministic severity ordering used by `findings.list` (architecture §6.3 A3).
     pub fn rank(self) -> u8 {

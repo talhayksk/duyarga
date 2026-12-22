@@ -8,12 +8,15 @@
  * source label and rule packs mirror the BE embedded seed.
  */
 import type {
+  AiContextItem,
+  AiProviderInfo,
   AngularDetection,
   AppInfo,
   DetectionNote,
   DotnetDetection,
   FileCounts,
   FindingDetail,
+  FixDetail,
   KbStatus,
   ModulesAvailability,
   RulePackStatus,
@@ -804,5 +807,288 @@ export function buildScanSummary(args: {
     secret_scan_skipped_files: 0,
     error_code: args.error_code ?? null,
     error_message: args.error_message ?? null,
+  };
+}
+
+/* ------------------------------------------------------------------ */
+/* Round 3 (#06 / #07 / #08) fixtures                                  */
+/* ------------------------------------------------------------------ */
+
+/** Provider catalogue mirroring the BE `ai.providers.list` catalog (crates/ai + contract vocab). */
+export const AI_PROVIDERS: AiProviderInfo[] = [
+  {
+    id: 'openai',
+    display_name: 'OpenAI',
+    needs_model: true,
+    needs_base_url: false,
+    default_model: 'gpt-4o-mini',
+  },
+  {
+    id: 'anthropic',
+    display_name: 'Anthropic',
+    needs_model: true,
+    needs_base_url: false,
+    default_model: 'claude-3-5-sonnet-latest',
+  },
+  {
+    id: 'gemini',
+    display_name: 'Google Gemini',
+    needs_model: true,
+    needs_base_url: false,
+    default_model: 'gemini-2.0-flash',
+  },
+  {
+    id: 'azure_openai',
+    display_name: 'Azure OpenAI',
+    needs_model: true,
+    needs_base_url: true,
+    default_model: null,
+  },
+  {
+    id: 'openai_compatible',
+    display_name: 'OpenAI uyumlu',
+    needs_model: true,
+    needs_base_url: true,
+    default_model: null,
+  },
+];
+
+export const AI_PROVIDER_MASK = '••••••••';
+
+/** Mirrors BE `mask_key`: 8 bullets + last 4 chars (raw key never returned). */
+export function maskApiKey(apiKey: string): string {
+  return `${AI_PROVIDER_MASK}${apiKey.slice(-4)}`;
+}
+
+export function providerById(id: string): AiProviderInfo | null {
+  return AI_PROVIDERS.find((provider) => provider.id === id) ?? null;
+}
+
+export function providerDisplayName(id: string): string {
+  return providerById(id)?.display_name ?? id;
+}
+
+/** Last label segment of a file path (`OrderImportService.cs`). */
+function fileNameOf(path: string): string {
+  const idx = path.lastIndexOf('/');
+  return idx >= 0 ? path.slice(idx + 1) : path;
+}
+
+/**
+ * Deterministic E-13 context manifest (BE `FixPrepareAiResult.items` /
+ * `not_sent`): only the finding summary + the matching file section (±20
+ * lines, max 120), masked values only, and the explicit "not sent" list.
+ */
+export function buildAiContextManifest(finding: FindingDetail): {
+  items: AiContextItem[];
+  not_sent: string[];
+} {
+  const items: AiContextItem[] = [];
+  const location = finding.location;
+  const locationText =
+    'file' in location
+      ? `${location.file}:${location.start_line}`
+      : `${location.package} ${location.version} (${location.ecosystem})`;
+  items.push({
+    key: 'finding',
+    label: `Bulgu bilgisi: ${finding.cwe_id ?? finding.rule_id ?? 'bulgu'}, başlık, dosya yolu, satır`,
+    kind: 'finding',
+    bytes: 412,
+    sha256: 'a'.repeat(64),
+    preview: [
+      `Başlık: ${finding.title}`,
+      finding.cwe_id ? `CWE: ${finding.cwe_id}` : null,
+      `Konum: ${locationText}`,
+      finding.snippet_masked ? `Kesit (maskeli): ${finding.snippet_masked}` : null,
+    ]
+      .filter(Boolean)
+      .join('\n'),
+    truncated: false,
+  });
+
+  if ('file' in location) {
+    const editedStart = Math.max(1, location.start_line - 20);
+    const editedEnd = Math.min(editedStart + 40, location.end_line + 20);
+    const lineCount = editedEnd - editedStart + 1;
+    const previewLines: string[] = [
+      `// ${fileNameOf(location.file)} (satır ${editedStart}–${editedEnd})`,
+    ];
+    if (editedStart < location.start_line) previewLines.push('// ...');
+    previewLines.push(finding.snippet_masked ?? '// (kesit yok)');
+    if (location.end_line < editedEnd) previewLines.push('// ...');
+    items.push({
+      key: 'file_section',
+      label: `Dosya bölümü: ${fileNameOf(location.file)} satır ${editedStart}–${editedEnd} (${lineCount} satır)`,
+      kind: 'file_section',
+      bytes: 1229,
+      sha256: 'b'.repeat(64),
+      preview: previewLines.join('\n'),
+      truncated: lineCount > 40,
+    });
+  } else if (finding.dependency) {
+    items.push({
+      key: 'dependency',
+      label: `Bağımlılık bilgisi: ${locationText}`,
+      kind: 'dependency',
+      bytes: 256,
+      sha256: 'c'.repeat(64),
+      preview: `${finding.dependency.ecosystem}:${finding.dependency.name}@${finding.dependency.installed_version}`,
+      truncated: false,
+    });
+  }
+
+  return {
+    items,
+    not_sent: ['Projenin geri kalanı', 'Diğer dosyalar', 'Diğer bulgular'],
+  };
+}
+
+/** Dependency findings map to their manifest file for the canned proposal. */
+function proposalPath(finding: FindingDetail): string {
+  if ('file' in finding.location) return finding.location.file;
+  const eco = finding.dependency?.ecosystem?.toLowerCase() ?? '';
+  if (eco === 'npm') return 'src/Siparis.Web/package.json';
+  return 'src/Siparis.Api/Siparis.Api.csproj';
+}
+
+function findingCodeLines(finding: FindingDetail): { before: string[]; after: string[] } {
+  if (finding.finding_id.startsWith('0193b7c4-9a01')) {
+    // BinaryFormatter (CWE-502) — the UX worked example.
+    return {
+      before: [
+        'using System.Runtime.Serialization.Formatters.Binary;',
+        'var formatter = new BinaryFormatter();',
+        'var obj = formatter.Deserialize(stream);',
+        'return (Siparis)obj;',
+      ],
+      after: [
+        'using System.Text.Json;',
+        'var options = new JsonSerializerOptions',
+        '{',
+        '    TypeInfoResolver = new DefaultJsonTypeInfoResolver(),',
+        '};',
+        'var siparis = await JsonSerializer.DeserializeAsync<Siparis>(stream, options);',
+        'return siparis;',
+      ],
+    };
+  }
+  if (finding.dependency) {
+    const dep = finding.dependency;
+    const current = dep.installed_version;
+    const target = dep.recommended_version ?? dep.fixed_versions[0] ?? current;
+    if (dep.ecosystem.toLowerCase() === 'npm') {
+      return {
+        before: [`"${dep.name}": "${current}"`],
+        after: [`"${dep.name}": "${target}"`],
+      };
+    }
+    return {
+      before: [`<PackageReference Include="${dep.name}" Version="${current}" />`],
+      after: [`<PackageReference Include="${dep.name}" Version="${target}" />`],
+    };
+  }
+  const snippet = finding.snippet_masked ?? `// ${finding.title}`;
+  const steps = finding.fix_guidance?.steps ?? [];
+  const example = finding.fix_guidance?.safe_example;
+  return {
+    before: [snippet],
+    after: example ? example.split('\n') : steps.length > 0 ? steps : ['// Düzeltme uygulandı'],
+  };
+}
+
+/** Unified-diff text of the canned proposal (BE `FixFileItem.diff` is a string). */
+function buildUnifiedDiff(before: string[], after: string[]): { diff: string; added: number; removed: number } {
+  const lines = [
+    ' // önceki bağlam',
+    ...before.map((line) => `-${line}`),
+    ...after.map((line) => `+${line}`),
+    ' // sonraki bağlam',
+  ];
+  return { diff: lines.join('\n'), added: after.length, removed: before.length };
+}
+
+/**
+ * Deterministic E-20 canned proposal for a finding, BE-shaped (`FixDetail`
+ * from crates/contract): one file, `files[].diff` as unified diff text,
+ * `summary_added` / `summary_removed`, guard result, base manifest.
+ */
+export function buildFixProposal(
+  finding: FindingDetail,
+  args: {
+    fixId: string;
+    sessionId: string;
+    aiCallId: string;
+    createdAt: string;
+    testExpectationChange?: boolean;
+  },
+): FixDetail {
+  const path = proposalPath(finding);
+  const { before, after } = findingCodeLines(finding);
+  const { diff, added, removed } = buildUnifiedDiff(before, after);
+  const testChange = args.testExpectationChange === true;
+  return {
+    fix_id: args.fixId,
+    session_id: args.sessionId,
+    finding_id: finding.finding_id,
+    ai_call_id: args.aiCallId,
+    approval_id: null,
+    origin: 'ai_solve',
+    state: 'proposed',
+    summary: finding.fix_guidance?.summary ?? 'Önerilen düzeltme',
+    files: [
+      {
+        path,
+        change_type: 'modify',
+        added,
+        removed,
+        is_test_file: testChange,
+        diff,
+      },
+    ],
+    summary_added: added,
+    summary_removed: removed,
+    guard_result: testChange ? 'expectation_requires_confirm' : 'ok',
+    touches_tests: testChange,
+    test_expectation_changed: testChange,
+    base_manifest: [{ path, sha256: 'd'.repeat(64) }],
+    snapshot_id: null,
+    rescan_scan_id: null,
+    rescan_outcome: null,
+    created_at: args.createdAt,
+    applied_at: null,
+    reverted_at: null,
+    invalidated_reason: null,
+  };
+}
+
+/** `approvals.payload_json` for `kind='fix_apply'` (mirrors core `cmd_fix_prepare_apply`). */
+export function buildApprovalPayload(
+  fix: FixDetail,
+  finding: FindingDetail | null,
+  requiresConfirmations: string[],
+): Record<string, unknown> {
+  return {
+    kind: 'fix_apply',
+    fix_id: fix.fix_id,
+    session_id: fix.session_id,
+    finding: finding
+      ? {
+          finding_id: finding.finding_id,
+          rule_id: finding.rule_id,
+          title: finding.title,
+          severity: finding.severity,
+          location: finding.location,
+        }
+      : null,
+    summary: fix.summary,
+    files: fix.files,
+    summary_added: fix.summary_added,
+    summary_removed: fix.summary_removed,
+    guard_result: fix.guard_result,
+    touches_tests: fix.touches_tests,
+    requires_confirmations: requiresConfirmations,
+    base_manifest: fix.base_manifest,
+    reversibility:
+      'Geri alınabilir: uygulamadan önce geri dönüş noktası oluşturulur; tek işlemle geri alabilirsiniz.',
   };
 }

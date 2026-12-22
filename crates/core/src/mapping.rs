@@ -3,7 +3,8 @@
 use duyarga_contract::commands::*;
 use duyarga_contract::error::{ApiError, ErrorCode};
 use duyarga_contract::finding::{DecisionRecord, DependencyInfo, FixGuidance, Location};
-use duyarga_store::rows::{FindingRow, ScanRow, ScanSummaryData};
+use duyarga_ai::AiError;
+use duyarga_store::rows::{AiConnectionRow, ApprovalRow, DecisionRow, FindingRow, ScanRow, ScanSummaryData};
 use duyarga_store::StoreError;
 use duyarga_store::StoreErrorKind;
 use duyarga_knowledge::KnowledgeError;
@@ -30,6 +31,12 @@ pub fn map_write_error(err: StoreError) -> ApiError {
         }
         _ => map_store_error(err),
     }
+}
+
+pub fn map_ai_error(err: AiError) -> ApiError {
+    let details = err.details();
+    let code = err.error_code();
+    ApiError::with_details(code, err.message, details)
 }
 
 pub fn map_knowledge_error(err: KnowledgeError) -> ApiError {
@@ -70,7 +77,10 @@ fn parse_opt_json_col<T: serde::de::DeserializeOwned>(
     }
 }
 
-pub fn finding_row_to_item(row: &FindingRow) -> Result<FindingListItem, ApiError> {
+pub fn finding_row_to_item(
+    row: &FindingRow,
+    decision_history: Vec<DecisionRecord>,
+) -> Result<FindingListItem, ApiError> {
     let location: Location = parse_json_col(&row.location_json, "location_json")?;
     let fix_guidance: Option<FixGuidance> = parse_opt_json_col(&row.fix_guidance_json, "fix_guidance_json")?;
     let dependency: Option<DependencyInfo> = parse_opt_json_col(&row.dependency_json, "dependency_json")?;
@@ -93,13 +103,16 @@ pub fn finding_row_to_item(row: &FindingRow) -> Result<FindingListItem, ApiError
         category: row.category.clone(),
         fix_guidance,
         dependency,
-        decision_history: Vec::<DecisionRecord>::new(),
+        decision_history,
     })
 }
 
-pub fn finding_row_to_detail(row: &FindingRow) -> Result<FindingDetail, ApiError> {
+pub fn finding_row_to_detail(
+    row: &FindingRow,
+    decision_history: Vec<DecisionRecord>,
+) -> Result<FindingDetail, ApiError> {
     Ok(FindingDetail {
-        item: finding_row_to_item(row)?,
+        item: finding_row_to_item(row, decision_history)?,
         why: row.why.clone(),
         fingerprint: row.fingerprint.clone(),
         first_seen_at: row.first_seen_at.clone(),
@@ -111,6 +124,80 @@ pub fn finding_row_to_detail(row: &FindingRow) -> Result<FindingDetail, ApiError
         created_at: row.created_at.clone(),
         updated_at: row.updated_at.clone(),
     })
+}
+
+pub fn decision_row_to_record(row: &DecisionRow) -> DecisionRecord {
+    DecisionRecord {
+        id: row.id.clone(),
+        option: row.option.clone(),
+        status_before: row.status_before,
+        status_after: row.status_after,
+        user_note: row.user_note.clone(),
+        own_proposal_text: row.own_proposal_text.clone(),
+        outcome: row.outcome.clone(),
+        fix_id: row.fix_id.clone(),
+        approval_id: row.approval_id.clone(),
+        rescan_scan_id: row.rescan_scan_id.clone(),
+        is_bulk: row.is_bulk,
+        decided_by: row.decided_by.clone(),
+        decided_at: row.decided_at.clone(),
+    }
+}
+
+/// Converts an `approvals` row to the wire DTO (JSON columns parsed).
+pub fn approval_row_to_dto(row: &ApprovalRow) -> Result<Approval, ApiError> {
+    let payload: serde_json::Value = parse_json_col(&row.payload_json, "approvals.payload_json")?;
+    let confirmations: Option<ApprovalConfirmations> =
+        parse_opt_json_col(&row.confirmations_json, "approvals.confirmations_json")?;
+    let result: Option<serde_json::Value> =
+        parse_opt_json_col(&row.result_json, "approvals.result_json")?;
+    Ok(Approval {
+        approval_id: row.id.clone(),
+        session_id: row.session_id.clone(),
+        kind: row.kind.clone(),
+        subject_type: row.subject_type.clone(),
+        subject_id: row.subject_id.clone(),
+        status: row.status.clone(),
+        payload,
+        payload_hash: row.payload_hash.clone(),
+        confirmations,
+        client_request_id: row.client_request_id.clone(),
+        requested_at: row.requested_at.clone(),
+        decided_at: row.decided_at.clone(),
+        decided_by: row.decided_by.clone(),
+        executed_at: row.executed_at.clone(),
+        invalidated_reason: row.invalidated_reason.clone(),
+        result,
+    })
+}
+
+/// Converts the single `ai_connections` row to `ai.keyStatus`.
+pub fn ai_connection_to_status(row: Option<&AiConnectionRow>) -> AiKeyStatusResult {
+    match row {
+        None => AiKeyStatusResult {
+            connected: false,
+            provider: None,
+            display_name: None,
+            model: None,
+            base_url: None,
+            masked_hint: None,
+            connected_at: None,
+            last_used_at: None,
+        },
+        Some(row) => {
+            let provider = row.provider.parse::<duyarga_contract::vocab::AiProvider>().ok();
+            AiKeyStatusResult {
+                connected: true,
+                provider,
+                display_name: provider.map(|p| p.display_name().to_string()),
+                model: Some(row.model.clone()),
+                base_url: row.base_url.clone(),
+                masked_hint: Some(row.masked_hint.clone()),
+                connected_at: Some(row.connected_at.clone()),
+                last_used_at: row.last_used_at.clone(),
+            }
+        }
+    }
 }
 
 pub fn scan_row_to_summary(row: &ScanRow) -> Result<ScanSummary, ApiError> {

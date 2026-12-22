@@ -177,7 +177,7 @@ fn app_info_and_bootstrap_report_the_documented_initial_state() {
     let (engine, _sink, _dir) = open_engine("bootstrap");
     let info = ok(engine.call("app.info", json!({})));
     assert_eq!(info["contract_version"], 1);
-    assert_eq!(info["db_schema"], 3);
+    assert_eq!(info["db_schema"], 4);
     assert_eq!(info["app_version"], env!("CARGO_PKG_VERSION"));
     assert_eq!(info["platform"], std::env::consts::OS);
 
@@ -1189,16 +1189,19 @@ fn kb_status_and_offline_guarantee() {
     assert!(packs.iter().all(|p| p["signature_status"] == "bundled_seed"));
     assert!(engine.kb_db_path().exists(), "bundled seed kb.db is materialised under the data dir");
 
-    // Offline guarantee (updated for #05): the ONLY network client in the
-    // workspace is `reqwest` in crates/knowledge (the injected FeedFetcher used
-    // by kb.checkNow/updateNow and the automatic update tick). The scan path
-    // (scan crate, store, contract, kbgen, core::scan_cmd) never references it,
-    // and no other member manifest declares an HTTP client.
+    // Offline guarantee (updated for #05 and #07/#08): the only network clients
+    // in the workspace are `reqwest` in crates/knowledge (public KB updates) and
+    // `reqwest` + `keyring` in crates/ai (BYOK provider calls and the OS secret
+    // store). The scan path (scan/wsops/fix/store/contract/kbgen) and core's
+    // scan/decision/fix/approval modules never reference them; every other
+    // member manifest declares no HTTP client or keychain dependency.
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let manifests = [
         ("contract", include_str!("../../contract/Cargo.toml")),
         ("store", include_str!("../../store/Cargo.toml")),
+        ("wsops", include_str!("../../wsops/Cargo.toml")),
         ("scan", include_str!("../../scan/Cargo.toml")),
+        ("fix", include_str!("../../fix/Cargo.toml")),
         ("core", include_str!("../../core/Cargo.toml")),
         ("app", include_str!("../../app/Cargo.toml")),
         ("kbgen", include_str!("../../kbgen/Cargo.toml")),
@@ -1211,6 +1214,7 @@ fn kb_status_and_offline_guarantee() {
             .collect();
         for forbidden in [
             "reqwest", "hyper", "ureq", "isahc", "surf", "curl", "attohttpc", "h2", "tauri-plugin-http",
+            "keyring",
         ] {
             assert!(
                 !deps.iter().any(|l| l.starts_with(forbidden) || l.starts_with(&format!("\"{forbidden}\""))),
@@ -1220,12 +1224,23 @@ fn kb_status_and_offline_guarantee() {
     }
     let knowledge_manifest = include_str!("../../knowledge/Cargo.toml");
     assert!(knowledge_manifest.contains("reqwest = { workspace = true }"));
+    let ai_manifest = include_str!("../../ai/Cargo.toml");
+    assert!(ai_manifest.contains("reqwest = { workspace = true }"));
+    assert!(ai_manifest.contains("keyring = { workspace = true }"));
+    assert!(!knowledge_manifest.contains("keyring"));
 
-    // Source scan: the scan/store/contract/kbgen code (and core's scan command
-    // module) contain no reference to the fetcher or the HTTP client.
+    // Source scan: the scan/wsops/fix/store/contract/kbgen code contain no
+    // reference to the fetcher, the AI transport or an HTTP client.
     let forbidden_tokens = ["reqwest", "FeedFetcher", "HttpFeedFetcher", "checked_get", "download_feeds"];
-    let scan_only_dirs = ["crates/scan/src", "crates/store/src", "crates/contract/src", "crates/kbgen/src"];
-    for dir in scan_only_dirs {
+    let offline_dirs = [
+        "crates/scan/src",
+        "crates/wsops/src",
+        "crates/fix/src",
+        "crates/store/src",
+        "crates/contract/src",
+        "crates/kbgen/src",
+    ];
+    for dir in offline_dirs {
         for file in rs_files(&root.join(dir)) {
             let text = fs::read_to_string(&file).unwrap();
             for token in forbidden_tokens {
@@ -1237,7 +1252,15 @@ fn kb_status_and_offline_guarantee() {
             }
         }
     }
-    let core_files = ["mapping.rs", "settings.rs", "lib.rs", "scan_cmd.rs"];
+    let core_files = [
+        "mapping.rs",
+        "settings.rs",
+        "lib.rs",
+        "scan_cmd.rs",
+        "decision_cmd.rs",
+        "fix_cmd.rs",
+        "approval_cmd.rs",
+    ];
     for name in core_files {
         let file = root.join("crates/core/src").join(name);
         let text = fs::read_to_string(&file).unwrap();
@@ -1247,11 +1270,18 @@ fn kb_status_and_offline_guarantee() {
                 "crates/core/src/{name} must stay offline but mentions {token}"
             );
         }
+        assert!(
+            !text.contains("keyring"),
+            "crates/core/src/{name} must not reference the keychain crate directly"
+        );
     }
-    // ...while the network capability is confined to the update module.
+    // ...while the network capability is confined to the update and AI modules
+    // (ai_cmd only reaches HTTP through the injected duyarga_ai transport).
     let kb_cmd_src = fs::read_to_string(root.join("crates/core/src/kb_cmd.rs")).unwrap();
     assert!(kb_cmd_src.contains("download_feeds"));
     assert!(kb_cmd_src.contains("download_channel_packs"));
+    let ai_cmd_src = fs::read_to_string(root.join("crates/core/src/ai_cmd.rs")).unwrap();
+    assert!(ai_cmd_src.contains("self.ai_runtime.transport"));
 
     // No shell/fs/http plugin permissions are granted in the Tauri capability file.
     let capability = include_str!("../../app/capabilities/default.json");

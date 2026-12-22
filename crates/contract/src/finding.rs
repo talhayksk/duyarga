@@ -89,7 +89,7 @@ pub struct DependencyInfo {
     pub cvss_vector: Option<String>,
 }
 
-/// One entry of the per-finding decision history (populated by ticket #06).
+/// One entry of the per-finding decision history (#06/#08; never carries raw AI context).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[ts(export)]
 pub struct DecisionRecord {
@@ -98,6 +98,24 @@ pub struct DecisionRecord {
     pub status_before: FindingStatus,
     pub status_after: FindingStatus,
     pub user_note: Option<String>,
+    /// Free-text instruction of the "apply my own proposal" flow (#09; always absent in this build).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub own_proposal_text: Option<String>,
+    /// `not_applicable` | `applied` | `verified` | `still_open` | `unverified` | `reverted`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub outcome: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub fix_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub approval_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub rescan_scan_id: Option<String>,
+    pub is_bulk: bool,
     pub decided_by: String,
     pub decided_at: String,
 }

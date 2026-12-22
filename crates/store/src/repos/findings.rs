@@ -81,7 +81,7 @@ pub fn insert_many(conn: &Connection, rows: &[NewFindingRow], now: &str) -> Resu
                                verified_by_scan_id, supersedes_finding_id, first_seen_at, last_seen_at, verified_at,
                                fixed_at, created_at, updated_at)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22,
-                 ?23, ?24, 'open', NULL, ?25, ?25, NULL, NULL, ?26, ?26, NULL, NULL, ?26, ?26)",
+                 ?23, ?24, 'open', NULL, ?25, ?25, NULL, ?26, ?27, ?27, NULL, NULL, ?27, ?27)",
     )?;
     for r in rows {
         stmt.execute(rusqlite::params![
@@ -110,6 +110,7 @@ pub fn insert_many(conn: &Connection, rows: &[NewFindingRow], now: &str) -> Resu
             r.dependency_json,
             r.fingerprint,
             r.scan_id,
+            r.supersedes_finding_id,
             now,
         ])?;
     }
@@ -124,6 +125,135 @@ pub fn get(conn: &Connection, id: &str) -> Result<Option<FindingRow>, StoreError
             FindingRow::from_row,
         )
         .optional()?)
+}
+
+/// Decision transition (`leave`/`accept_risk`/`clearDecision`): sets the status directly.
+pub fn set_decision_status(
+    conn: &Connection,
+    id: &str,
+    status: FindingStatus,
+    updated_at: &str,
+) -> Result<bool, StoreError> {
+    let changed = conn.execute(
+        "UPDATE findings SET status = ?2, status_note = NULL, updated_at = ?3 WHERE id = ?1",
+        rusqlite::params![id, status.as_str(), updated_at],
+    )?;
+    Ok(changed == 1)
+}
+
+/// Marks a finding verified by a verification rescan (clears any status note).
+pub fn mark_verified(
+    conn: &Connection,
+    id: &str,
+    scan_id: &str,
+    verified_at: &str,
+    fixed_at: &str,
+    updated_at: &str,
+) -> Result<bool, StoreError> {
+    let changed = conn.execute(
+        "UPDATE findings SET status = 'verified', status_note = NULL, verified_by_scan_id = ?2,
+                verified_at = ?3, fixed_at = ?4, updated_at = ?5 WHERE id = ?1",
+        rusqlite::params![id, scan_id, verified_at, fixed_at, updated_at],
+    )?;
+    Ok(changed == 1)
+}
+
+/// A verification rescan could not complete: the fix is applied but unverified.
+pub fn mark_fixed_unverified(
+    conn: &Connection,
+    id: &str,
+    fixed_at: &str,
+    updated_at: &str,
+) -> Result<bool, StoreError> {
+    let changed = conn.execute(
+        "UPDATE findings SET status = 'fixed_unverified', status_note = NULL, fixed_at = ?2, updated_at = ?3
+         WHERE id = ?1",
+        rusqlite::params![id, fixed_at, updated_at],
+    )?;
+    Ok(changed == 1)
+}
+
+/// The finding is still produced after the rescan: stays `open` with the note `hâlâ açık`.
+pub fn mark_still_open(
+    conn: &Connection,
+    id: &str,
+    status_note: &str,
+    updated_at: &str,
+) -> Result<bool, StoreError> {
+    let changed = conn.execute(
+        "UPDATE findings SET status = 'open', status_note = ?2, fixed_at = NULL, updated_at = ?3 WHERE id = ?1",
+        rusqlite::params![id, status_note, updated_at],
+    )?;
+    Ok(changed == 1)
+}
+
+/// Revert / clear: back to `open` and clear verification evidence.
+pub fn reopen(
+    conn: &Connection,
+    id: &str,
+    updated_at: &str,
+) -> Result<bool, StoreError> {
+    let changed = conn.execute(
+        "UPDATE findings SET status = 'open', status_note = NULL, verified_by_scan_id = NULL, verified_at = NULL,
+                fixed_at = NULL, updated_at = ?2 WHERE id = ?1",
+        rusqlite::params![id, updated_at],
+    )?;
+    Ok(changed == 1)
+}
+
+/// Keeps `last_seen_at`/`last_scan_id` fresh when a rescan produces an already-known finding.
+pub fn touch_last_seen(
+    conn: &Connection,
+    id: &str,
+    scan_id: &str,
+    seen_at: &str,
+) -> Result<bool, StoreError> {
+    let changed = conn.execute(
+        "UPDATE findings SET last_scan_id = ?2, last_seen_at = ?3, updated_at = ?3 WHERE id = ?1",
+        rusqlite::params![id, scan_id, seen_at],
+    )?;
+    Ok(changed == 1)
+}
+
+/// Minimal identity row used by rescan matching/linking.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FindingIdentityRow {
+    pub id: String,
+    pub fingerprint: String,
+    pub rule_id: Option<String>,
+    pub file_path: Option<String>,
+    pub status: FindingStatus,
+}
+
+pub fn identities_for_session(
+    conn: &Connection,
+    session_id: &str,
+) -> Result<Vec<FindingIdentityRow>, StoreError> {
+    let mut stmt = conn.prepare(
+        "SELECT id, fingerprint, rule_id, file_path, status FROM findings WHERE session_id = ?1",
+    )?;
+    let rows = stmt.query_map(rusqlite::params![session_id], |row| {
+        let status: String = row.get("status")?;
+        let parsed: FindingStatus = status.parse().map_err(|e: String| {
+            rusqlite::Error::FromSqlConversionFailure(
+                0,
+                rusqlite::types::Type::Text,
+                Box::new(std::io::Error::new(std::io::ErrorKind::InvalidData, e)),
+            )
+        })?;
+        Ok(FindingIdentityRow {
+            id: row.get("id")?,
+            fingerprint: row.get("fingerprint")?,
+            rule_id: row.get("rule_id")?,
+            file_path: row.get("file_path")?,
+            status: parsed,
+        })
+    })?;
+    let mut out = Vec::new();
+    for row in rows {
+        out.push(row?);
+    }
+    Ok(out)
 }
 
 pub fn count(conn: &Connection, query: &FindingQuery) -> Result<u32, StoreError> {

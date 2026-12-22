@@ -67,6 +67,50 @@ pub enum ErrorCode {
     Offline,
     /// The operation is recognised but not supported by this build.
     Unsupported,
+    /// An AI action needs a connected provider key (or the matching provider is not connected).
+    AiKeyMissing,
+    /// The AI provider rejected the API key (HTTP 401/403).
+    AiAuthFailed,
+    /// The AI provider rate-limited the request (HTTP 429).
+    AiRateLimited,
+    /// The AI provider did not answer within the timeout.
+    AiTimeout,
+    /// The AI provider could not be reached (offline / DNS / connect failure).
+    AiOffline,
+    /// The AI provider answered with an unexpected status or an unparseable body.
+    AiBadResponse,
+    /// The AI provider refused the content (content filter / safety block).
+    AiContentFilter,
+    /// The `ai_calls` row is no longer awaiting a decision.
+    AiCallAlreadyDecided,
+    /// No `ai_calls` row with the given id exists.
+    AiCallNotFound,
+    /// The OS secret store failed to read, write or delete the key.
+    AiKeyStoreFailed,
+    /// No approval row with the given id exists.
+    ApprovalNotFound,
+    /// The approval payload/context no longer matches the current workspace or project state.
+    ApprovalContextChanged,
+    /// The approval needs an explicit confirmation flag (e.g. `test_expectation_change`).
+    ApprovalConfirmationRequired,
+    /// The approval row is no longer pending.
+    ApprovalAlreadyDecided,
+    /// The AI output could not be turned into a valid, safe structured patch.
+    FixBadResponse,
+    /// The test guard blocked the proposed patch (test deletion/skip/only directive).
+    FixGuardBlocked,
+    /// The action is not valid for the fix's current state.
+    FixInvalidState,
+    /// No fix with the given id exists.
+    FixNotFound,
+    /// Writing the approved patch to the workspace failed (snapshot restored, nothing applied).
+    FixApplyFailed,
+    /// Revert is refused because the workspace file changed after the fix was applied.
+    FixRevertConflict,
+    /// The finding cannot be fixed by an AI file patch in this build (no file, not open).
+    FixNotApplicable,
+    /// The finding's status does not accept the requested decision transition.
+    FindingNotDecidable,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
@@ -153,6 +197,28 @@ impl ErrorCode {
             RulePackBadSignature => "RULE_PACK_BAD_SIGNATURE",
             Offline => "OFFLINE",
             Unsupported => "UNSUPPORTED",
+            AiKeyMissing => "AI_KEY_MISSING",
+            AiAuthFailed => "AI_AUTH_FAILED",
+            AiRateLimited => "AI_RATE_LIMITED",
+            AiTimeout => "AI_TIMEOUT",
+            AiOffline => "AI_OFFLINE",
+            AiBadResponse => "AI_BAD_RESPONSE",
+            AiContentFilter => "AI_CONTENT_FILTER",
+            AiCallAlreadyDecided => "AI_CALL_ALREADY_DECIDED",
+            AiCallNotFound => "AI_CALL_NOT_FOUND",
+            AiKeyStoreFailed => "AI_KEY_STORE_FAILED",
+            ApprovalNotFound => "APPROVAL_NOT_FOUND",
+            ApprovalContextChanged => "APPROVAL_CONTEXT_CHANGED",
+            ApprovalConfirmationRequired => "APPROVAL_CONFIRMATION_REQUIRED",
+            ApprovalAlreadyDecided => "APPROVAL_ALREADY_DECIDED",
+            FixBadResponse => "FIX_BAD_RESPONSE",
+            FixGuardBlocked => "FIX_GUARD_BLOCKED",
+            FixInvalidState => "FIX_INVALID_STATE",
+            FixNotFound => "FIX_NOT_FOUND",
+            FixApplyFailed => "FIX_APPLY_FAILED",
+            FixRevertConflict => "FIX_REVERT_CONFLICT",
+            FixNotApplicable => "FIX_NOT_APPLICABLE",
+            FindingNotDecidable => "FINDING_NOT_DECIDABLE",
         }
     }
 }

@@ -39,7 +39,15 @@ import {
   SEVERITY_ORDER,
   type ModuleCard,
 } from '../domain/labels';
-import { formatDate, formatDateTime, formatDuration } from '../domain/format';
+import { formatDate, formatDateTime, formatDuration, fixedTr } from '../domain/format';
+import {
+  AI_CONNECT_ERROR_401,
+  AI_CONNECT_ERROR_OFFLINE,
+  AI_CONNECT_ERROR_TIMEOUT,
+  aiConnectedLine,
+  decisionOptionLabel,
+  decisionOutcomeLabel,
+} from '../domain/decisions';
 import {
   deriveModuleCards,
   describeLanguage,
@@ -49,6 +57,8 @@ import {
   isSupportedProject,
   projectTypeLabel,
 } from '../domain/modules';
+
+import type { DiffLineKind, FixState, RescanOutcome } from './contract';
 
 /* ------------------------------------------------------------------ */
 /* Errors                                                              */
@@ -901,4 +911,723 @@ export function kbLastSuccessLine(kb: KbStatus): KbLastSuccessLine {
   const origin: KbLastSuccessLine['origin'] = kb.origin === 'bundled_seed' ? 'bundled' : 'downloaded';
   const label = origin === 'bundled' ? 'gömülü başlangıç' : 'indirilen anlık görüntü';
   return { time, origin, text: `Son başarılı güncelleme: ${time} (${label})` };
+}
+
+/* ------------------------------------------------------------------ */
+/* Round 3 adapters (#06 decisions, #07 AI key/context, #08 fixes)     */
+/* ------------------------------------------------------------------ */
+
+/* ---------------------------- Finding decisions -------------------------- */
+
+export interface DecisionHistoryView {
+  id: string;
+  option: string;
+  optionLabel: string;
+  outcome: 'onay' | 'ret' | null;
+  statusBefore: string;
+  statusAfter: string;
+  statusAfterLabel: string;
+  note: string | null;
+  decidedBy: string;
+  decidedAt: string;
+  /** "21.12.2026 14:05 • yerel kullanıcı • Öyle kalsın / Dokunma" */
+  line: string;
+}
+
+/** Renders one `finding_decisions` row (who / when / option / note / approval-ret). */
+export function toDecisionHistoryView(raw: unknown, index = 0): DecisionHistoryView | null {
+  if (typeof raw !== 'object' || raw === null) return null;
+  const r = raw as Record<string, unknown>;
+  const option = readString(r.option) ?? '';
+  if (option === '') return null;
+  const decidedAt = readString(r.decided_at) ?? readString(r.decidedAt) ?? '';
+  const decidedBy = readString(r.decided_by) ?? readString(r.decidedBy) ?? 'yerel kullanıcı';
+  const statusBefore = readString(r.status_before) ?? readString(r.statusBefore) ?? '';
+  const statusAfter = readString(r.status_after) ?? readString(r.statusAfter) ?? '';
+  const note = readString(r.user_note) ?? readString(r.userNote) ?? readString(r.note);
+  const optionLabel = decisionOptionLabel(option);
+  const explicitOutcome = readString(r.approval_status) ?? readString(r.decision) ?? null;
+  const outcome =
+    explicitOutcome === 'approved' || explicitOutcome === 'approve'
+      ? 'onay'
+      : explicitOutcome === 'denied' || explicitOutcome === 'rejected'
+        ? 'ret'
+        : decisionOutcomeLabel(option);
+  const statusAfterLabel =
+    statusAfter in FINDING_STATUS_LABELS
+      ? FINDING_STATUS_LABELS[statusAfter as keyof typeof FINDING_STATUS_LABELS]
+      : statusAfter;
+  const parts = [formatDateTime(decidedAt), decidedBy, optionLabel];
+  if (outcome) parts.push(outcome);
+  if (note) parts.push(`Not: ${note}`);
+  return {
+    id: readString(r.id) ?? `decision-${index}`,
+    option,
+    optionLabel,
+    outcome,
+    statusBefore,
+    statusAfter,
+    statusAfterLabel,
+    note,
+    decidedBy,
+    decidedAt,
+    line: parts.join(' • '),
+  };
+}
+
+export function toDecisionHistoryViews(raw: unknown): DecisionHistoryView[] {
+  if (!Array.isArray(raw)) return [];
+  return raw
+    .map((item, index) => toDecisionHistoryView(item, index))
+    .filter((item): item is DecisionHistoryView => item !== null);
+}
+
+/* ------------------------------ BYOK AI key ------------------------------ */
+
+const PROVIDER_LABELS: Record<string, string> = {
+  openai: 'OpenAI',
+  anthropic: 'Anthropic',
+  gemini: 'Google Gemini',
+  google: 'Google Gemini',
+  azure_openai: 'Azure OpenAI',
+  openai_compatible: 'OpenAI uyumlu',
+};
+
+/** Fixed provider display name (never the raw id when known). */
+export function aiProviderLabel(id: string | null | undefined): string {
+  if (!id) return 'sağlayıcı';
+  return PROVIDER_LABELS[id] ?? id;
+}
+
+export interface AiProviderView {
+  id: string;
+  label: string;
+  requiresBaseUrl: boolean;
+  defaultModel: string;
+  models: string[];
+}
+
+/** `ai.providers.list` — accepts the BE `AiProvidersListResult` (`{providers:[…]}`) or a bare array. */
+export function toAiProvidersView(raw: unknown): AiProviderView[] {
+  const list = Array.isArray(raw)
+    ? raw
+    : typeof raw === 'object' && raw !== null
+      ? ((raw as { providers?: unknown }).providers)
+      : null;
+  if (!Array.isArray(list)) return [];
+  const out: AiProviderView[] = [];
+  for (const item of list) {
+    if (typeof item === 'string') {
+      out.push({
+        id: item,
+        label: aiProviderLabel(item),
+        requiresBaseUrl: item === 'azure_openai' || item === 'openai_compatible',
+        defaultModel: '',
+        models: [],
+      });
+      continue;
+    }
+    if (typeof item !== 'object' || item === null) continue;
+    const r = item as Record<string, unknown>;
+    const id = readString(r.id) ?? readString(r.provider) ?? '';
+    if (id === '') continue;
+    out.push({
+      id,
+      label:
+        readString(r.display_name) ??
+        readString(r.label) ??
+        readString(r.name) ??
+        aiProviderLabel(id),
+      requiresBaseUrl:
+        readBool(r.needs_base_url) ??
+        readBool(r.requires_base_url) ??
+        readBool(r.base_url_required) ??
+        (id === 'azure_openai' || id === 'openai_compatible'),
+      defaultModel: readString(r.default_model) ?? readString(r.defaultModel) ?? '',
+      models: Array.isArray(r.models) ? r.models.filter((m): m is string => typeof m === 'string') : [],
+    });
+  }
+  return out;
+}
+
+export interface AiKeyStatusView {
+  connected: boolean;
+  provider: string | null;
+  providerLabel: string | null;
+  maskedKey: string | null;
+  model: string | null;
+  baseUrl: string | null;
+  lastUsedAt: string | null;
+  verifiedAt: string | null;
+  /** "Bağlı: OpenAI • Anahtar: ••••••••7kQ2 • Son kullanım: —" */
+  line: string;
+}
+
+/**
+ * `ai.keyStatus` / `ai.keySet` result (BE `AiKeyStatusResult`):
+ * `{connected, provider, display_name, model, base_url, masked_hint,
+ * connected_at, last_used_at}`. Never exposes a raw key.
+ */
+export function toAiKeyStatusView(raw: unknown): AiKeyStatusView {
+  const r = typeof raw === 'object' && raw !== null ? (raw as Record<string, unknown>) : {};
+  const nested =
+    typeof r.status === 'object' && r.status !== null ? (r.status as Record<string, unknown>) : r;
+  const provider = readString(nested.provider) ?? readString(nested.provider_id);
+  const masked =
+    readString(nested.masked_hint) ??
+    readString(nested.masked_key) ??
+    readString(nested.maskedKey) ??
+    readString(nested.key_mask);
+  const connected =
+    readBool(nested.connected) ?? (provider !== null && masked !== null);
+  const displayName = readString(nested.display_name) ?? readString(nested.displayName);
+  const providerLabel = connected
+    ? (displayName ?? (provider ? aiProviderLabel(provider) : null))
+    : null;
+  const lastUsedAt = readString(nested.last_used_at) ?? readString(nested.lastUsedAt);
+  const lastUsedLabel = lastUsedAt ? formatDateTime(lastUsedAt) : '—';
+  return {
+    connected,
+    provider: connected ? provider : null,
+    providerLabel,
+    maskedKey: connected ? masked : null,
+    model: readString(nested.model),
+    baseUrl: readString(nested.base_url) ?? readString(nested.baseUrl),
+    lastUsedAt,
+    verifiedAt: readString(nested.connected_at) ?? readString(nested.verified_at) ?? readString(nested.verifiedAt),
+    line:
+      connected && providerLabel && masked
+        ? aiConnectedLine(providerLabel, masked, lastUsedLabel)
+        : '',
+  };
+}
+
+/** E-07 connect-error mapping (401 / offline / timeout / validation). */
+export function aiKeySetErrorMessage(error: unknown): string {
+  const like = toErrorLike(error);
+  switch (like.code) {
+    case 'AI_AUTH_FAILED':
+      return AI_CONNECT_ERROR_401;
+    case 'AI_OFFLINE':
+    case 'OFFLINE':
+      return AI_CONNECT_ERROR_OFFLINE;
+    case 'AI_TIMEOUT':
+      return AI_CONNECT_ERROR_TIMEOUT;
+    default:
+      return userMessageForError(like);
+  }
+}
+
+/* --------------------------- AI context (E-13) --------------------------- */
+
+export interface AiContextItemView {
+  label: string;
+  kind: string | null;
+  bytes: number;
+  /** "0,4 KB" | "1,2 KB" | "412 B" */
+  sizeLabel: string;
+  preview: string | null;
+}
+
+export interface AiCallView {
+  aiCallId: string;
+  provider: string;
+  providerLabel: string;
+  model: string | null;
+  status: string;
+  purpose: string | null;
+  findingId: string | null;
+  fixId: string | null;
+  errorCode: string | null;
+  items: AiContextItemView[];
+  notSent: string[];
+  preview: string | null;
+  totalBytes: number;
+}
+
+/** "412 B" / "1,2 KB" (UX §8.1 human-readable size). */
+export function formatBytes(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes < 0) return '—';
+  if (bytes < 1024) return `${Math.round(bytes)} B`;
+  const kb = bytes / 1024;
+  return `${fixedTr(kb, 1)} KB`;
+}
+
+const DEFAULT_NOT_SENT = ['Projenin geri kalanı', 'Diğer dosyalar', 'Diğer bulgular'];
+
+function toContextItems(raw: unknown): AiContextItemView[] {
+  if (!Array.isArray(raw)) return [];
+  const items: AiContextItemView[] = [];
+  for (const item of raw) {
+    if (typeof item !== 'object' || item === null) continue;
+    const r = item as Record<string, unknown>;
+    const label = readString(r.label) ?? readString(r.name) ?? '';
+    if (label === '') continue;
+    const bytes = readNumber(r.bytes) ?? 0;
+    items.push({
+      label,
+      kind: readString(r.kind) ?? readString(r.type),
+      bytes,
+      sizeLabel: formatBytes(bytes),
+      preview: readString(r.preview) ?? readString(r.preview_text),
+    });
+  }
+  return items;
+}
+
+/** `fix.prepareAi` result: accepts a flat AiCall or `{ai_call: {...}}`; manifest aliases. */
+export function toAiCallView(raw: unknown): AiCallView | null {
+  if (typeof raw !== 'object' || raw === null) return null;
+  const outer = raw as Record<string, unknown>;
+  const r =
+    typeof outer.ai_call === 'object' && outer.ai_call !== null
+      ? (outer.ai_call as Record<string, unknown>)
+      : outer;
+  const aiCallId = readString(r.ai_call_id) ?? readString(r.aiCallId) ?? readString(r.id);
+  if (aiCallId === null) return null;
+  const manifestRaw =
+    (typeof r.context_manifest === 'object' && r.context_manifest !== null
+      ? (r.context_manifest as Record<string, unknown>)
+      : null) ??
+    (typeof r.manifest === 'object' && r.manifest !== null
+      ? (r.manifest as Record<string, unknown>)
+      : null);
+  const items = toContextItems(
+    manifestRaw && Array.isArray(manifestRaw.items)
+      ? manifestRaw.items
+      : Array.isArray(r.context_manifest)
+        ? r.context_manifest
+        : Array.isArray(r.items)
+          ? r.items
+          : [],
+  );
+  const notSentRaw = manifestRaw && Array.isArray(manifestRaw.not_sent)
+    ? manifestRaw.not_sent
+    : Array.isArray(r.not_sent)
+      ? r.not_sent
+      : [];
+  const notSent = notSentRaw.filter((item): item is string => typeof item === 'string');
+  const provider = readString(r.provider) ?? '';
+  const displayName = readString(r.display_name) ?? readString(r.displayName);
+  const totalBytes =
+    readNumber(manifestRaw?.total_bytes) ?? readNumber(r.context_bytes) ?? items.reduce((s, i) => s + i.bytes, 0);
+  return {
+    aiCallId,
+    provider,
+    providerLabel: displayName ?? aiProviderLabel(provider),
+    model: readString(r.model),
+    status: readString(r.status) ?? 'awaiting_approval',
+    purpose: readString(r.purpose),
+    findingId: readString(r.finding_id) ?? readString(r.linked_entity_id),
+    fixId: readString(r.fix_id),
+    errorCode: readString(r.error_code) ?? readString(r.errorCode),
+    items,
+    notSent: notSent.length > 0 ? notSent : [...DEFAULT_NOT_SENT],
+    preview:
+      readString(manifestRaw?.preview) ??
+      readString(r.context_preview) ??
+      (items
+        .map((item) => item.preview)
+        .filter((p): p is string => p !== null && p !== '')
+        .join('\n\n') || null),
+    totalBytes,
+  };
+}
+
+export interface AiUpdatedEventView {
+  /** Absent for connection-level events (`keySet`/`keyRemove`). */
+  aiCallId: string | null;
+  status: string;
+  fixId: string | null;
+}
+
+/** `evt.ai.updated {ai_call_id?, status, fix_id?}` (BE `AiUpdatedEvent`). */
+export function toAiUpdatedEvent(payload: unknown): AiUpdatedEventView | null {
+  if (typeof payload !== 'object' || payload === null) return null;
+  const r = payload as Record<string, unknown>;
+  const status = readString(r.status);
+  if (status === null) return null;
+  return {
+    aiCallId: readString(r.ai_call_id) ?? readString(r.aiCallId),
+    status,
+    fixId: readString(r.fix_id) ?? readString(r.fixId),
+  };
+}
+
+export interface FixUpdatedEventView {
+  fixId: string;
+  state: string;
+  rescanOutcome: RescanOutcome | null;
+}
+
+/** `evt.fix.updated {fix_id, state, rescan_outcome?}` (BE `FixUpdatedEvent`). */
+export function toFixUpdatedEvent(payload: unknown): FixUpdatedEventView | null {
+  if (typeof payload !== 'object' || payload === null) return null;
+  const r = payload as Record<string, unknown>;
+  const fixId = readString(r.fix_id) ?? readString(r.fixId);
+  const state = readString(r.state) ?? readString(r.status);
+  if (fixId === null || state === null) return null;
+  const outcomeRaw = readString(r.rescan_outcome) ?? readString(r.rescanOutcome);
+  const rescanOutcome: RescanOutcome | null =
+    outcomeRaw === 'verified' || outcomeRaw === 'still_open' || outcomeRaw === 'unverified'
+      ? outcomeRaw
+      : null;
+  return { fixId, state, rescanOutcome };
+}
+
+/* ------------------------------ Fix / diff ------------------------------- */
+
+export interface FixLineView {
+  kind: DiffLineKind;
+  marker: '+' | '−' | ' ';
+  /** Screen-reader word (colour is never the only carrier, UX §6.1). */
+  spokenKind: 'Eklendi' | 'Çıkarıldı' | 'Bağlam';
+  oldLine: number | null;
+  newLine: number | null;
+  text: string;
+}
+
+export interface FixFileView {
+  path: string;
+  fileName: string;
+  changeType: string | null;
+  added: number;
+  removed: number;
+  isTestFile: boolean;
+  lines: FixLineView[];
+}
+
+export interface FixProposalView {
+  fixId: string;
+  findingId: string | null;
+  state: FixState;
+  summary: string | null;
+  files: FixFileView[];
+  added: number;
+  removed: number;
+  touchesTests: boolean;
+  testExpectationChange: boolean;
+  guardResult: string | null;
+  approvalId: string | null;
+  snapshotId: string | null;
+  rescanScanId: string | null;
+  rescanOutcome: RescanOutcome | null;
+  rescanNote: string | null;
+  appliedAt: string | null;
+  revertedAt: string | null;
+  rescanFinishedAt: string | null;
+  createdAt: string | null;
+  /** "1 dosya değişecek: src/... (+12 −4)." */
+  filesSummary: string;
+}
+
+function normalizeDiffKind(value: string): DiffLineKind {
+  const k = value.toLowerCase();
+  if (k === 'add' || k === 'added' || k === 'insert' || k === '+') return 'add';
+  if (k === 'del' || k === 'delete' || k === 'deleted' || k === 'removed' || k === '-' || k === 'remove')
+    return 'del';
+  return 'context';
+}
+
+function toFixLine(raw: unknown): FixLineView | null {
+  if (typeof raw === 'string') {
+    if (raw.startsWith('@@')) return null;
+    if (raw.startsWith('+')) {
+      return {
+        kind: 'add',
+        marker: '+',
+        spokenKind: 'Eklendi',
+        oldLine: null,
+        newLine: null,
+        text: raw.slice(1),
+      };
+    }
+    if (raw.startsWith('-')) {
+      return {
+        kind: 'del',
+        marker: '−',
+        spokenKind: 'Çıkarıldı',
+        oldLine: null,
+        newLine: null,
+        text: raw.slice(1),
+      };
+    }
+    return {
+      kind: 'context',
+      marker: ' ',
+      spokenKind: 'Bağlam',
+      oldLine: null,
+      newLine: null,
+      text: raw.startsWith(' ') ? raw.slice(1) : raw,
+    };
+  }
+  if (typeof raw !== 'object' || raw === null) return null;
+  const r = raw as Record<string, unknown>;
+  const kind = normalizeDiffKind(
+    readString(r.kind) ?? readString(r.type) ?? readString(r.op) ?? '',
+  );
+  const marker: FixLineView['marker'] = kind === 'add' ? '+' : kind === 'del' ? '−' : ' ';
+  const spokenKind: FixLineView['spokenKind'] =
+    kind === 'add' ? 'Eklendi' : kind === 'del' ? 'Çıkarıldı' : 'Bağlam';
+  return {
+    kind,
+    marker,
+    spokenKind,
+    oldLine: readNumber(r.old_line) ?? readNumber(r.oldLine),
+    newLine: readNumber(r.new_line) ?? readNumber(r.newLine),
+    text: readString(r.text) ?? readString(r.content) ?? readString(r.line) ?? '',
+  };
+}
+
+function toFixLines(raw: unknown): FixLineView[] {
+  let list: unknown[];
+  if (Array.isArray(raw)) list = raw;
+  else if (typeof raw === 'string') list = raw.split(/\r?\n/);
+  else return [];
+  return list
+    .map((line) => toFixLine(line))
+    .filter((line): line is FixLineView => line !== null);
+}
+
+function toFixFileView(raw: unknown, fallbackPath: string): FixFileView | null {
+  if (typeof raw !== 'object' || raw === null) return null;
+  const r = raw as Record<string, unknown>;
+  const rawLines = r.diff ?? r.lines ?? r.hunks ?? r.edits ?? [];
+  const lines = toFixLines(rawLines);
+  const added = readNumber(r.added) ?? lines.filter((l) => l.kind === 'add').length;
+  const removed = readNumber(r.removed) ?? lines.filter((l) => l.kind === 'del').length;
+  const path = readString(r.path) ?? readString(r.file) ?? fallbackPath;
+  return {
+    path,
+    fileName: path.slice(path.lastIndexOf('/') + 1),
+    changeType: readString(r.change_type) ?? readString(r.changeType) ?? readString(r.op),
+    added,
+    removed,
+    isTestFile: readBool(r.is_test_file) ?? readBool(r.isTestFile) ?? false,
+    lines,
+  };
+}
+
+const FIX_STATES: readonly FixState[] = [
+  'proposed',
+  'rejected',
+  'invalidated',
+  'applied',
+  'failed',
+  'reverted',
+];
+
+function normalizeFixState(value: string | null): FixState {
+  return value !== null && (FIX_STATES as readonly string[]).includes(value)
+    ? (value as FixState)
+    : 'proposed';
+}
+
+function normalizeOutcome(value: string | null): RescanOutcome | null {
+  return value === 'verified' || value === 'still_open' || value === 'unverified' ? value : null;
+}
+
+/** `fix.get` / `fix.prepareApply.payload` — accepts nested `{fix}` and payload-only shapes. */
+export function toFixProposalView(raw: unknown): FixProposalView | null {
+  if (typeof raw !== 'object' || raw === null) return null;
+  const outer = raw as Record<string, unknown>;
+  const inner =
+    typeof outer.fix === 'object' && outer.fix !== null
+      ? (outer.fix as Record<string, unknown>)
+      : outer;
+  const payload =
+    typeof outer.payload === 'object' && outer.payload !== null
+      ? (outer.payload as Record<string, unknown>)
+      : null;
+  const src: Record<string, unknown> =
+    payload && inner.fix_id === undefined && (payload.fix_id !== undefined || payload.files !== undefined)
+      ? { ...inner, ...payload }
+      : inner;
+  const fixId = readString(src.fix_id) ?? readString(src.fixId) ?? readString(src.id) ?? '';
+  if (fixId === '' && !Array.isArray(src.files)) return null;
+  const rawFiles = Array.isArray(src.files)
+    ? src.files
+    : typeof src.diff === 'string' || Array.isArray(src.diff)
+      ? [{ path: readString(src.path) ?? '', diff: src.diff }]
+      : [];
+  const files = rawFiles
+    .map((file) => toFixFileView(file, fixId))
+    .filter((file): file is FixFileView => file !== null);
+  for (const file of files) {
+    if (file.lines.length === 0) {
+      const fallback = toFixFileView(
+        { path: file.path, diff: src.diff ?? [], added: file.added, removed: file.removed },
+        file.path,
+      );
+      if (fallback) file.lines = fallback.lines;
+    }
+  }
+  const added =
+    readNumber(src.added) ??
+    readNumber(src.summary_added) ??
+    files.reduce((sum, f) => sum + f.added, 0);
+  const removed =
+    readNumber(src.removed) ??
+    readNumber(src.summary_removed) ??
+    files.reduce((sum, f) => sum + f.removed, 0);
+  const guard = readString(src.guard_result) ?? readString(src.guardResult);
+  const requiresConfirmations = Array.isArray(src.requires_confirmations)
+    ? src.requires_confirmations.filter((v): v is string => typeof v === 'string')
+    : [];
+  const filesSummary = files.map((f) => `${f.path} (+${f.added} −${f.removed})`).join(', ');
+  return {
+    fixId: fixId || 'fix',
+    findingId: readString(src.finding_id) ?? readString(src.findingId),
+    state: normalizeFixState(readString(src.state)),
+    summary: readString(src.summary),
+    files,
+    added,
+    removed,
+    touchesTests: readBool(src.touches_tests) ?? readBool(src.touchesTests) ?? false,
+    testExpectationChange:
+      readBool(src.test_expectation_changed) === true ||
+      readBool(src.test_expectation_change) === true ||
+      requiresConfirmations.includes('test_expectation_change') ||
+      guard === 'expectation_requires_confirm',
+    guardResult: guard,
+    approvalId: readString(src.approval_id) ?? readString(outer.approval_id),
+    snapshotId: readString(src.snapshot_id),
+    rescanScanId: readString(src.rescan_scan_id),
+    rescanOutcome: normalizeOutcome(readString(src.rescan_outcome)),
+    rescanNote: readString(src.rescan_note),
+    appliedAt: readString(src.applied_at),
+    revertedAt: readString(src.reverted_at),
+    rescanFinishedAt: readString(src.rescan_finished_at) ?? readString(src.rescanFinishedAt),
+    createdAt: readString(src.created_at),
+    filesSummary,
+  };
+}
+
+/** `fix.prepareApply` (`{approval_id, fix_id, payload_hash, payload, requires_confirmations}`),
+ * `approvals.get` (`Approval`) or `fix.prepareApply` payload envelope. */
+export function toApprovalView(raw: unknown): {
+  approvalId: string;
+  status: string;
+  payload: FixProposalView | null;
+  risks: string[];
+} | null {
+  if (typeof raw !== 'object' || raw === null) return null;
+  const outer = raw as Record<string, unknown>;
+  const r =
+    typeof outer.approval === 'object' && outer.approval !== null
+      ? (outer.approval as Record<string, unknown>)
+      : outer;
+  const approvalId = readString(r.approval_id) ?? readString(r.approvalId);
+  if (approvalId === null) return null;
+  const payloadRaw = r.payload;
+  let payload: FixProposalView | null = null;
+  if (typeof payloadRaw === 'object' && payloadRaw !== null) {
+    const pr = payloadRaw as Record<string, unknown>;
+    payload = toFixProposalView({
+      ...pr,
+      fix_id:
+        readString(pr.fix_id) ?? readString(r.fix_id) ?? readString(r.subject_id) ?? 'fix',
+    });
+  }
+  const nestedRisks =
+    typeof payloadRaw === 'object' && payloadRaw !== null && Array.isArray((payloadRaw as { risks?: unknown }).risks)
+      ? ((payloadRaw as { risks: unknown[] }).risks)
+      : [];
+  const nestedRequires =
+    typeof payloadRaw === 'object' &&
+    payloadRaw !== null &&
+    Array.isArray((payloadRaw as { requires_confirmations?: unknown }).requires_confirmations)
+      ? ((payloadRaw as { requires_confirmations: unknown[] }).requires_confirmations)
+      : [];
+  const risksRaw = Array.isArray(r.risks)
+    ? r.risks
+    : Array.isArray(r.requires_confirmations)
+      ? r.requires_confirmations
+      : nestedRisks.length > 0
+        ? nestedRisks
+        : nestedRequires;
+  const risks = risksRaw.filter((item): item is string => typeof item === 'string');
+  return {
+    approvalId,
+    status: readString(r.status) ?? 'pending',
+    payload,
+    risks,
+  };
+}
+
+export interface ApprovalDecisionView {
+  approvalId: string;
+  status: string;
+  fixId: string | null;
+  snapshotId: string | null;
+  rescanScanId: string | null;
+  rescanOutcome: RescanOutcome | null;
+  findingStatus: string | null;
+}
+
+/** `approvals.decide` result (BE `{approval: Approval}`; `approval.result` is parsed JSON). */
+export function toApprovalDecisionView(raw: unknown): ApprovalDecisionView | null {
+  if (typeof raw !== 'object' || raw === null) return null;
+  const outer = raw as Record<string, unknown>;
+  const approval =
+    typeof outer.approval === 'object' && outer.approval !== null
+      ? (outer.approval as Record<string, unknown>)
+      : outer;
+  const approvalId = readString(approval.approval_id) ?? readString(approval.approvalId);
+  if (approvalId === null) return null;
+  const resultRaw =
+    typeof approval.result === 'object' && approval.result !== null
+      ? (approval.result as Record<string, unknown>)
+      : typeof outer.result === 'object' && outer.result !== null
+        ? (outer.result as Record<string, unknown>)
+        : {};
+  const outcomeRaw = readString(resultRaw.rescan_outcome) ?? readString(resultRaw.rescan_outcome);
+  return {
+    approvalId,
+    status: readString(approval.status) ?? 'executed',
+    fixId: readString(resultRaw.fix_id) ?? readString(approval.subject_id),
+    snapshotId: readString(resultRaw.snapshot_id),
+    rescanScanId: readString(resultRaw.rescan_scan_id),
+    rescanOutcome: normalizeOutcome(outcomeRaw),
+    findingStatus: readString(resultRaw.finding_status),
+  };
+}
+
+/** Merge the fix proposal with the approval payload (prefer the approved payload content). */
+export function mergeApprovalIntoFix(
+  fix: FixProposalView,
+  approvalPayload: FixProposalView | null,
+): FixProposalView {
+  if (!approvalPayload) return fix;
+  const files = approvalPayload.files.length > 0 ? approvalPayload.files : fix.files;
+  const added = approvalPayload.files.length > 0 ? approvalPayload.added : fix.added;
+  const removed = approvalPayload.files.length > 0 ? approvalPayload.removed : fix.removed;
+  const filesSummary = files
+    .map((f) => `${f.path} (+${f.added} −${f.removed})`)
+    .join(', ');
+  return {
+    ...fix,
+    files,
+    added,
+    removed,
+    filesSummary,
+    testExpectationChange: fix.testExpectationChange || approvalPayload.testExpectationChange,
+    summary: approvalPayload.summary ?? fix.summary,
+  };
+}
+
+export const FIX_STATE_LABELS: Record<FixState, string> = {
+  proposed: 'öneri',
+  rejected: 'reddedildi',
+  invalidated: 'geçersiz',
+  applied: 'uygulandı',
+  failed: 'başarısız',
+  reverted: 'geri alındı',
+};
+
+export function fixationOutcomeLabel(outcome: RescanOutcome | null): string {
+  if (outcome === 'verified') return 'doğrulandı';
+  if (outcome === 'still_open') return 'hâlâ açık';
+  if (outcome === 'unverified') return 'düzeltildi (doğrulanmadı)';
+  return '—';
 }

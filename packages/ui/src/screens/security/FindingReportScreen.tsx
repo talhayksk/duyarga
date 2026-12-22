@@ -1,22 +1,30 @@
 /**
- * E-17 — İnteraktif bulgu raporu (read-only in #02).
+ * E-17 — İnteraktif bulgu raporu (#02 + #06 + #07/#08).
  *
- * Data: all findings of the session are fetched once via `fetchAllFindings`
- * (BE `findings.list`, server sort `severity_rank:desc`, 200-row cursor pages)
- * plus session-wide `findings.counts`. Because BE only supports the server
- * filter {severity, origin, status, file(file_path only)} and the default sort,
- * the free-text search, the alternate sorts (severity asc / file A–Z) and the
- * file-or-package filter are applied client-side with domain/findings.ts.
+ * Data: all findings of the session via `fetchAllFindings` (BE `findings.list`,
+ * server sort `severity_rank:desc`, 200-row cursor pages) plus session-wide
+ * `findings.counts`. Search, alternate sorts and the file/package filter are
+ * client-side (domain/findings.ts).
  *
- * UI: status counter chips, search + severity/origin/file/sort controls,
- * findings grouped by severity, empty / filter-empty / error states, and the
- * E-18 read-only drawer on selection. No decision buttons exist in this pass.
+ * #06: per-card decision actions (B-07), bulk selection bar ("N seçildi"),
+ * "risk kabul edildi" confirmation dialog, [Kararı geri al], per-card pending
+ * state and mapped errors. Decisions that do not change files are stored via
+ * `findings.decide` / `findings.clearDecision`; counts/status chips refresh
+ * through `evt.findings.updated` + query invalidation.
+ *
+ * #07/#08: [Çöz] without an AI key opens the deterministic guidance panel (no
+ * file changes). With an AI key it starts the approved AI fix flow: E-13
+ * context approval → E-20 diff approval → E-21 applying/rescan result (driven
+ * by `evt.ai.updated`, `evt.fix.updated`, `evt.scan.progress/updated`) → revert.
  */
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { Navigate } from 'react-router-dom';
+import { useQueryClient } from '@tanstack/react-query';
 import type {
+  FindingDecisionOption,
   FindingOrigin,
   FindingStatus,
+  FindingsDecideParams,
   Severity,
 } from '../../ipc/contract';
 import {
@@ -29,7 +37,10 @@ import {
   useFindingsCounts,
   useScanSummary,
   useSessionFindings,
+  useStartScan,
 } from '../../app/queries';
+import { useIpc } from '../../app/ipcContext';
+import { errorMessage } from '../../ipc/adapters';
 import {
   FINDING_STATUS_LABELS,
   FINDING_STATUS_ORDER,
@@ -48,20 +59,40 @@ import {
   type FindingSort,
 } from '../../domain/findings';
 import { formatDateTime } from '../../domain/format';
+import {
+  AI_INVITE_COPY,
+  BULK_DECISIONS_SOON,
+  DECISION_LABELS,
+  DECISION_SAVE_ERROR_PREFIX,
+  FIX_ERROR_TITLE,
+} from '../../domain/decisions';
 import { useAppStore, type ReportTarget } from '../../state/appStore';
+import { useFixFlowStore } from '../../state/fixFlowStore';
 import { AiKeyLink } from '../../components/AiKeyLink';
 import { Button } from '../../components/Button';
 import { Callout, EmptyState, ErrorBox } from '../../components/Feedback';
+import { ModalDialog } from '../../components/ModalDialog';
 import { ScreenTitle } from '../../components/ScreenTitle';
 import { cx } from '../../components/cx';
 import { FindingCard } from './FindingCard';
 import { FindingDetailDrawer } from './FindingDetailDrawer';
+import { RiskAcceptDialog } from './RiskAcceptDialog';
+import { AiContextDialog } from './AiContextDialog';
+import { FixApprovalDialog } from './FixApprovalDialog';
+import { FixOutcomeDialog } from './FixOutcomeDialog';
+import { useFixFlow } from './useFixFlow';
 import styles from '../screens.module.css';
 import comp from '../../components/components.module.css';
 
 export function FindingReportScreen({ shell }: { shell: ShellData }) {
+  const { client } = useIpc();
+  const queryClient = useQueryClient();
+  const { start: startScan } = useStartScan();
+  const flow = useFixFlow();
+  const flowState = useFixFlowStore();
   const activeScan = useAppStore((s) => s.activeScan);
   const reportTarget = useAppStore((s) => s.reportTarget);
+  const aiConnected = shell.ai.connected;
 
   const target: ReportTarget | null =
     reportTarget ??
@@ -80,8 +111,21 @@ export function FindingReportScreen({ shell }: { shell: ShellData }) {
   const [sort, setSort] = useState<FindingSort>('severity_rank:desc');
   const [selectedFindingId, setSelectedFindingId] = useState<string | null>(null);
 
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
+  const [pendingIds, setPendingIds] = useState<Set<string>>(() => new Set());
+  const [decisionError, setDecisionError] = useState<string | null>(null);
+  const [riskTargets, setRiskTargets] = useState<string[] | null>(null);
+
   const sessionId = target?.sessionId ?? null;
   const scanId = target?.scanId ?? null;
+
+  // Close an in-flight flow when leaving the report screen.
+  useEffect(
+    () => () => {
+      if (useFixFlowStore.getState().step !== 'idle') flow.close();
+    },
+    [flow],
+  );
 
   const filter = useMemo<FindingQueryFilter>(() => {
     const next: FindingQueryFilter = {};
@@ -117,6 +161,103 @@ export function FindingReportScreen({ shell }: { shell: ShellData }) {
     return <Navigate to="/security" replace />;
   }
 
+  async function refreshFindingQueries() {
+    await Promise.all([
+      queryClient.invalidateQueries({ queryKey: ['findings'] }),
+      queryClient.invalidateQueries({ queryKey: ['finding-counts'] }),
+      queryClient.invalidateQueries({ queryKey: ['finding'] }),
+    ]);
+  }
+
+  async function runDecide(
+    ids: string[],
+    option: FindingDecisionOption,
+    note?: string,
+  ): Promise<boolean> {
+    if (ids.length === 0) return false;
+    setDecisionError(null);
+    setPendingIds((prev) => new Set([...prev, ...ids]));
+    try {
+      const params: FindingsDecideParams = {
+        finding_ids: ids,
+        option,
+        ...(note && note.length > 0 ? { note } : {}),
+      };
+      await client.request('findings.decide', params);
+      await refreshFindingQueries();
+      setSelectedIds((prev) => {
+        const next = new Set(prev);
+        for (const id of ids) next.delete(id);
+        return next;
+      });
+      return true;
+    } catch (error) {
+      setDecisionError(errorMessage(error));
+      return false;
+    } finally {
+      setPendingIds((prev) => {
+        const next = new Set(prev);
+        for (const id of ids) next.delete(id);
+        return next;
+      });
+    }
+  }
+
+  async function runClearDecision(findingId: string): Promise<void> {
+    setDecisionError(null);
+    setPendingIds((prev) => new Set([...prev, findingId]));
+    try {
+      await client.request('findings.clearDecision', { finding_id: findingId });
+      await refreshFindingQueries();
+    } catch (error) {
+      setDecisionError(errorMessage(error));
+    } finally {
+      setPendingIds((prev) => {
+        const next = new Set(prev);
+        next.delete(findingId);
+        return next;
+      });
+    }
+  }
+
+  async function confirmRiskAccept(note: string): Promise<void> {
+    if (!riskTargets) return;
+    const ok = await runDecide(riskTargets, 'accept_risk', note);
+    if (ok) setRiskTargets(null);
+  }
+
+  function toggleSelect(findingId: string, checked: boolean) {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (checked) next.add(findingId);
+      else next.delete(findingId);
+      return next;
+    });
+  }
+
+  function handleSolve(findingId: string) {
+    if (!aiConnected) return;
+    setSelectedFindingId(null);
+    flow.startSolve(findingId);
+  }
+
+  function cardDecision(findingId: string) {
+    return {
+      aiConnected,
+      pending: pendingIds.has(findingId),
+      selected: selectedIds.has(findingId),
+      onSelect: toggleSelect,
+      onSolve: handleSolve,
+      onLeave: (id: string) => {
+        void runDecide([id], 'leave');
+      },
+      onAcceptRisk: (id: string) => setRiskTargets([id]),
+      onUndo: (id: string) => {
+        void runClearDecision(id);
+      },
+    };
+  }
+
   function toggleStatus(status: FindingStatus) {
     setStatuses((prev) =>
       prev.includes(status) ? prev.filter((s) => s !== status) : [...prev, status],
@@ -143,6 +284,18 @@ export function FindingReportScreen({ shell }: { shell: ShellData }) {
   const noFindingsAtAll =
     findingsQuery.isSuccess && findingsQuery.data.total === 0 && !filterActive;
 
+  const bulkIds = [...selectedIds];
+  const bulkBusy = bulkIds.some((id) => pendingIds.has(id));
+  const riskBusy = riskTargets?.some((id) => pendingIds.has(id)) ?? false;
+  const outcomeStep =
+    flowState.step === 'apply' || flowState.step === 'rescan' || flowState.step === 'result'
+      ? flowState.step
+      : null;
+
+  const renderCard = (finding: (typeof ordered)[number]) => (
+    <FindingCard finding={finding} onOpen={setSelectedFindingId} decision={cardDecision(finding.finding_id)} />
+  );
+
   return (
     <div className={styles.page}>
       <div className={styles.stackSm}>
@@ -155,22 +308,19 @@ export function FindingReportScreen({ shell }: { shell: ShellData }) {
         ) : null}
       </div>
 
-      <Callout>
-        <p>
-          Bu sürümde rapor salt okunurdur; bulgu kararları (Çöz, Dokunma vb.) henüz etkin değil.
-        </p>
-      </Callout>
-
-      {!shell.ai.connected ? (
+      {!aiConnected ? (
         <Callout>
-          <p>
-            AI anahtarı bağlı değil. Tespit, tarama, mevcut testleri çalıştırma ve envanter AI
-            olmadan çalışır.
-          </p>
+          <p>{AI_INVITE_COPY}</p>
           <div className={styles.consentActions}>
             <AiKeyLink />
           </div>
         </Callout>
+      ) : null}
+
+      {decisionError ? (
+        <ErrorBox message={decisionError}>
+          <p>{DECISION_SAVE_ERROR_PREFIX}</p>
+        </ErrorBox>
       ) : null}
 
       {countsQuery.data ? (
@@ -190,6 +340,37 @@ export function FindingReportScreen({ shell }: { shell: ShellData }) {
               </button>
             );
           })}
+        </section>
+      ) : null}
+
+      {selectedIds.size > 0 ? (
+        <section className={styles.bulkBar} aria-label="Toplu seçim" data-testid="bulk-bar">
+          <span className={styles.bulkCount}>{selectedIds.size} seçildi</span>
+          <Button
+            variant="secondary"
+            small
+            disabled={bulkBusy}
+            onClick={() => void runDecide(bulkIds, 'leave')}
+          >
+            {DECISION_LABELS.leave}
+          </Button>
+          <Button
+            variant="secondary"
+            small
+            disabled={bulkBusy}
+            onClick={() => setRiskTargets(bulkIds)}
+          >
+            {DECISION_LABELS.acceptRisk}
+          </Button>
+          <Button variant="secondary" small disabled aria-describedby="bulk-solve-soon">
+            {DECISION_LABELS.solve} <span className={styles.soonTag}>yakında</span>
+          </Button>
+          <Button variant="link" small onClick={() => setSelectedIds(new Set())}>
+            Seçimi temizle
+          </Button>
+          <p id="bulk-solve-soon" className={styles.small}>
+            {BULK_DECISIONS_SOON}
+          </p>
         </section>
       ) : null}
 
@@ -321,9 +502,7 @@ export function FindingReportScreen({ shell }: { shell: ShellData }) {
           </h2>
           <ul className={styles.findingList}>
             {ordered.map((finding) => (
-              <li key={finding.finding_id}>
-                <FindingCard finding={finding} onOpen={setSelectedFindingId} />
-              </li>
+              <li key={finding.finding_id}>{renderCard(finding)}</li>
             ))}
           </ul>
         </section>
@@ -336,9 +515,7 @@ export function FindingReportScreen({ shell }: { shell: ShellData }) {
               </h2>
               <ul className={styles.findingList}>
                 {group.items.map((finding) => (
-                  <li key={finding.finding_id}>
-                    <FindingCard finding={finding} onOpen={setSelectedFindingId} />
-                  </li>
+                  <li key={finding.finding_id}>{renderCard(finding)}</li>
                 ))}
               </ul>
             </section>
@@ -350,7 +527,121 @@ export function FindingReportScreen({ shell }: { shell: ShellData }) {
         <FindingDetailDrawer
           findingId={selectedFindingId}
           onClose={() => setSelectedFindingId(null)}
+          decision={{
+            aiConnected,
+            pending: pendingIds.has(selectedFindingId),
+            onSolve: handleSolve,
+            onLeave: (id) => {
+              void runDecide([id], 'leave');
+            },
+            onAcceptRisk: (id) => setRiskTargets([id]),
+            onUndo: (id) => {
+              void runClearDecision(id);
+            },
+          }}
         />
+      ) : null}
+
+      {riskTargets ? (
+        <RiskAcceptDialog
+          count={riskTargets.length}
+          pending={riskBusy}
+          onCancel={() => {
+            if (!riskBusy) setRiskTargets(null);
+          }}
+          onConfirm={(note) => void confirmRiskAccept(note)}
+        />
+      ) : null}
+
+      {flowState.step === 'preparing_ai' ? (
+        <ModalDialog
+          title="AI çağrısı hazırlanıyor"
+          eyebrow="Bağlam onayı"
+          onClose={flow.close}
+          footer={
+            <Button variant="secondary" onClick={flow.close}>
+              Vazgeç
+            </Button>
+          }
+        >
+          <p role="status">AI çağrısı hazırlanıyor…</p>
+        </ModalDialog>
+      ) : null}
+
+      {flowState.step === 'preparing_fix' ? (
+        <ModalDialog
+          title="Düzeltme hazırlanıyor"
+          eyebrow="Düzeltme onayı"
+          onClose={flow.close}
+          footer={
+            <Button variant="secondary" onClick={flow.close}>
+              Vazgeç
+            </Button>
+          }
+        >
+          <p role="status">Düzeltme önerisi alındı; onay ekranı hazırlanıyor…</p>
+        </ModalDialog>
+      ) : null}
+
+      {flowState.step === 'context' && flowState.aiCall ? (
+        <AiContextDialog
+          call={flowState.aiCall}
+          phase={flowState.contextPhase}
+          busy={flowState.contextBusy}
+          error={flowState.contextError}
+          onApprove={flow.approveContext}
+          onDeny={flow.denyContext}
+          onCloseError={flow.closeError}
+        />
+      ) : null}
+
+      {flowState.step === 'diff' && flowState.fix ? (
+        <FixApprovalDialog
+          fix={flowState.fix}
+          contextChangedMessage={flowState.contextChangedMessage}
+          busy={flowState.applying}
+          error={flowState.diffError}
+          onApprove={flow.approveFix}
+          onReject={flow.rejectFix}
+          onRequestNewProposal={flow.requestNewProposal}
+        />
+      ) : null}
+
+      {outcomeStep && flowState.fix ? (
+        <FixOutcomeDialog
+          step={outcomeStep}
+          fix={flowState.fix}
+          snapshotId={flowState.snapshotId}
+          rescanScanId={flowState.rescanScanId}
+          rescanProgress={flowState.rescanProgress}
+          outcome={flowState.outcome}
+          reverting={flowState.reverting}
+          reverted={flowState.reverted}
+          resultError={flowState.resultError}
+          onCancelRescan={flow.cancelRescan}
+          onRevert={flow.revertFix}
+          onClose={flow.close}
+          onInspectNew={flow.requestNewProposal}
+          onRescanAgain={() => {
+            flow.close();
+            void startScan();
+          }}
+        />
+      ) : null}
+
+      {flowState.step === 'error' ? (
+        <ModalDialog
+          title={flowState.errorTitle ?? FIX_ERROR_TITLE}
+          eyebrow="Düzeltme"
+          onClose={flow.closeError}
+          footer={
+            <Button variant="secondary" onClick={flow.closeError}>
+              Kapat
+            </Button>
+          }
+        >
+          <ErrorBox message={flowState.error ?? 'Beklenmeyen bir hata oluştu. Yeniden deneyin.'} />
+        </ModalDialog>
       ) : null}
     </div>
   );

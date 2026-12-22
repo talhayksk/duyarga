@@ -8,6 +8,7 @@ import { IpcClient } from '../ipc/client';
 import { browserNativeBridge, type NativeBridge } from '../ipc/native';
 import { resetAppStore, useAppStore } from '../state/appStore';
 import { resetKbStore, useKbStore } from '../state/kbStore';
+import { resetFixFlowStore } from '../state/fixFlowStore';
 import { toKbUpdatedEvent } from '../ipc/adapters';
 import { IpcContext, useIpc, type IpcContextValue } from './ipcContext';
 import { errorMessage, useShellData } from './queries';
@@ -20,6 +21,7 @@ import { DashboardScreen } from '../screens/dashboard/DashboardScreen';
 import { SettingsLayout } from '../screens/settings/SettingsLayout';
 import { SettingsPrivacyScreen } from '../screens/settings/SettingsPrivacyScreen';
 import { SettingsKbScreen } from '../screens/settings/SettingsKbScreen';
+import { SettingsAiScreen } from '../screens/settings/SettingsAiScreen';
 import { SecurityScreen } from '../screens/security/SecurityScreen';
 import { ScanRunningScreen } from '../screens/security/ScanRunningScreen';
 import { ScanSummaryScreen } from '../screens/security/ScanSummaryScreen';
@@ -60,11 +62,24 @@ function EventBridge() {
       void queryClient.invalidateQueries({ queryKey: ['kb-status'] });
       void queryClient.invalidateQueries({ queryKey: ['kb-history'] });
     });
+    // Connection-level `evt.ai.updated` (keySet/keyRemove have no ai_call_id)
+    // refreshes the E-07 status and the status bar; call-level events are
+    // handled by the fix flow hook.
+    const offAi = client.on(EVENTS.aiUpdated, (payload) => {
+      const record =
+        typeof payload === 'object' && payload !== null
+          ? (payload as Record<string, unknown>)
+          : {};
+      if (typeof record.ai_call_id === 'string') return;
+      void queryClient.invalidateQueries({ queryKey: ['ai-key-status'] });
+      void queryClient.invalidateQueries({ queryKey: ['shell'] });
+    });
     return () => {
       offProgress();
       offUpdated();
       offFindings();
       offKb();
+      offAi();
     };
   }, [client, queryClient]);
 
@@ -148,6 +163,7 @@ function AppRoutes() {
             <Route index element={<Navigate to="/settings/privacy" replace />} />
             <Route path="privacy" element={<SettingsPrivacyScreen shell={shell} />} />
             <Route path="kb" element={<SettingsKbScreen shell={shell} />} />
+            <Route path="ai" element={<SettingsAiScreen shell={shell} />} />
             <Route path="*" element={<Navigate to="/settings/privacy" replace />} />
           </Route>
           <Route path="*" element={<Navigate to="/" replace />} />
@@ -173,6 +189,7 @@ export function App({ transport, native }: AppProps = {}) {
   const [bundle] = useState<IpcContextValue>(() => {
     resetAppStore();
     resetKbStore();
+    resetFixFlowStore();
     if (transport) {
       return {
         client: new IpcClient(transport),

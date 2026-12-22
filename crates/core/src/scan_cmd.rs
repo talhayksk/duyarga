@@ -48,11 +48,12 @@ fn session_not_found(id: &str) -> ApiError {
     )
 }
 
-fn new_finding_row(
+pub(crate) fn new_finding_row(
     draft: &FindingDraft,
     session_id: &str,
     workspace_id: &str,
     scan_id: &str,
+    supersedes_finding_id: Option<String>,
 ) -> Result<NewFindingRow, ApiError> {
     let location_json =
         serde_json::to_string(&draft.location).map_err(|e| ApiError::internal(e.to_string()))?;
@@ -99,6 +100,7 @@ fn new_finding_row(
         dependency_json,
         fingerprint: draft.fingerprint.clone(),
         scan_id: scan_id.to_string(),
+        supersedes_finding_id,
     })
 }
 
@@ -322,7 +324,7 @@ impl Engine {
         let new_rows = out
             .findings
             .iter()
-            .map(|draft| new_finding_row(draft, &session_id, &workspace.id, &scan_id))
+            .map(|draft| new_finding_row(draft, &session_id, &workspace.id, &scan_id, None))
             .collect::<Result<Vec<_>, _>>()?;
 
         // Single atomic finalisation: findings are only inserted when the scan

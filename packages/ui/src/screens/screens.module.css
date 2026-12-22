@@ -803,6 +803,296 @@
   cursor: not-allowed;
 }
 
+/* ---------- Settings → AI (#07, E-07) ---------- */
+.keyRow {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  align-items: flex-end;
+}
+
+.keyRow .field {
+  flex: 1 1 240px;
+  min-width: 0;
+}
+
+.fieldError {
+  font-size: var(--text-sm);
+  font-weight: 600;
+  color: var(--color-ink);
+}
+
+.fieldError::before {
+  content: '⚠ ';
+}
+
+.formGrid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: var(--space-3);
+  align-items: start;
+}
+
+/* ---------- Decision actions, guidance, bulk bar (#06) ---------- */
+.decisionBar {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  margin-top: var(--space-2);
+  padding-top: var(--space-2);
+  border-top: 1px solid var(--color-hairline);
+  min-width: 0;
+}
+
+.decisionButtons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  align-items: center;
+}
+
+.decisionHintList {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  font-size: var(--text-xs);
+  color: var(--color-text-secondary);
+}
+
+.decisionHintList strong {
+  color: var(--color-ink);
+}
+
+.statusNote {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 var(--space-2);
+  border: 1px dashed var(--color-ink);
+  border-radius: var(--radius-sm);
+  font-size: var(--text-xs);
+  font-weight: 600;
+}
+
+.cardSelect {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-height: var(--target-min);
+  font-size: var(--text-sm);
+}
+
+.guidancePanel {
+  border: 2px solid var(--color-ink);
+  border-radius: var(--radius-md);
+  background: var(--color-paper);
+  padding: var(--space-3);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.guidanceTitle {
+  font-weight: 600;
+  font-size: var(--text-base);
+}
+
+.bulkBar {
+  position: sticky;
+  top: 0;
+  z-index: 10;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2) var(--space-3);
+  padding: var(--space-2) var(--space-3);
+  border: 2px solid var(--color-ink);
+  border-radius: var(--radius-md);
+  background: var(--color-paper);
+}
+
+.bulkCount {
+  font-weight: 600;
+}
+
+.selectionBox {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.selectionBox > *:last-child {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+/* ---------- Diff viewer (B-02, E-20) ---------- */
+.diffFiles {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  min-width: 0;
+}
+
+.diffFile {
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  overflow: hidden;
+  min-width: 0;
+}
+
+.diffFileHeader {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1) var(--space-3);
+  align-items: center;
+  padding: var(--space-2) var(--space-3);
+  background: var(--color-paper);
+  border-bottom: 1px solid var(--color-border);
+  font-size: var(--text-sm);
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.diffTable {
+  width: 100%;
+  border-collapse: collapse;
+  font-family: var(--font-mono);
+  font-size: var(--text-sm);
+  display: block;
+  overflow-x: auto;
+}
+
+.diffTable tbody,
+.diffTable tr {
+  display: table;
+  width: 100%;
+  table-layout: fixed;
+}
+
+.diffMarkerCell {
+  width: 9.5rem;
+  text-align: left;
+  padding: 2px var(--space-2);
+  border-right: 1px solid var(--color-hairline);
+  white-space: nowrap;
+  font-weight: 700;
+}
+
+.diffTextCell {
+  padding: 2px var(--space-2);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  text-align: left;
+  vertical-align: top;
+}
+
+.diffLineAdd {
+  background: #eef6ee;
+}
+
+.diffLineAdd .diffMarkerCell {
+  border-left: 4px solid var(--color-ink);
+}
+
+.diffLineDel {
+  background: #f8eeee;
+}
+
+.diffLineDel .diffMarkerCell {
+  border-left: 4px dashed var(--color-ink);
+}
+
+.diffLineContext {
+  color: var(--color-text-secondary);
+}
+
+.diffLineContext .diffMarkerCell {
+  border-left: 4px solid transparent;
+}
+
+.diffCounts {
+  font-weight: 500;
+  color: var(--color-text-secondary);
+}
+
+/* ---------- Fix flow steps / outcome (E-21) ---------- */
+.flowSteps {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  list-style: decimal;
+  padding-left: var(--space-5);
+}
+
+.flowStep {
+  padding-left: var(--space-1);
+}
+
+.flowStepCurrent {
+  font-weight: 700;
+}
+
+.flowResult {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+.flowResultTitle {
+  font-size: var(--text-lg);
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.flowNotice {
+  font-size: var(--text-sm);
+  color: var(--color-text-secondary);
+}
+
+.riskBlock {
+  border: 2px dashed var(--color-ink);
+  border-radius: var(--radius-md);
+  padding: var(--space-3);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  background: var(--color-paper);
+}
+
+.riskBlockTitle {
+  font-weight: 700;
+}
+
+.previewBlock {
+  background: var(--color-paper);
+  color: var(--color-ink);
+  border: 1px solid var(--color-border);
+  max-height: 220px;
+  overflow: auto;
+}
+
+.sizeTag {
+  font-size: var(--text-xs);
+  color: var(--color-text-secondary);
+  margin-left: var(--space-1);
+}
+
+.contextLists {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+.contextList {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding-left: var(--space-5);
+  list-style: disc;
+}
+
 /* ---------- Responsive (UX §7) ---------- */
 @media (max-width: 1199px) {
   .shell {

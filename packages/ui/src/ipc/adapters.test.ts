@@ -59,6 +59,20 @@ import {
   toKbUpdateRunView,
   toKbUpdatedEvent,
   toScanSummaryView,
+  aiKeySetErrorMessage,
+  aiProviderLabel,
+  fixationOutcomeLabel,
+  formatBytes,
+  mergeApprovalIntoFix,
+  toAiCallView,
+  toAiKeyStatusView,
+  toAiProvidersView,
+  toAiUpdatedEvent,
+  toApprovalDecisionView,
+  toApprovalView,
+  toDecisionHistoryView,
+  toFixProposalView,
+  toFixUpdatedEvent,
 } from './adapters';
 import { IpcClientError } from './client';
 import {
@@ -885,5 +899,393 @@ describe('KB update wire adapters (#05)', () => {
       'Son başarılı sürüm kullanılmaya devam ediyor: 2026.12.21. Tarama ve envanter çalışmaya devam eder.',
     );
     expect(kbRulePackList(kbStatus())).toHaveLength(2);
+  });
+});
+
+describe('round 3 adapters (#06 decisions, #07 AI key/context, #08 fix/diff)', () => {
+  it('maps AI provider ids to fixed labels and reads provider lists leniently', () => {
+    expect(aiProviderLabel('openai')).toBe('OpenAI');
+    expect(aiProviderLabel('anthropic')).toBe('Anthropic');
+    expect(aiProviderLabel('google')).toBe('Google Gemini');
+    expect(aiProviderLabel('azure_openai')).toBe('Azure OpenAI');
+    expect(aiProviderLabel('openai_compatible')).toBe('OpenAI uyumlu');
+    expect(aiProviderLabel('custom')).toBe('custom');
+    expect(aiProviderLabel(null)).toBe('sağlayıcı');
+
+    expect(toAiProvidersView(['openai', 'azure_openai']).map((p) => p.label)).toEqual([
+      'OpenAI',
+      'Azure OpenAI',
+    ]);
+    expect(toAiProvidersView({ providers: [{ id: 'anthropic', default_model: 'm1' }] })[0]).toMatchObject({
+      id: 'anthropic',
+      label: 'Anthropic',
+      requiresBaseUrl: false,
+      defaultModel: 'm1',
+    });
+    expect(
+      toAiProvidersView({ providers: [{ provider: 'google', name: 'Gemini', base_url_required: true }] })[0],
+    ).toMatchObject({ id: 'google', label: 'Gemini', requiresBaseUrl: true });
+    expect(toAiProvidersView(null)).toEqual([]);
+  });
+
+  it('builds the masked AI key status line and never carries a raw key', () => {
+    const view = toAiKeyStatusView({
+      connected: true,
+      provider: 'openai',
+      masked_key: '••••••••7kQ2',
+      model: 'gpt-4.1-mini',
+      last_used_at: null,
+      api_key: 'sk-raw-should-not-leak',
+    });
+    expect(view.line).toBe('Bağlı: OpenAI • Anahtar: ••••••••7kQ2 • Son kullanım: —');
+    expect(view.providerLabel).toBe('OpenAI');
+    expect(JSON.stringify(view)).not.toContain('sk-raw-should-not-leak');
+
+    const used = toAiKeyStatusView({
+      connected: true,
+      provider: 'anthropic',
+      masked_key: '••••••••abcd',
+      last_used_at: NOW,
+    });
+    expect(used.line).toBe('Bağlı: Anthropic • Anahtar: ••••••••abcd • Son kullanım: 21.12.2026 14:05');
+
+    const empty = toAiKeyStatusView({ connected: false });
+    expect(empty.connected).toBe(false);
+    expect(empty.line).toBe('');
+    expect(toAiKeyStatusView({ provider: 'google', masked_key: '••••••••wxyz' }).connected).toBe(true);
+  });
+
+  it('maps E-07 connect errors (401 / offline / timeout) to fixed copy', () => {
+    expect(aiKeySetErrorMessage({ code: 'AI_AUTH_FAILED' })).toBe(
+      'Anahtar doğrulanamadı: sağlayıcı anahtarı reddetti (401). Anahtarı kontrol edip yeniden deneyin.',
+    );
+    expect(aiKeySetErrorMessage({ code: 'AI_OFFLINE' })).toBe(
+      'Sağlayıcıya ulaşılamadı: internet bağlantınızı kontrol edin.',
+    );
+    expect(aiKeySetErrorMessage({ code: 'OFFLINE' })).toBe(
+      'Sağlayıcıya ulaşılamadı: internet bağlantınızı kontrol edin.',
+    );
+    expect(aiKeySetErrorMessage({ code: 'AI_TIMEOUT' })).toBe(
+      'Sağlayıcı yanıt vermedi (zaman aşımı).',
+    );
+    expect(aiKeySetErrorMessage({ code: 'DB_WRITE_FAILED' })).toContain('Kayıt yazılamadı');
+  });
+
+  it('formats byte sizes and parses AI call context manifests (flat or nested)', () => {
+    expect(formatBytes(412)).toBe('412 B');
+    expect(formatBytes(1229)).toBe('1,2 KB');
+    expect(formatBytes(-1)).toBe('—');
+
+    const flat = toAiCallView({
+      ai_call_id: 'ai-1',
+      provider: 'openai',
+      status: 'awaiting_approval',
+      context_manifest: {
+        items: [
+          { label: 'Bulgu bilgisi', kind: 'finding', bytes: 412, preview: 'Başlık: X' },
+          { label: 'Dosya bölümü', bytes: 1229 },
+        ],
+        not_sent: ['Projenin geri kalanı'],
+        total_bytes: 1641,
+      },
+    });
+    expect(flat).not.toBeNull();
+    expect(flat!.providerLabel).toBe('OpenAI');
+    expect(flat!.items.map((i) => i.sizeLabel)).toEqual(['412 B', '1,2 KB']);
+    expect(flat!.notSent).toEqual(['Projenin geri kalanı']);
+    expect(flat!.preview).toContain('Başlık: X');
+    expect(flat!.totalBytes).toBe(1641);
+
+    const nested = toAiCallView({
+      ai_call: {
+        id: 'ai-2',
+        provider: 'google',
+        manifest: { items: [{ name: 'Akış', bytes: 10 }], not_sent: [] },
+      },
+    });
+    expect(nested!.aiCallId).toBe('ai-2');
+    expect(nested!.items[0]!.label).toBe('Akış');
+    // Default "not sent" list when the core omits it.
+    expect(nested!.notSent).toEqual(['Projenin geri kalanı', 'Diğer dosyalar', 'Diğer bulgular']);
+    expect(toAiCallView({})).toBeNull();
+    expect(toAiCallView(null)).toBeNull();
+  });
+
+  it('normalizes diff lines with spoken kinds and parses structured + unified diff shapes', () => {
+    const structured = toFixProposalView({
+      fix_id: 'fix-1',
+      finding_id: 'f-1',
+      state: 'proposed',
+      guard_result: 'ok',
+      files: [
+        {
+          path: 'src/A.cs',
+          change_type: 'modify',
+          diff: [
+            { kind: 'context', old_line: 10, new_line: 10, text: 'ctx' },
+            { kind: 'del', old_line: 11, new_line: null, text: 'old' },
+            { kind: 'add', old_line: null, new_line: 11, text: 'new' },
+          ],
+        },
+      ],
+    })!;
+    expect(structured.fixId).toBe('fix-1');
+    expect(structured.added).toBe(1);
+    expect(structured.removed).toBe(1);
+    expect(structured.filesSummary).toBe('src/A.cs (+1 −1)');
+    expect(structured.files[0]!.lines).toEqual([
+      { kind: 'context', marker: ' ', spokenKind: 'Bağlam', oldLine: 10, newLine: 10, text: 'ctx' },
+      { kind: 'del', marker: '−', spokenKind: 'Çıkarıldı', oldLine: 11, newLine: null, text: 'old' },
+      { kind: 'add', marker: '+', spokenKind: 'Eklendi', oldLine: null, newLine: 11, text: 'new' },
+    ]);
+
+    const unified = toFixProposalView({
+      fix_id: 'fix-2',
+      state: 'weird-state',
+      files: [{ path: 'b.ts', diff: '@@ -1 +1 @@\n-old\n+new\n keep' }],
+    })!;
+    expect(unified.state).toBe('proposed');
+    expect(unified.files[0]!.lines.map((l) => l.kind)).toEqual(['del', 'add', 'context']);
+    expect(unified.files[0]!.lines[2]!.text).toBe('keep');
+    expect(unified.files[0]!.added).toBe(1);
+    expect(unified.files[0]!.removed).toBe(1);
+
+    const stringDiff = toFixProposalView({
+      fix_id: 'fix-3',
+      path: 'only.txt',
+      diff: '-a\n+b',
+    })!;
+    expect(stringDiff.files[0]!.path).toBe('only.txt');
+    expect(stringDiff.files[0]!.lines).toHaveLength(2);
+
+    const guarded = toFixProposalView({
+      fix_id: 'fix-4',
+      guard_result: 'expectation_requires_confirm',
+    })!;
+    expect(guarded.testExpectationChange).toBe(true);
+    expect(toFixProposalView(null)).toBeNull();
+  });
+
+  it('merges the approval payload into the fix view, preferring the approved payload files', () => {
+    const fix = toFixProposalView({
+      fix_id: 'fix-1',
+      files: [{ path: 'old.cs', diff: [{ kind: 'add', text: 'old' }] }],
+    })!;
+    const approval = toApprovalView({
+      approval_id: 'approval-1',
+      status: 'pending',
+      payload: {
+        fix_id: 'fix-1',
+        summary: '1 dosya değişecek: new.cs (+2 −1)',
+        files: [
+          {
+            path: 'new.cs',
+            added: 2,
+            removed: 1,
+            diff: [
+              { kind: 'del', text: 'a' },
+              { kind: 'add', text: 'b' },
+              { kind: 'add', text: 'c' },
+            ],
+          },
+        ],
+        risks: ['test_expectation_change'],
+        test_expectation_change: true,
+      },
+      risks: ['test_expectation_change'],
+    })!;
+    expect(approval.approvalId).toBe('approval-1');
+    expect(approval.risks).toEqual(['test_expectation_change']);
+    const merged = mergeApprovalIntoFix(fix, approval.payload);
+    expect(merged.files[0]!.path).toBe('new.cs');
+    expect(merged.added).toBe(2);
+    expect(merged.removed).toBe(1);
+    expect(merged.testExpectationChange).toBe(true);
+    expect(merged.filesSummary).toBe('new.cs (+2 −1)');
+    expect(mergeApprovalIntoFix(fix, null)).toBe(fix);
+    expect(toApprovalView({})).toBeNull();
+    expect(fixationOutcomeLabel('still_open')).toBe('hâlâ açık');
+    expect(fixationOutcomeLabel(null)).toBe('—');
+  });
+
+  it('maps evt.ai.updated and evt.fix.updated payloads leniently', () => {
+    expect(
+      toAiUpdatedEvent({ ai_call_id: 'ai-1', status: 'succeeded', fix_id: 'fix-1' }),
+    ).toEqual({ aiCallId: 'ai-1', status: 'succeeded', fixId: 'fix-1' });
+    // Connection-level events carry no ai_call_id.
+    expect(toAiUpdatedEvent({ status: 'disconnected' })).toEqual({
+      aiCallId: null,
+      status: 'disconnected',
+      fixId: null,
+    });
+    expect(toAiUpdatedEvent({ ai_call_id: 'ai-1' })).toBeNull();
+    expect(toAiUpdatedEvent(null)).toBeNull();
+
+    expect(toFixUpdatedEvent({ fix_id: 'fix-1', state: 'applied', rescan_outcome: 'verified' })).toEqual({
+      fixId: 'fix-1',
+      state: 'applied',
+      rescanOutcome: 'verified',
+    });
+    expect(toFixUpdatedEvent({ fix_id: 'fix-1', state: 'reverted' })).toEqual({
+      fixId: 'fix-1',
+      state: 'reverted',
+      rescanOutcome: null,
+    });
+    expect(toFixUpdatedEvent({ fix_id: 'fix-1', state: 'applied', rescan_outcome: 'bogus' })).toEqual({
+      fixId: 'fix-1',
+      state: 'applied',
+      rescanOutcome: null,
+    });
+    expect(toFixUpdatedEvent({ state: 'applied' })).toBeNull();
+  });
+
+  it('formats decision history rows (who / when / option / note / approval-ret)', () => {
+    const leave = toDecisionHistoryView({
+      id: 'd1',
+      option: 'leave',
+      status_before: 'open',
+      status_after: 'untouched_user_decision',
+      user_note: null,
+      decided_by: 'yerel kullanıcı',
+      decided_at: NOW,
+    })!;
+    expect(leave.line).toBe('21.12.2026 14:05 • yerel kullanıcı • Öyle kalsın / Dokunma');
+    expect(leave.statusAfterLabel).toBe('dokunulmadı (kullanıcı kararı)');
+    expect(leave.outcome).toBeNull();
+
+    const risk = toDecisionHistoryView({
+      option: 'accept_risk',
+      status_before: 'open',
+      status_after: 'risk_accepted',
+      user_note: 'Q1 planinda kabul',
+      decided_by: 'yerel kullanıcı',
+      decided_at: NOW,
+    })!;
+    expect(risk.line).toContain('Risk kabul edildi olarak işaretle');
+    expect(risk.line).toContain('Not: Q1 planinda kabul');
+
+    const denied = toDecisionHistoryView({
+      option: 'ai_denied',
+      decided_by: 'yerel kullanıcı',
+      decided_at: NOW,
+    })!;
+    expect(denied.optionLabel).toContain('reddedildi');
+    expect(denied.outcome).toBe('ret');
+    const approvedExplicit = toDecisionHistoryView({
+      option: 'solve',
+      approval_status: 'approved',
+      decided_at: NOW,
+    })!;
+    expect(approvedExplicit.outcome).toBe('onay');
+    expect(toDecisionHistoryView({ option: '' })).toBeNull();
+    expect(toDecisionHistoryView(null)).toBeNull();
+  });
+
+  it('parses the real BE FixDetail / fix_apply payload / approvals.decide result shapes', () => {
+    const beFix = toFixProposalView({
+      fix_id: 'fix-1',
+      session_id: 'session-1',
+      finding_id: 'finding-1',
+      ai_call_id: 'ai-1',
+      approval_id: null,
+      origin: 'ai_solve',
+      state: 'proposed',
+      summary: 'Özet',
+      files: [
+        {
+          path: 'src/A.cs',
+          change_type: 'modify',
+          added: 2,
+          removed: 1,
+          is_test_file: false,
+          diff: ' ctx\n-old\n+new1\n+new2',
+        },
+      ],
+      summary_added: 2,
+      summary_removed: 1,
+      guard_result: 'ok',
+      touches_tests: false,
+      test_expectation_changed: false,
+      base_manifest: [{ path: 'src/A.cs', sha256: 'd'.repeat(64) }],
+      snapshot_id: null,
+      rescan_scan_id: null,
+      rescan_outcome: null,
+      created_at: NOW,
+      applied_at: null,
+      reverted_at: null,
+      invalidated_reason: null,
+    })!;
+    expect(beFix.fixId).toBe('fix-1');
+    expect(beFix.added).toBe(2);
+    expect(beFix.removed).toBe(1);
+    expect(beFix.files[0]!.path).toBe('src/A.cs');
+    expect(beFix.files[0]!.lines.map((l) => l.kind)).toEqual(['context', 'del', 'add', 'add']);
+    expect(beFix.files[0]!.lines[1]!.spokenKind).toBe('Çıkarıldı');
+    expect(beFix.files[0]!.lines[2]!.marker).toBe('+');
+    expect(beFix.filesSummary).toBe('src/A.cs (+2 −1)');
+
+    const approval = toApprovalView({
+      approval_id: 'approval-1',
+      fix_id: 'fix-1',
+      payload_hash: 'hash',
+      payload: {
+        kind: 'fix_apply',
+        fix_id: 'fix-1',
+        summary: 'Özet',
+        files: [
+          {
+            path: 'src/A.cs',
+            change_type: 'modify',
+            added: 2,
+            removed: 1,
+            is_test_file: true,
+            diff: '-old\n+new1\n+new2',
+          },
+        ],
+        summary_added: 2,
+        summary_removed: 1,
+        guard_result: 'expectation_requires_confirm',
+        touches_tests: true,
+        requires_confirmations: ['test_expectation_change'],
+        base_manifest: [],
+        reversibility: 'Geri alınabilir',
+      },
+      requires_confirmations: ['test_expectation_change'],
+    })!;
+    expect(approval.approvalId).toBe('approval-1');
+    expect(approval.risks).toEqual(['test_expectation_change']);
+    expect(approval.payload?.testExpectationChange).toBe(true);
+    expect(approval.payload?.files[0]!.isTestFile).toBe(true);
+
+    const decision = toApprovalDecisionView({
+      approval: {
+        approval_id: 'approval-1',
+        status: 'executed',
+        subject_id: 'fix-1',
+        result: {
+          fix_id: 'fix-1',
+          snapshot_id: 'snap-1',
+          rescan_scan_id: 'scan-9',
+          rescan_outcome: 'verified',
+          finding_status: 'verified',
+        },
+      },
+    })!;
+    expect(decision).toEqual({
+      approvalId: 'approval-1',
+      status: 'executed',
+      fixId: 'fix-1',
+      snapshotId: 'snap-1',
+      rescanScanId: 'scan-9',
+      rescanOutcome: 'verified',
+      findingStatus: 'verified',
+    });
+    expect(
+      toApprovalDecisionView({
+        approval: { approval_id: 'approval-2', status: 'rejected', subject_id: 'fix-2', result: null },
+      }),
+    ).toMatchObject({ approvalId: 'approval-2', status: 'rejected', snapshotId: null, rescanOutcome: null });
+    expect(toApprovalDecisionView({})).toBeNull();
+    expect(toApprovalDecisionView(null)).toBeNull();
   });
 });

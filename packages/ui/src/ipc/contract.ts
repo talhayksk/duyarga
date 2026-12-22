@@ -55,11 +55,31 @@ import {
   type WorkspaceChooseResult,
   type WorkspaceDetection,
   type WorkspaceGetActiveResult,
+  type AiDecideParams,
+  type AiDecideResult,
+  type AiKeyRemoveResult,
+  type AiKeySetParams,
+  type AiKeyStatusResult,
+  type AiProvidersListResult,
+  type Approval,
+  type ApprovalsDecideParams,
+  type ApprovalsDecideResult,
+  type ApprovalsGetParams,
+  type FindingsClearDecisionParams,
+  type FindingsDecideParams,
+  type FindingsDecideResult,
+  type FixDetail,
+  type FixIdParams,
+  type FixPrepareAiParams,
+  type FixPrepareAiResult,
+  type FixPrepareApplyParams,
+  type FixPrepareApplyResult,
   type WorkspacePathParams,
   type WorkspaceSetActiveParams,
 } from '../generated';
 
 export type * from '../generated';
+export type { DiffLineKind, FixState, RescanOutcome } from './round3Contract';
 export {
   CONTRACT_VERSION,
   EVENT_NAMES,
@@ -120,7 +140,7 @@ export interface Transport {
   subscribe(listener: EventListener): () => void;
 }
 
-/** Core -> UI event names (from the generated barrel, incl. `evt.kb.updated`). */
+/** Core -> UI event names (from the generated barrel, incl. `evt.ai.updated` / `evt.fix.updated`). */
 export const EVENTS = EVENT_NAMES;
 
 /* ------------------------------------------------------------------ */
@@ -151,5 +171,19 @@ export interface MethodMap {
   'findings.list': { params: FindingsListParams; result: FindingsListResult };
   'findings.get': { params: FindingsGetParams; result: FindingDetail };
   'findings.counts': { params: FindingsCountsParams; result: FindingsCounts };
+  'findings.decide': { params: FindingsDecideParams; result: FindingsDecideResult };
+  'findings.clearDecision': { params: FindingsClearDecisionParams; result: FindingDetail };
+  'ai.providers.list': { params: NoParams; result: AiProvidersListResult };
+  'ai.keyStatus': { params: NoParams; result: AiKeyStatusResult };
+  'ai.keySet': { params: AiKeySetParams; result: AiKeyStatusResult };
+  'ai.keyRemove': { params: NoParams; result: AiKeyRemoveResult };
+  'ai.decide': { params: AiDecideParams; result: AiDecideResult };
+  'fix.prepareAi': { params: FixPrepareAiParams; result: FixPrepareAiResult };
+  'fix.get': { params: FixIdParams; result: FixDetail };
+  'fix.prepareApply': { params: FixPrepareApplyParams; result: FixPrepareApplyResult };
+  'fix.reject': { params: FixIdParams; result: FixDetail };
+  'fix.revert': { params: FixIdParams; result: FixDetail };
+  'approvals.get': { params: ApprovalsGetParams; result: Approval };
+  'approvals.decide': { params: ApprovalsDecideParams; result: ApprovalsDecideResult };
   'runtime.stopAll': { params: NoParams; result: RuntimeStopAllResult };
 }

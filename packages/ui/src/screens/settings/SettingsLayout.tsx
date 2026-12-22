@@ -1,7 +1,7 @@
 /**
  * Settings area layout (UX §2.2 "X — Ayarlar"): eyebrow + section tabs
- * (Gizlilik · Bilgi tabanı enabled; AI · Genel ve veriler visibly disabled
- * until later tickets) + the active screen via <Outlet />.
+ * (Gizlilik · Bilgi tabanı · AI enabled; Genel ve veriler visibly disabled
+ * until a later ticket) + the active screen via <Outlet />.
  */
 import { NavLink, Outlet } from 'react-router-dom';
 import { cx } from '../../components/cx';
@@ -10,7 +10,7 @@ import styles from '../screens.module.css';
 const SETTINGS_TABS = [
   { to: '/settings/privacy', label: 'Gizlilik', enabled: true },
   { to: '/settings/kb', label: 'Bilgi tabanı', enabled: true },
-  { to: '/settings/ai', label: 'AI', enabled: false },
+  { to: '/settings/ai', label: 'AI', enabled: true },
   { to: '/settings/general', label: 'Genel ve veriler', enabled: false },
 ] as const;
 

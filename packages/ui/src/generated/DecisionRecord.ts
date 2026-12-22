@@ -2,6 +2,14 @@
 import type { FindingStatus } from "./FindingStatus";
 
 /**
- * One entry of the per-finding decision history (populated by ticket #06).
+ * One entry of the per-finding decision history (#06/#08; never carries raw AI context).
  */
-export type DecisionRecord = { id: string, option: string, status_before: FindingStatus, status_after: FindingStatus, user_note: string | null, decided_by: string, decided_at: string, };
+export type DecisionRecord = { id: string, option: string, status_before: FindingStatus, status_after: FindingStatus, user_note: string | null, 
+/**
+ * Free-text instruction of the "apply my own proposal" flow (#09; always absent in this build).
+ */
+own_proposal_text?: string, 
+/**
+ * `not_applicable` | `applied` | `verified` | `still_open` | `unverified` | `reverted`.
+ */
+outcome?: string, fix_id?: string, approval_id?: string, rescan_scan_id?: string, is_bulk: boolean, decided_by: string, decided_at: string, };

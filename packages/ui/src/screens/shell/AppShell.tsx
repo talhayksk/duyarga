@@ -6,7 +6,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
 import type { ShellData } from '../../ipc/adapters';
-import { errorMessage, kbErrorHeadline } from '../../ipc/adapters';
+import { aiProviderLabel, errorMessage, kbErrorHeadline } from '../../ipc/adapters';
 import { useIpc } from '../../app/ipcContext';
 import { useOffline } from '../../app/useOffline';
 import { deriveScanProgress } from '../../domain/scanProgress';
@@ -204,7 +204,7 @@ export function AppShell({ shell }: { shell: ShellData }) {
 
             <span className={styles.statusItem}>
               {shell.ai.connected
-                ? `AI: Bağlı (${shell.ai.provider ?? 'sağlayıcı'})`
+                ? `AI: Bağlı (${aiProviderLabel(shell.ai.provider)})`
                 : 'AI: Bağlı değil —'}
               {!shell.ai.connected ? <AiKeyLink /> : null}
             </span>

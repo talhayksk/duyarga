@@ -125,4 +125,44 @@ describe('error code -> Turkish user message mapping (architecture §5.1, UX §8
       expect(msg, code).not.toMatch(/güvenli/);
     }
   });
+
+  it('maps the round-3 canonical codes to Turkish copy (never the English diagnostic)', () => {
+    expect(userMessageForError({ code: 'AI_CALL_ALREADY_DECIDED', message: 'x' })).toBe(
+      'Bu AI çağrısı zaten sonuçlandırıldı.',
+    );
+    expect(userMessageForError({ code: 'AI_CALL_NOT_FOUND', message: 'x' })).toBe(
+      'AI çağrısı bulunamadı.',
+    );
+    expect(userMessageForError({ code: 'AI_KEY_STORE_FAILED', message: 'x' })).toContain(
+      'güvenli kasaya kaydedilemedi',
+    );
+    expect(userMessageForError({ code: 'FINDING_NOT_DECIDABLE', message: 'x' })).toContain(
+      'Durum değişmedi.',
+    );
+    expect(userMessageForError({ code: 'FIX_NOT_APPLICABLE', message: 'x' })).toContain(
+      'AI düzeltmesi uygulanamaz',
+    );
+    expect(userMessageForError({ code: 'FIX_INVALID_STATE', message: 'x' })).toContain(
+      'Yeni bir öneri isteyin.',
+    );
+    expect(userMessageForError({ code: 'APPROVAL_NOT_FOUND', message: 'x' })).toBe(
+      'Onay kaydı bulunamadı.',
+    );
+    for (const code of [
+      'AI_CALL_ALREADY_DECIDED',
+      'AI_CALL_NOT_FOUND',
+      'AI_KEY_STORE_FAILED',
+      'APPROVAL_NOT_FOUND',
+      'FIX_BAD_RESPONSE',
+      'FIX_GUARD_BLOCKED',
+      'FIX_INVALID_STATE',
+      'FIX_NOT_FOUND',
+      'FIX_APPLY_FAILED',
+      'FIX_REVERT_CONFLICT',
+      'FIX_NOT_APPLICABLE',
+      'FINDING_NOT_DECIDABLE',
+    ]) {
+      expect(userMessageForError({ code, message: 'diagnostic' }), code).not.toBe('diagnostic');
+    }
+  });
 });

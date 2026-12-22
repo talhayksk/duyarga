@@ -410,3 +410,203 @@ fn consent_grant_params_round_trip() {
     assert_eq!(v["kind"], "privacy_onboarding");
     assert_eq!(serde_json::from_value::<ConsentGrantParams>(v).unwrap(), p);
 }
+
+#[test]
+fn round_three_error_codes_use_stable_wire_names() {
+    let cases = [
+        (ErrorCode::AiKeyMissing, "AI_KEY_MISSING"),
+        (ErrorCode::AiAuthFailed, "AI_AUTH_FAILED"),
+        (ErrorCode::AiRateLimited, "AI_RATE_LIMITED"),
+        (ErrorCode::AiTimeout, "AI_TIMEOUT"),
+        (ErrorCode::AiOffline, "AI_OFFLINE"),
+        (ErrorCode::AiBadResponse, "AI_BAD_RESPONSE"),
+        (ErrorCode::AiContentFilter, "AI_CONTENT_FILTER"),
+        (ErrorCode::AiCallAlreadyDecided, "AI_CALL_ALREADY_DECIDED"),
+        (ErrorCode::AiCallNotFound, "AI_CALL_NOT_FOUND"),
+        (ErrorCode::AiKeyStoreFailed, "AI_KEY_STORE_FAILED"),
+        (ErrorCode::ApprovalNotFound, "APPROVAL_NOT_FOUND"),
+        (ErrorCode::ApprovalContextChanged, "APPROVAL_CONTEXT_CHANGED"),
+        (ErrorCode::ApprovalConfirmationRequired, "APPROVAL_CONFIRMATION_REQUIRED"),
+        (ErrorCode::ApprovalAlreadyDecided, "APPROVAL_ALREADY_DECIDED"),
+        (ErrorCode::FixBadResponse, "FIX_BAD_RESPONSE"),
+        (ErrorCode::FixGuardBlocked, "FIX_GUARD_BLOCKED"),
+        (ErrorCode::FixInvalidState, "FIX_INVALID_STATE"),
+        (ErrorCode::FixNotFound, "FIX_NOT_FOUND"),
+        (ErrorCode::FixApplyFailed, "FIX_APPLY_FAILED"),
+        (ErrorCode::FixRevertConflict, "FIX_REVERT_CONFLICT"),
+        (ErrorCode::FixNotApplicable, "FIX_NOT_APPLICABLE"),
+        (ErrorCode::FindingNotDecidable, "FINDING_NOT_DECIDABLE"),
+    ];
+    for (code, wire) in cases {
+        assert_eq!(serde_json::to_value(code).unwrap(), json!(wire));
+        assert_eq!(code.code_str(), wire);
+        let parsed: ErrorCode = serde_json::from_value(json!(wire)).unwrap();
+        assert_eq!(parsed, code);
+    }
+}
+
+#[test]
+fn round_three_vocabularies_round_trip() {
+    assert_eq!(
+        AiProvider::ALL.iter().map(|p| p.as_str()).collect::<Vec<_>>(),
+        vec!["openai", "anthropic", "gemini", "azure_openai", "openai_compatible"]
+    );
+    assert!(AiProvider::AzureOpenAi.needs_base_url());
+    assert!(AiProvider::OpenAiCompatible.needs_base_url());
+    assert!(!AiProvider::OpenAi.needs_base_url());
+    assert_eq!(AiProvider::Gemini.display_name(), "Google Gemini");
+    assert_eq!(
+        FindingDecisionOption::ALL.iter().map(|o| o.as_str()).collect::<Vec<_>>(),
+        vec!["leave", "accept_risk"]
+    );
+    assert_eq!(ApprovalDecision::Approve.as_str(), "approve");
+    assert_eq!(AiCallDecision::Deny.as_str(), "deny");
+    assert_eq!(FixPrepareMode::Solve.as_str(), "solve");
+    assert_eq!(FixPrepareMode::OwnProposal.as_str(), "own_proposal");
+    assert_eq!(
+        serde_json::to_value(AiProvider::OpenAiCompatible).unwrap(),
+        json!("openai_compatible")
+    );
+}
+
+#[test]
+fn round_three_events_carry_documented_payloads() {
+    let ai = Event::AiUpdated(AiUpdatedEvent {
+        ai_call_id: Some("call-1".into()),
+        status: "succeeded".into(),
+        fix_id: Some("fix-1".into()),
+    });
+    assert_eq!(ai.name(), "evt.ai.updated");
+    assert_eq!(
+        ai.payload(),
+        json!({ "ai_call_id": "call-1", "status": "succeeded", "fix_id": "fix-1" })
+    );
+    let disconnect = Event::AiUpdated(AiUpdatedEvent {
+        ai_call_id: None,
+        status: "disconnected".into(),
+        fix_id: None,
+    });
+    assert_eq!(disconnect.payload(), json!({ "status": "disconnected" }));
+
+    let fix = Event::FixUpdated(FixUpdatedEvent {
+        fix_id: "fix-1".into(),
+        state: "applied".into(),
+        rescan_outcome: Some("still_open".into()),
+    });
+    assert_eq!(fix.name(), "evt.fix.updated");
+    assert_eq!(
+        fix.payload(),
+        json!({ "fix_id": "fix-1", "state": "applied", "rescan_outcome": "still_open" })
+    );
+    let proposed = Event::FixUpdated(FixUpdatedEvent {
+        fix_id: "fix-1".into(),
+        state: "proposed".into(),
+        rescan_outcome: None,
+    });
+    assert_eq!(proposed.payload(), json!({ "fix_id": "fix-1", "state": "proposed" }));
+}
+
+#[test]
+fn round_three_command_dtos_round_trip_and_validate_params() {
+    let decide = FindingsDecideParams {
+        finding_ids: vec!["f1".into(), "f2".into()],
+        option: FindingDecisionOption::Leave,
+        note: Some("kabul".into()),
+        client_request_id: None,
+    };
+    let v = serde_json::to_value(&decide).unwrap();
+    assert_eq!(v["option"], "leave");
+    let back: FindingsDecideParams = serde_json::from_value(v).unwrap();
+    assert_eq!(back, decide);
+    assert!(serde_json::from_value::<FindingsDecideParams>(json!({
+        "finding_ids": ["f1"], "option": "solve"
+    }))
+    .is_err());
+
+    let key_set: AiKeySetParams = serde_json::from_value(json!({
+        "provider": "openai", "api_key": "sk-test", "model": "gpt-4o-mini"
+    }))
+    .unwrap();
+    assert_eq!(key_set.base_url, None);
+    assert!(serde_json::from_value::<AiKeySetParams>(json!({
+        "provider": "gemini", "api_key": "x", "model": "m", "extra": true
+    }))
+    .is_err());
+
+    let confirm = ApprovalConfirmations {
+        major_risk: None,
+        test_expectation_change: Some(true),
+    };
+    assert_eq!(serde_json::to_value(&confirm).unwrap(), json!({ "test_expectation_change": true }));
+    let confirm_back: ApprovalConfirmations = serde_json::from_value(json!({})).unwrap();
+    assert_eq!(confirm_back, ApprovalConfirmations::default());
+
+    let approval = Approval {
+        approval_id: "a1".into(),
+        session_id: Some("s1".into()),
+        kind: "fix_apply".into(),
+        subject_type: "fix".into(),
+        subject_id: "fix-1".into(),
+        status: "pending".into(),
+        payload: json!({ "fix_id": "fix-1" }),
+        payload_hash: "b".repeat(64),
+        confirmations: None,
+        client_request_id: Some("c1".into()),
+        requested_at: "2026-12-22T10:00:00.000Z".into(),
+        decided_at: None,
+        decided_by: None,
+        executed_at: None,
+        invalidated_reason: None,
+        result: None,
+    };
+    let v = serde_json::to_value(&approval).unwrap();
+    assert!(v["result"].is_null());
+    let back: Approval = serde_json::from_value(v).unwrap();
+    assert_eq!(back, approval);
+
+    let prepare: FixPrepareAiParams = serde_json::from_value(json!({
+        "finding_id": "f1", "mode": "solve"
+    }))
+    .unwrap();
+    assert_eq!(prepare.mode, FixPrepareMode::Solve);
+    assert!(serde_json::from_value::<FixPrepareAiParams>(json!({
+        "finding_id": "f1", "mode": "solve", "instruction": "x"
+    }))
+    .is_err());
+}
+
+#[test]
+fn decision_record_carries_optional_history_references() {
+    let wire = json!({
+        "id": "d1",
+        "option": "solve",
+        "status_before": "open",
+        "status_after": "verified",
+        "user_note": null,
+        "outcome": "verified",
+        "fix_id": "fix-1",
+        "approval_id": "a1",
+        "rescan_scan_id": "scan-2",
+        "is_bulk": false,
+        "decided_by": "yerel kullanıcı",
+        "decided_at": "2026-12-22T10:00:00.000Z"
+    });
+    let record: DecisionRecord = serde_json::from_value(wire).unwrap();
+    assert_eq!(record.status_after, FindingStatus::Verified);
+    let out = serde_json::to_value(&record).unwrap();
+    assert!(out.get("own_proposal_text").is_none());
+    assert_eq!(out["outcome"], "verified");
+    // Legacy four-field entries (no refs) still parse.
+    let simple: DecisionRecord = serde_json::from_value(json!({
+        "id": "d2",
+        "option": "leave",
+        "status_before": "open",
+        "status_after": "untouched_user_decision",
+        "user_note": "dokunma",
+        "is_bulk": false,
+        "decided_by": "yerel kullanıcı",
+        "decided_at": "2026-12-22T10:00:00.000Z"
+    }))
+    .unwrap();
+    assert_eq!(simple.option, "leave");
+}

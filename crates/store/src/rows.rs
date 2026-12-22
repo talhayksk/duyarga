@@ -491,6 +491,404 @@ pub struct NewFindingRow {
     pub dependency_json: Option<String>,
     pub fingerprint: String,
     pub scan_id: String,
+    /// Set by a verification rescan when the finding was still produced; `None` otherwise.
+    pub supersedes_finding_id: Option<String>,
+}
+
+// ---------------------------------------------------------------------------
+// finding_decisions (#06/#08)
+// ---------------------------------------------------------------------------
+
+pub const DECISION_COLUMNS: &str = "id, finding_id, session_id, option, status_before, status_after, user_note, \
+own_proposal_text, ai_call_id, fix_id, approval_id, rescan_scan_id, outcome, is_bulk, decided_by, decided_at, \
+client_request_id";
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct DecisionRow {
+    pub id: String,
+    pub finding_id: String,
+    pub session_id: String,
+    pub option: String,
+    pub status_before: FindingStatus,
+    pub status_after: FindingStatus,
+    pub user_note: Option<String>,
+    pub own_proposal_text: Option<String>,
+    pub ai_call_id: Option<String>,
+    pub fix_id: Option<String>,
+    pub approval_id: Option<String>,
+    pub rescan_scan_id: Option<String>,
+    pub outcome: Option<String>,
+    pub is_bulk: bool,
+    pub decided_by: String,
+    pub decided_at: String,
+    pub client_request_id: Option<String>,
+}
+
+impl DecisionRow {
+    pub fn from_row(row: &Row<'_>) -> rusqlite::Result<Self> {
+        let before: String = row.get("status_before")?;
+        let after: String = row.get("status_after")?;
+        Ok(Self {
+            id: row.get("id")?,
+            finding_id: row.get("finding_id")?,
+            session_id: row.get("session_id")?,
+            option: row.get("option")?,
+            status_before: parse_enum(before, "finding_decisions.status_before")?,
+            status_after: parse_enum(after, "finding_decisions.status_after")?,
+            user_note: row.get("user_note")?,
+            own_proposal_text: row.get("own_proposal_text")?,
+            ai_call_id: row.get("ai_call_id")?,
+            fix_id: row.get("fix_id")?,
+            approval_id: row.get("approval_id")?,
+            rescan_scan_id: row.get("rescan_scan_id")?,
+            outcome: row.get("outcome")?,
+            is_bulk: row.get::<_, i64>("is_bulk")? != 0,
+            decided_by: row.get("decided_by")?,
+            decided_at: row.get("decided_at")?,
+            client_request_id: row.get("client_request_id")?,
+        })
+    }
+}
+
+/// Input for `finding_decisions` insert (append-only history).
+pub struct NewDecisionRow<'a> {
+    pub id: &'a str,
+    pub finding_id: &'a str,
+    pub session_id: &'a str,
+    pub option: &'a str,
+    pub status_before: FindingStatus,
+    pub status_after: FindingStatus,
+    pub user_note: Option<&'a str>,
+    pub own_proposal_text: Option<&'a str>,
+    pub ai_call_id: Option<&'a str>,
+    pub fix_id: Option<&'a str>,
+    pub approval_id: Option<&'a str>,
+    pub rescan_scan_id: Option<&'a str>,
+    pub outcome: Option<&'a str>,
+    pub is_bulk: bool,
+    pub decided_by: &'a str,
+    pub decided_at: &'a str,
+    pub client_request_id: Option<&'a str>,
+}
+
+// ---------------------------------------------------------------------------
+// approvals (#07/#08)
+// ---------------------------------------------------------------------------
+
+pub const APPROVAL_COLUMNS: &str = "id, session_id, kind, subject_type, subject_id, status, payload_json, \
+payload_hash, confirmations_json, client_request_id, requested_at, decided_at, decided_by, executed_at, \
+invalidated_reason, result_json";
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ApprovalRow {
+    pub id: String,
+    pub session_id: Option<String>,
+    pub kind: String,
+    pub subject_type: String,
+    pub subject_id: String,
+    pub status: String,
+    pub payload_json: String,
+    pub payload_hash: String,
+    pub confirmations_json: Option<String>,
+    pub client_request_id: Option<String>,
+    pub requested_at: String,
+    pub decided_at: Option<String>,
+    pub decided_by: Option<String>,
+    pub executed_at: Option<String>,
+    pub invalidated_reason: Option<String>,
+    pub result_json: Option<String>,
+}
+
+impl ApprovalRow {
+    pub fn from_row(row: &Row<'_>) -> rusqlite::Result<Self> {
+        Ok(Self {
+            id: row.get("id")?,
+            session_id: row.get("session_id")?,
+            kind: row.get("kind")?,
+            subject_type: row.get("subject_type")?,
+            subject_id: row.get("subject_id")?,
+            status: row.get("status")?,
+            payload_json: row.get("payload_json")?,
+            payload_hash: row.get("payload_hash")?,
+            confirmations_json: row.get("confirmations_json")?,
+            client_request_id: row.get("client_request_id")?,
+            requested_at: row.get("requested_at")?,
+            decided_at: row.get("decided_at")?,
+            decided_by: row.get("decided_by")?,
+            executed_at: row.get("executed_at")?,
+            invalidated_reason: row.get("invalidated_reason")?,
+            result_json: row.get("result_json")?,
+        })
+    }
+}
+
+pub struct NewApprovalRow<'a> {
+    pub id: &'a str,
+    pub session_id: Option<&'a str>,
+    pub kind: &'a str,
+    pub subject_type: &'a str,
+    pub subject_id: &'a str,
+    pub payload_json: &'a str,
+    pub payload_hash: &'a str,
+    pub confirmations_json: Option<&'a str>,
+    pub client_request_id: Option<&'a str>,
+    pub requested_at: &'a str,
+}
+
+// ---------------------------------------------------------------------------
+// ai_calls / ai_connections (#07)
+// ---------------------------------------------------------------------------
+
+pub const AI_CALL_COLUMNS: &str = "id, session_id, workspace_id, provider, model, base_url, purpose, \
+linked_entity_type, linked_entity_id, context_manifest_json, context_hash, context_bytes, status, decided_at, \
+decided_by, started_at, finished_at, http_status, error_code, error_message, prompt_tokens, completion_tokens, \
+response_sha256, client_request_id, created_at";
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct AiCallRow {
+    pub id: String,
+    pub session_id: Option<String>,
+    pub workspace_id: Option<String>,
+    pub provider: String,
+    pub model: String,
+    pub base_url: Option<String>,
+    pub purpose: String,
+    pub linked_entity_type: Option<String>,
+    pub linked_entity_id: Option<String>,
+    pub context_manifest_json: String,
+    pub context_hash: String,
+    pub context_bytes: i64,
+    pub status: String,
+    pub decided_at: Option<String>,
+    pub decided_by: Option<String>,
+    pub started_at: Option<String>,
+    pub finished_at: Option<String>,
+    pub http_status: Option<i64>,
+    pub error_code: Option<String>,
+    pub error_message: Option<String>,
+    pub prompt_tokens: Option<i64>,
+    pub completion_tokens: Option<i64>,
+    pub response_sha256: Option<String>,
+    pub client_request_id: Option<String>,
+    pub created_at: String,
+}
+
+impl AiCallRow {
+    pub fn from_row(row: &Row<'_>) -> rusqlite::Result<Self> {
+        Ok(Self {
+            id: row.get("id")?,
+            session_id: row.get("session_id")?,
+            workspace_id: row.get("workspace_id")?,
+            provider: row.get("provider")?,
+            model: row.get("model")?,
+            base_url: row.get("base_url")?,
+            purpose: row.get("purpose")?,
+            linked_entity_type: row.get("linked_entity_type")?,
+            linked_entity_id: row.get("linked_entity_id")?,
+            context_manifest_json: row.get("context_manifest_json")?,
+            context_hash: row.get("context_hash")?,
+            context_bytes: row.get("context_bytes")?,
+            status: row.get("status")?,
+            decided_at: row.get("decided_at")?,
+            decided_by: row.get("decided_by")?,
+            started_at: row.get("started_at")?,
+            finished_at: row.get("finished_at")?,
+            http_status: row.get("http_status")?,
+            error_code: row.get("error_code")?,
+            error_message: row.get("error_message")?,
+            prompt_tokens: row.get("prompt_tokens")?,
+            completion_tokens: row.get("completion_tokens")?,
+            response_sha256: row.get("response_sha256")?,
+            client_request_id: row.get("client_request_id")?,
+            created_at: row.get("created_at")?,
+        })
+    }
+}
+
+pub struct NewAiCallRow<'a> {
+    pub id: &'a str,
+    pub session_id: Option<&'a str>,
+    pub workspace_id: Option<&'a str>,
+    pub provider: &'a str,
+    pub model: &'a str,
+    pub base_url: Option<&'a str>,
+    pub purpose: &'a str,
+    pub linked_entity_type: Option<&'a str>,
+    pub linked_entity_id: Option<&'a str>,
+    pub context_manifest_json: &'a str,
+    pub context_hash: &'a str,
+    pub context_bytes: i64,
+    pub status: &'a str,
+    pub decided_at: Option<&'a str>,
+    pub decided_by: Option<&'a str>,
+    pub client_request_id: Option<&'a str>,
+    pub created_at: &'a str,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct AiConnectionRow {
+    pub provider: String,
+    pub model: String,
+    pub base_url: Option<String>,
+    pub masked_hint: String,
+    pub connected_at: String,
+    pub last_used_at: Option<String>,
+}
+
+impl AiConnectionRow {
+    pub fn from_row(row: &Row<'_>) -> rusqlite::Result<Self> {
+        Ok(Self {
+            provider: row.get("provider")?,
+            model: row.get("model")?,
+            base_url: row.get("base_url")?,
+            masked_hint: row.get("masked_hint")?,
+            connected_at: row.get("connected_at")?,
+            last_used_at: row.get("last_used_at")?,
+        })
+    }
+}
+
+// ---------------------------------------------------------------------------
+// fixes (#08)
+// ---------------------------------------------------------------------------
+
+pub const FIX_COLUMNS: &str = "id, session_id, finding_id, test_result_id, update_id, origin, ai_call_id, state, \
+base_manifest_json, files_json, diff_json, summary_added, summary_removed, guard_result, touches_tests, \
+test_expectation_changed, approval_id, snapshot_id, applied_at, rescan_scan_id, rescan_outcome, reverted_at, \
+invalidated_reason, created_at";
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct FixRow {
+    pub id: String,
+    pub session_id: String,
+    pub finding_id: Option<String>,
+    pub test_result_id: Option<String>,
+    pub update_id: Option<String>,
+    pub origin: String,
+    pub ai_call_id: Option<String>,
+    pub state: String,
+    pub base_manifest_json: String,
+    pub files_json: String,
+    pub diff_json: String,
+    pub summary_added: u32,
+    pub summary_removed: u32,
+    pub guard_result: String,
+    pub touches_tests: bool,
+    pub test_expectation_changed: bool,
+    pub approval_id: Option<String>,
+    pub snapshot_id: Option<String>,
+    pub applied_at: Option<String>,
+    pub rescan_scan_id: Option<String>,
+    pub rescan_outcome: Option<String>,
+    pub reverted_at: Option<String>,
+    pub invalidated_reason: Option<String>,
+    pub created_at: String,
+}
+
+impl FixRow {
+    pub fn from_row(row: &Row<'_>) -> rusqlite::Result<Self> {
+        Ok(Self {
+            id: row.get("id")?,
+            session_id: row.get("session_id")?,
+            finding_id: row.get("finding_id")?,
+            test_result_id: row.get("test_result_id")?,
+            update_id: row.get("update_id")?,
+            origin: row.get("origin")?,
+            ai_call_id: row.get("ai_call_id")?,
+            state: row.get("state")?,
+            base_manifest_json: row.get("base_manifest_json")?,
+            files_json: row.get("files_json")?,
+            diff_json: row.get("diff_json")?,
+            summary_added: row.get::<_, i64>("summary_added")? as u32,
+            summary_removed: row.get::<_, i64>("summary_removed")? as u32,
+            guard_result: row.get("guard_result")?,
+            touches_tests: row.get::<_, i64>("touches_tests")? != 0,
+            test_expectation_changed: row.get::<_, i64>("test_expectation_changed")? != 0,
+            approval_id: row.get("approval_id")?,
+            snapshot_id: row.get("snapshot_id")?,
+            applied_at: row.get("applied_at")?,
+            rescan_scan_id: row.get("rescan_scan_id")?,
+            rescan_outcome: row.get("rescan_outcome")?,
+            reverted_at: row.get("reverted_at")?,
+            invalidated_reason: row.get("invalidated_reason")?,
+            created_at: row.get("created_at")?,
+        })
+    }
+}
+
+pub struct NewFixRow<'a> {
+    pub id: &'a str,
+    pub session_id: &'a str,
+    pub finding_id: Option<&'a str>,
+    pub origin: &'a str,
+    pub ai_call_id: Option<&'a str>,
+    pub state: &'a str,
+    pub base_manifest_json: &'a str,
+    pub files_json: &'a str,
+    pub diff_json: &'a str,
+    pub summary_added: u32,
+    pub summary_removed: u32,
+    pub guard_result: &'a str,
+    pub touches_tests: bool,
+    pub test_expectation_changed: bool,
+    pub created_at: &'a str,
+}
+
+// ---------------------------------------------------------------------------
+// snapshots (#08)
+// ---------------------------------------------------------------------------
+
+pub const SNAPSHOT_COLUMNS: &str = "id, session_id, workspace_id, purpose, ref_id, dir_path, manifest_json, \
+file_count, bytes, state, created_at, restored_at, pruned_at";
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct SnapshotRow {
+    pub id: String,
+    pub session_id: String,
+    pub workspace_id: String,
+    pub purpose: String,
+    pub ref_id: String,
+    pub dir_path: String,
+    pub manifest_json: String,
+    pub file_count: u32,
+    pub bytes: u64,
+    pub state: String,
+    pub created_at: String,
+    pub restored_at: Option<String>,
+    pub pruned_at: Option<String>,
+}
+
+impl SnapshotRow {
+    pub fn from_row(row: &Row<'_>) -> rusqlite::Result<Self> {
+        Ok(Self {
+            id: row.get("id")?,
+            session_id: row.get("session_id")?,
+            workspace_id: row.get("workspace_id")?,
+            purpose: row.get("purpose")?,
+            ref_id: row.get("ref_id")?,
+            dir_path: row.get("dir_path")?,
+            manifest_json: row.get("manifest_json")?,
+            file_count: row.get::<_, i64>("file_count")? as u32,
+            bytes: row.get::<_, i64>("bytes")? as u64,
+            state: row.get("state")?,
+            created_at: row.get("created_at")?,
+            restored_at: row.get("restored_at")?,
+            pruned_at: row.get("pruned_at")?,
+        })
+    }
+}
+
+pub struct NewSnapshotRow<'a> {
+    pub id: &'a str,
+    pub session_id: &'a str,
+    pub workspace_id: &'a str,
+    pub purpose: &'a str,
+    pub ref_id: &'a str,
+    pub dir_path: &'a str,
+    pub manifest_json: &'a str,
+    pub file_count: u32,
+    pub bytes: u64,
+    pub created_at: &'a str,
 }
 
 

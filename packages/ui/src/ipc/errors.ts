@@ -73,6 +73,29 @@ const MESSAGES: Record<string, string> = {
     'GitHub kimlik doğrulaması başarısız (belirteç süresi dolmuş). Commit ve push yapılmadı; çalışma alanınız değişmedi.',
   GIT_AUTH_FAILED:
     'Git kimlik doğrulaması başarısız. Commit ve push yapılmadı; çalışma alanınız değişmedi.',
+  GUARD_BLOCKED:
+    'Bu öneri testi siliyor veya atlıyor. Duyarga testleri onayınız olmadan silemez veya atlayamaz; öneri uygulanamaz.',
+  REVERT_CONFLICT:
+    'Dosya uygulamadan sonra değiştiği için geri alınamadı; dosyayı kendiniz eski hâline getirin.',
+  /* --- generated round-3 canonical codes (#06/#07/#08) --- */
+  AI_CALL_ALREADY_DECIDED: 'Bu AI çağrısı zaten sonuçlandırıldı.',
+  AI_CALL_NOT_FOUND: 'AI çağrısı bulunamadı.',
+  AI_KEY_STORE_FAILED:
+    'AI anahtarı güvenli kasaya kaydedilemedi. İşletim sisteminin kimlik bilgisi kasasını kontrol edip yeniden deneyin.',
+  APPROVAL_NOT_FOUND: 'Onay kaydı bulunamadı.',
+  FIX_BAD_RESPONSE: 'AI yanıtı uygulanabilir bir değişiklik içermiyor. Yeniden deneyin.',
+  FIX_GUARD_BLOCKED:
+    'Bu öneri testi siliyor veya atlıyor. Duyarga testleri onayınız olmadan silemez veya atlayamaz; öneri uygulanamaz.',
+  FIX_INVALID_STATE: 'Düzeltme önerisi artık bu işlem için uygun değil. Yeni bir öneri isteyin.',
+  FIX_NOT_FOUND: 'Düzeltme önerisi bulunamadı.',
+  FIX_APPLY_FAILED:
+    'Değişiklik uygulanamadı (dosya başka programda açık olabilir). Dosyada değişiklik yok. Yeniden deneyin.',
+  FIX_REVERT_CONFLICT:
+    'Dosya uygulamadan sonra değiştiği için geri alınamadı; dosyayı kendiniz eski hâline getirin.',
+  FIX_NOT_APPLICABLE:
+    'Bu bulgu için AI düzeltmesi uygulanamaz (bulgu açık değil veya dosya konumu yok). Durum değişmedi.',
+  FINDING_NOT_DECIDABLE:
+    'Bu bulgu şu anki durumunda bu kararı kabul etmiyor. Durum değişmedi.',
 };
 
 const FALLBACK = 'Beklenmeyen bir hata oluştu. Yeniden deneyin.';

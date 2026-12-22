@@ -41,12 +41,42 @@ pub struct KbUpdatedEvent {
     pub error_code: Option<String>,
 }
 
+/// `evt.ai.updated`: an `ai_calls` row or the AI connection changed (invalidation).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct AiUpdatedEvent {
+    /// Absent for connection-level events (`keySet` stores a key_verify call id; `keyRemove` has none).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub ai_call_id: Option<String>,
+    /// `awaiting_approval` | `denied` | `succeeded` | `failed` | `disconnected` | `cancelled`
+    pub status: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub fix_id: Option<String>,
+}
+
+/// `evt.fix.updated`: a `fixes` row changed state or rescan outcome (invalidation).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct FixUpdatedEvent {
+    pub fix_id: String,
+    /// `proposed` | `rejected` | `invalidated` | `applied` | `failed` | `reverted`
+    pub state: String,
+    /// `verified` | `still_open` | `unverified`
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub rescan_outcome: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum Event {
     ScanProgress(ScanProgressEvent),
     ScanUpdated(ScanUpdatedEvent),
     FindingsUpdated(FindingsUpdatedEvent),
     KbUpdated(KbUpdatedEvent),
+    AiUpdated(AiUpdatedEvent),
+    FixUpdated(FixUpdatedEvent),
 }
 
 impl Event {
@@ -54,6 +84,8 @@ impl Event {
     pub const SCAN_UPDATED: &'static str = "evt.scan.updated";
     pub const FINDINGS_UPDATED: &'static str = "evt.findings.updated";
     pub const KB_UPDATED: &'static str = "evt.kb.updated";
+    pub const AI_UPDATED: &'static str = "evt.ai.updated";
+    pub const FIX_UPDATED: &'static str = "evt.fix.updated";
 
     pub fn name(&self) -> &'static str {
         match self {
@@ -61,6 +93,8 @@ impl Event {
             Event::ScanUpdated(_) => Self::SCAN_UPDATED,
             Event::FindingsUpdated(_) => Self::FINDINGS_UPDATED,
             Event::KbUpdated(_) => Self::KB_UPDATED,
+            Event::AiUpdated(_) => Self::AI_UPDATED,
+            Event::FixUpdated(_) => Self::FIX_UPDATED,
         }
     }
 
@@ -70,6 +104,8 @@ impl Event {
             Event::ScanUpdated(e) => serde_json::to_value(e).unwrap_or(Value::Null),
             Event::FindingsUpdated(e) => serde_json::to_value(e).unwrap_or(Value::Null),
             Event::KbUpdated(e) => serde_json::to_value(e).unwrap_or(Value::Null),
+            Event::AiUpdated(e) => serde_json::to_value(e).unwrap_or(Value::Null),
+            Event::FixUpdated(e) => serde_json::to_value(e).unwrap_or(Value::Null),
         }
     }
 

@@ -54,11 +54,9 @@ describe('E-04 shell', () => {
       screen.getByText('Çevrimdışı — tarama ve testler son kayıtlı bilgiyle çalışır'),
     ).toBeInTheDocument();
 
-    // The AI key link is not wired in this pass and explains itself politely.
+    // #07: the AI key link opens Settings → AI (E-07).
     await user.click(screen.getByRole('button', { name: 'AI anahtarı bağla' }));
-    expect(screen.getByTestId('app-announcer')).toHaveTextContent(
-      'AI anahtarı bağlama bu sürümde henüz hazır değil (yakında).',
-    );
+    expect(await screen.findByRole('heading', { level: 1, name: 'AI anahtarı' })).toBeInTheDocument();
   });
 
   it('hides the offline note when navigator reports online', async () => {

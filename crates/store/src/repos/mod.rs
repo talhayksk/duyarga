@@ -1,12 +1,17 @@
 //! Repository modules. Every SQL statement in the product lives under
 //! `crates/store`; the core and the scanner call these functions.
 
+pub mod ai;
+pub mod approvals;
 pub mod consents;
+pub mod decisions;
 pub mod findings;
+pub mod fixes;
 pub mod kb;
 pub mod scans;
 pub mod sessions;
 pub mod settings;
+pub mod snapshots;
 pub mod workspaces;
 
 /// URL-safe base64 without padding (opaque pagination cursors).

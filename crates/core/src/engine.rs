@@ -6,6 +6,9 @@ use crate::kb_cmd::{load_effective_rule_packs, KbRuntime, KB_RUNTIME_KEY};
 use crate::mapping::*;
 use crate::settings;
 use chrono::{DateTime, Utc};
+use duyarga_ai::secret::KeyringSecretStore;
+use duyarga_ai::transport::{HttpAiTransport, UnavailableAiTransport};
+use duyarga_ai::{AiTransport, SecretStore};
 use duyarga_contract::commands::*;
 use duyarga_contract::error::{ApiError, ErrorCode};
 use duyarga_contract::event::{Event, EventSink};
@@ -21,7 +24,7 @@ use duyarga_knowledge::seed::{parse_seed_rulepacks, KB_SEED_BYTES, KB_SEED_VERSI
 use duyarga_knowledge::signing::{default_trusted_keys, TrustedRuleKey};
 use duyarga_knowledge::update::read_active_pointer;
 use duyarga_scan::rules::RuleEngine;
-use duyarga_store::repos::{consents, findings, kb as kb_repo, scans, sessions, settings as settings_repo, workspaces};
+use duyarga_store::repos::{ai as ai_repo, approvals, consents, decisions, findings, kb as kb_repo, scans, sessions, settings as settings_repo, workspaces};
 use duyarga_store::rows::*;
 use duyarga_store::{Database, StoreError, StoreErrorKind};
 use serde::de::DeserializeOwned;
@@ -90,6 +93,32 @@ impl Default for EngineConfig {
     }
 }
 
+/// Injectable AI runtime (OS secret store + HTTP transport). Production uses the
+/// OS keychain and blocking reqwest; tests inject in-memory fakes.
+pub struct AiRuntime {
+    pub secrets: Arc<dyn SecretStore>,
+    pub transport: Arc<dyn AiTransport>,
+}
+
+impl AiRuntime {
+    pub fn production() -> Self {
+        let transport: Arc<dyn AiTransport> = match HttpAiTransport::new() {
+            Ok(t) => Arc::new(t),
+            Err(_) => Arc::new(UnavailableAiTransport),
+        };
+        Self {
+            secrets: Arc::new(KeyringSecretStore::new()),
+            transport,
+        }
+    }
+}
+
+impl Default for AiRuntime {
+    fn default() -> Self {
+        Self::production()
+    }
+}
+
 /// Parses command params; missing/null params behave like an empty object.
 /// Any other non-object params value is rejected as `INVALID_PARAMS` (even for
 /// commands whose parameter struct would accept an empty sequence).
@@ -107,7 +136,7 @@ pub(crate) fn parse_params<T: DeserializeOwned>(params: Value) -> Result<T, ApiE
     serde_json::from_value(value).map_err(|e| ApiError::param("params", e.to_string()))
 }
 
-fn to_value<T: serde::Serialize>(value: T) -> Result<Value, ApiError> {
+pub(crate) fn to_value<T: serde::Serialize>(value: T) -> Result<Value, ApiError> {
     serde_json::to_value(value).map_err(|e| ApiError::internal(e.to_string()))
 }
 
@@ -119,7 +148,7 @@ fn map_cursor_error(err: StoreError) -> ApiError {
     }
 }
 
-fn session_not_found(id: &str) -> ApiError {
+pub(crate) fn session_not_found(id: &str) -> ApiError {
     ApiError::with_details(
         ErrorCode::SessionNotFound,
         format!("No session with id {id}"),
@@ -127,12 +156,43 @@ fn session_not_found(id: &str) -> ApiError {
     )
 }
 
-fn finding_not_found(id: &str) -> ApiError {
+pub(crate) fn finding_not_found(id: &str) -> ApiError {
     ApiError::with_details(
         ErrorCode::FindingNotFound,
         format!("No finding with id {id}"),
         json!({ "finding_id": id }),
     )
+}
+
+pub(crate) fn fix_not_found(id: &str) -> ApiError {
+    ApiError::with_details(
+        ErrorCode::FixNotFound,
+        format!("No fix with id {id}"),
+        json!({ "fix_id": id }),
+    )
+}
+
+pub(crate) fn approval_not_found(id: &str) -> ApiError {
+    ApiError::with_details(
+        ErrorCode::ApprovalNotFound,
+        format!("No approval with id {id}"),
+        json!({ "approval_id": id }),
+    )
+}
+
+/// The single local user label recorded on decisions and approvals (no accounts in v1.0).
+pub(crate) const LOCAL_USER: &str = "yerel kullanıcı";
+
+/// Trims and bounds an optional `client_request_id` idempotency key.
+pub(crate) fn normalize_client_request_id(raw: Option<&str>) -> Result<Option<String>, ApiError> {
+    match raw.map(|s| s.trim()) {
+        None | Some("") => Ok(None),
+        Some(s) if s.chars().count() > 120 => Err(ApiError::param(
+            "client_request_id",
+            "client_request_id must be at most 120 characters",
+        )),
+        Some(s) => Ok(Some(s.to_string())),
+    }
 }
 
 fn seed_pack_sha256(pack_id: &str) -> String {
@@ -164,6 +224,8 @@ pub struct Engine {
     pub(crate) update_lock: Mutex<()>,
     /// Persisted update state (mirrored in `settings` under `internal.kb_runtime`).
     pub(crate) kb_runtime: Mutex<KbRuntime>,
+    /// AI secrets + transport (#07/#08).
+    pub(crate) ai_runtime: AiRuntime,
 }
 
 impl Engine {
@@ -179,6 +241,17 @@ impl Engine {
         data_dir: &Path,
         sink: Arc<dyn EventSink>,
         config: EngineConfig,
+    ) -> Result<Engine, ApiError> {
+        Self::open_with_ai_config(data_dir, sink, config, AiRuntime::production())
+    }
+
+    /// Opens the engine with an explicit AI runtime (tests inject fake secret
+    /// store + transport; production `open` uses `AiRuntime::production()`).
+    pub fn open_with_ai_config(
+        data_dir: &Path,
+        sink: Arc<dyn EventSink>,
+        config: EngineConfig,
+        ai_runtime: AiRuntime,
     ) -> Result<Engine, ApiError> {
         std::fs::create_dir_all(data_dir).map_err(|e| {
             ApiError::new(
@@ -324,6 +397,8 @@ impl Engine {
 
             scans::recover_interrupted(&conn, &now).map_err(map_store_error)?;
             kb_repo::recover_running_update_runs(&conn, &now).map_err(map_store_error)?;
+            ai_repo::cancel_pending_on_restart(&conn, &now).map_err(map_store_error)?;
+            approvals::invalidate_approved_on_restart(&conn, &now).map_err(map_store_error)?;
         }
 
         // Update runtime state: an "updating" state left by a crash resets; any
@@ -361,6 +436,7 @@ impl Engine {
             started_at,
             update_lock: Mutex::new(()),
             kb_runtime: Mutex::new(runtime),
+            ai_runtime,
         })
     }
 
@@ -459,6 +535,22 @@ impl Engine {
             "findings.list" => to_value(self.cmd_findings_list(params)?),
             "findings.get" => to_value(self.cmd_findings_get(params)?),
             "findings.counts" => to_value(self.cmd_findings_counts(params)?),
+            "findings.decide" => self.cmd_findings_decide(params),
+            "findings.clearDecision" => self.cmd_findings_clear_decision(params),
+            "ai.providers.list" => self.cmd_ai_providers_list(),
+            "ai.keyStatus" => self.cmd_ai_key_status(),
+            "ai.keySet" => self.cmd_ai_key_set(params),
+            "ai.keyRemove" => self.cmd_ai_key_remove(),
+            "ai.decide" => self.cmd_ai_decide(params),
+            "fix.prepareAi" => self.cmd_fix_prepare_ai(params),
+            "fix.get" => self.cmd_fix_get(params),
+            "fix.reject" => self.cmd_fix_reject(params),
+            "fix.prepareApply" => self.cmd_fix_prepare_apply(params),
+            "fix.revert" => self.cmd_fix_revert(params),
+            "approvals.list" => self.cmd_approvals_list(params),
+            "approvals.get" => self.cmd_approvals_get(params),
+            "approvals.decide" => self.cmd_approvals_decide(params),
+            "approvals.cancel" => self.cmd_approvals_cancel(params),
             "runtime.stopAll" => self.cmd_runtime_stop_all(),
             other => Err(ApiError::with_details(
                 ErrorCode::UnknownMethod,
@@ -515,7 +607,7 @@ impl Engine {
     }
 
     fn cmd_app_bootstrap(&self) -> Result<AppBootstrap, ApiError> {
-        let (consent, active) = {
+        let (consent, active, ai_connection) = {
             let conn = self.db.conn();
             let consent = consents::latest_granted(&conn, ConsentKind::PrivacyOnboarding)
                 .map_err(map_store_error)?
@@ -528,7 +620,18 @@ impl Engine {
                 }
                 _ => None,
             };
-            (consent, active)
+            let ai_connection = ai_repo::get_connection(&conn).map_err(map_store_error)?;
+            (consent, active, ai_connection)
+        };
+        let ai = match &ai_connection {
+            Some(row) => AiSummary {
+                connected: true,
+                provider: Some(row.provider.clone()),
+            },
+            None => AiSummary {
+                connected: false,
+                provider: None,
+            },
         };
         Ok(AppBootstrap {
             app: self.cmd_app_info(),
@@ -536,10 +639,7 @@ impl Engine {
             privacy_consent: consent,
             active_workspace: active,
             kb: self.build_kb_status()?,
-            ai: AiSummary {
-                connected: false,
-                provider: None,
-            },
+            ai,
             d: DSummary {
                 state: "disabled".into(),
                 available: false,
@@ -809,10 +909,18 @@ impl Engine {
             file: filter.file,
         };
         let page = findings::list(&conn, &query, p.cursor.as_deref(), p.limit).map_err(map_cursor_error)?;
+        let ids: Vec<String> = page.rows.iter().map(|r| r.id.clone()).collect();
+        let histories = decisions::for_findings(&conn, &ids).map_err(map_store_error)?;
         let items = page
             .rows
             .iter()
-            .map(finding_row_to_item)
+            .map(|row| {
+                let history = histories
+                    .get(&row.id)
+                    .map(|rows| rows.iter().map(decision_row_to_record).collect())
+                    .unwrap_or_default();
+                finding_row_to_item(row, history)
+            })
             .collect::<Result<Vec<_>, _>>()?;
         Ok(FindingsListResult {
             items,
@@ -828,7 +936,12 @@ impl Engine {
         let row = findings::get(&conn, &p.finding_id)
             .map_err(map_store_error)?
             .ok_or_else(|| finding_not_found(&p.finding_id))?;
-        finding_row_to_detail(&row)
+        let history: Vec<_> = decisions::for_finding(&conn, &row.id)
+            .map_err(map_store_error)?
+            .iter()
+            .map(decision_row_to_record)
+            .collect();
+        finding_row_to_detail(&row, history)
     }
 
     fn cmd_findings_counts(&self, params: Value) -> Result<FindingsCounts, ApiError> {

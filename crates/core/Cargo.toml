@@ -9,6 +9,9 @@ duyarga-contract = { path = "../contract" }
 duyarga-store = { path = "../store" }
 duyarga-knowledge = { path = "../knowledge" }
 duyarga-scan = { path = "../scan" }
+duyarga-wsops = { path = "../wsops" }
+duyarga-ai = { path = "../ai" }
+duyarga-fix = { path = "../fix" }
 serde = { workspace = true }
 serde_json = { workspace = true }
 uuid = { workspace = true }

@@ -3,11 +3,15 @@
 //! pipeline and persists results through `store`, emits `evt.*` through an
 //! `EventSink`. No networking, no file mutation in the workspace.
 
+pub mod ai_cmd;
+pub mod approval_cmd;
+pub mod decision_cmd;
 pub mod engine;
+pub mod fix_cmd;
 pub mod kb_cmd;
 pub mod mapping;
 pub mod scan_cmd;
 pub mod settings;
 
-pub use engine::{Engine, EngineConfig};
+pub use engine::{AiRuntime, Engine, EngineConfig};
 pub use kb_cmd::AutoTickOutcome;

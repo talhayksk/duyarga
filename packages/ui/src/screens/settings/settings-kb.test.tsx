@@ -62,7 +62,8 @@ describe('settings area navigation (Gizlilik · Bilgi tabanı)', () => {
     expect(within(nav).getByRole('link', { name: 'Gizlilik' })).toHaveAttribute('aria-current', 'page');
     expect(within(nav).getByRole('link', { name: 'Bilgi tabanı' })).not.toHaveAttribute('aria-current');
 
-    for (const label of ['AI', 'Genel ve veriler']) {
+    expect(within(nav).getByRole('link', { name: 'AI' })).toBeInTheDocument();
+    for (const label of ['Genel ve veriler']) {
       const disabled = within(nav).getByText(label).closest('[aria-disabled="true"]');
       expect(disabled, label).not.toBeNull();
       expect(disabled!.textContent).toContain('yakında');

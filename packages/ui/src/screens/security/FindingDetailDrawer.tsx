@@ -1,16 +1,16 @@
 /**
- * E-18 — Bulgu ayrıntısı (read-only drawer for #02).
- * Fetches the BE `FindingDetail` (findings.get) and renders: Ne / Nerede
- * (masked snippet) / Neden / Kanıtlı? / Nasıl düzeltilir (deterministic
- * fix_guidance steps + safe example) / Karar geçmişi ("Henüz karar yok." until
- * #06). No decision buttons in this pass.
+ * E-18 — Bulgu ayrıntısı (drawer): Ne / Nerede (masked snippet) / Neden /
+ * Kanıtlı? / Nasıl düzeltilir (deterministic fix_guidance) / Karar geçmişi
+ * (decision_history: who/when/option/note/approval-ret) plus the B-07 decision
+ * actions (#06). "Çöz" without an AI key opens the deterministic guidance
+ * panel inside the drawer; with an AI key it starts the #08 flow (the report
+ * screen closes the drawer while the approval dialogs are open).
  */
+import { useState } from 'react';
 import type { FindingDetail } from '../../ipc/contract';
-import { errorMessage } from '../../ipc/adapters';
+import { errorMessage, toDecisionHistoryViews } from '../../ipc/adapters';
 import { useFindingDetail } from '../../app/queries';
-import { formatDateTime } from '../../domain/format';
 import {
-  FINDING_STATUS_LABELS,
   ORIGIN_LABELS,
   formatDependencyAdvisory,
   formatDependencyExploit,
@@ -20,14 +20,27 @@ import {
 import { SeverityBadge, StatusBadge } from '../../components/Badges';
 import { Drawer } from '../../components/Drawer';
 import { ErrorBox } from '../../components/Feedback';
+import { DecisionActions } from './DecisionActions';
+import { GuidancePanel } from './GuidancePanel';
 import styles from '../screens.module.css';
+
+export interface FindingDrawerDecisionProps {
+  aiConnected: boolean;
+  pending: boolean;
+  onSolve: (findingId: string) => void;
+  onLeave: (findingId: string) => void;
+  onAcceptRisk: (findingId: string) => void;
+  onUndo: (findingId: string) => void;
+}
 
 export function FindingDetailDrawer({
   findingId,
   onClose,
+  decision,
 }: {
   findingId: string;
   onClose: () => void;
+  decision?: FindingDrawerDecisionProps;
 }) {
   const detail = useFindingDetail(findingId);
   const title = detail.data?.title ?? 'Bulgu ayrıntısı';
@@ -43,15 +56,34 @@ export function FindingDetailDrawer({
           onAction={() => void detail.refetch()}
         />
       ) : (
-        <FindingDetailContent finding={detail.data} />
+        <FindingDetailContent finding={detail.data} decision={decision} />
       )}
     </Drawer>
   );
 }
 
-function FindingDetailContent({ finding }: { finding: FindingDetail }) {
+function FindingDetailContent({
+  finding,
+  decision,
+}: {
+  finding: FindingDetail;
+  decision?: FindingDrawerDecisionProps;
+}) {
+  const [guidanceOpen, setGuidanceOpen] = useState(false);
   const dep = finding.dependency;
   const exploit = dep ? formatDependencyExploit(dep) : null;
+  const history = toDecisionHistoryViews(finding.decision_history);
+  const stillOpen = finding.status === 'open' && finding.status_note === 'hâlâ açık';
+
+  function handleSolve() {
+    if (!decision) return;
+    if (decision.aiConnected) {
+      setGuidanceOpen(false);
+      decision.onSolve(finding.finding_id);
+    } else {
+      setGuidanceOpen(true);
+    }
+  }
 
   return (
     <>
@@ -59,6 +91,7 @@ function FindingDetailContent({ finding }: { finding: FindingDetail }) {
         <div className={styles.detailBadges}>
           <SeverityBadge severity={finding.severity} />
           <StatusBadge status={finding.status} />
+          {stillOpen ? <span className={styles.statusNote}>hâlâ açık</span> : null}
         </div>
         <p className={styles.detailOrigin}>
           {ORIGIN_LABELS[finding.origin]}
@@ -72,6 +105,29 @@ function FindingDetailContent({ finding }: { finding: FindingDetail }) {
           {finding.rule_pack_version ? ` (kural paketi ${finding.rule_pack_version})` : ''}
         </p>
       </div>
+
+      {decision ? (
+        <section className={styles.detailSection} aria-labelledby="detail-karar">
+          <h3 id="detail-karar" className={styles.detailHeading}>
+            Karar
+          </h3>
+          <DecisionActions
+            finding={finding}
+            pending={decision.pending}
+            onSolve={handleSolve}
+            onLeave={() => decision.onLeave(finding.finding_id)}
+            onAcceptRisk={() => decision.onAcceptRisk(finding.finding_id)}
+            onUndo={() => decision.onUndo(finding.finding_id)}
+          />
+          {!decision.aiConnected && guidanceOpen ? (
+            <GuidancePanel
+              guidance={finding.fix_guidance}
+              onClose={() => setGuidanceOpen(false)}
+              idPrefix={`drawer-${finding.finding_id}`}
+            />
+          ) : null}
+        </section>
+      ) : null}
 
       <section className={styles.detailSection} aria-labelledby="detail-ne">
         <h3 id="detail-ne" className={styles.detailHeading}>
@@ -166,14 +222,19 @@ function FindingDetailContent({ finding }: { finding: FindingDetail }) {
         <h3 id="detail-gecmis" className={styles.detailHeading}>
           Karar geçmişi
         </h3>
-        {finding.decision_history.length === 0 ? (
+        {history.length === 0 ? (
           <p className={styles.muted}>Henüz karar yok.</p>
         ) : (
           <ul className={styles.decisionList}>
-            {finding.decision_history.map((decision) => (
-              <li key={decision.id}>
-                {formatDateTime(decision.decided_at)} • {decision.decided_by} •{' '}
-                {FINDING_STATUS_LABELS[decision.status_after]}
+            {history.map((record) => (
+              <li key={record.id}>
+                {record.line}
+                {record.statusAfterLabel && record.statusAfterLabel !== record.optionLabel ? (
+                  <span className={styles.muted}>
+                    {' '}
+                    → {record.statusAfterLabel}
+                  </span>
+                ) : null}
               </li>
             ))}
           </ul>

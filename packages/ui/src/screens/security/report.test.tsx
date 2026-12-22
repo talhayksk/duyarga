@@ -78,24 +78,23 @@ describe('E-17 interactive finding report (read-only)', () => {
     expect(within(secret).getByText('CWE-798')).toBeInTheDocument();
     expect(within(secret).getByText('appsettings.json:17')).toBeInTheDocument();
 
-    // Read-only this pass: no decision buttons anywhere, with an explicit note.
+    // #06: every card carries the B-07 decision actions; "Kendi önerimi uygula" is
+    // visible but disabled ("yakında", #09).
     for (const label of [
       'Çöz',
       'Öyle kalsın / Dokunma',
       'Kendi önerimi uygula',
       'Risk kabul edildi olarak işaretle',
-      'Kararı geri al',
     ]) {
-      expect(screen.queryByRole('button', { name: label }), label).not.toBeInTheDocument();
+      expect(within(critical).getByRole('button', { name: new RegExp(label) }), label).toBeInTheDocument();
     }
     expect(
-      screen.getByText(
-        'Bu sürümde rapor salt okunurdur; bulgu kararları (Çöz, Dokunma vb.) henüz etkin değil.',
-      ),
-    ).toBeInTheDocument();
+      within(critical).getByRole('button', { name: /Kendi önerimi uygula/ }),
+    ).toBeDisabled();
+    expect(within(critical).queryByRole('button', { name: 'Kararı geri al' })).not.toBeInTheDocument();
     expect(
       screen.getByText(
-        'AI anahtarı bağlı değil. Tespit, tarama, mevcut testleri çalıştırma ve envanter AI olmadan çalışır.',
+        "AI anahtarı bağlı değil. Tespit, tarama, mevcut testleri çalıştırma ve envanter AI olmadan çalışır.",
       ),
     ).toBeInTheDocument();
   });
@@ -195,7 +194,10 @@ describe('E-17 interactive finding report (read-only)', () => {
     await user.selectOptions(screen.getByLabelText('Sırala'), 'file:asc');
     expect(await screen.findByRole('heading', { name: 'Dosyaya göre sıralı (6)' })).toBeInTheDocument();
 
-    const names = screen.getAllByRole('article').map((a) => within(a).getByRole('button').textContent ?? '');
+    const names = screen.getAllByRole('article').map((a) => {
+      const heading = within(a).getByRole('heading', { level: 3 });
+      return within(heading).getByRole('button').textContent ?? '';
+    });
     // Order follows file/package values: Newtonsoft.Json, lodash, then src/... paths.
     expect(names[0]).toBe('Zafiyetli bağımlılık: Newtonsoft.Json 12.0.3');
     expect(names[1]).toBe('Zafiyetli bağımlılık: lodash 4.17.20');
@@ -269,7 +271,7 @@ describe('E-18 finding detail drawer (read-only)', () => {
     ).toBeInTheDocument();
     expect(within(dialog).getByText(/JsonSerializerOptions/)).toBeInTheDocument();
 
-    // Karar geçmişi is empty in this pass; no decision buttons exist.
+    // Karar geçmişi is empty before any decision; #06 decision actions exist.
     expect(within(dialog).getByText('Henüz karar yok.')).toBeInTheDocument();
     for (const label of [
       'Çöz',
@@ -277,7 +279,7 @@ describe('E-18 finding detail drawer (read-only)', () => {
       'Kendi önerimi uygula',
       'Risk kabul edildi olarak işaretle',
     ]) {
-      expect(within(dialog).queryByRole('button', { name: label }), label).not.toBeInTheDocument();
+      expect(within(dialog).getByRole('button', { name: new RegExp(label) }), label).toBeInTheDocument();
     }
 
     // Focus stays inside the dialog while tabbing.

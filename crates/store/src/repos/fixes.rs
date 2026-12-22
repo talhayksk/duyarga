@@ -1,0 +1,124 @@
+//! `fixes` repository (#08).
+
+use crate::error::StoreError;
+use crate::rows::{FixRow, NewFixRow, FIX_COLUMNS};
+use rusqlite::{params, Connection, OptionalExtension};
+
+pub fn insert(conn: &Connection, f: &NewFixRow<'_>) -> Result<(), StoreError> {
+    conn.execute(
+        "INSERT INTO fixes (id, session_id, finding_id, origin, ai_call_id, state, base_manifest_json, files_json,
+                            diff_json, summary_added, summary_removed, guard_result, touches_tests,
+                            test_expectation_changed, created_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
+        params![
+            f.id,
+            f.session_id,
+            f.finding_id,
+            f.origin,
+            f.ai_call_id,
+            f.state,
+            f.base_manifest_json,
+            f.files_json,
+            f.diff_json,
+            f.summary_added as i64,
+            f.summary_removed as i64,
+            f.guard_result,
+            if f.touches_tests { 1 } else { 0 },
+            if f.test_expectation_changed { 1 } else { 0 },
+            f.created_at,
+        ],
+    )?;
+    Ok(())
+}
+
+pub fn get(conn: &Connection, id: &str) -> Result<Option<FixRow>, StoreError> {
+    Ok(conn
+        .query_row(
+            &format!("SELECT {FIX_COLUMNS} FROM fixes WHERE id = ?1"),
+            params![id],
+            FixRow::from_row,
+        )
+        .optional()?)
+}
+
+/// Attaches an approval row to a proposed fix (only while still `proposed`).
+pub fn set_approval(conn: &Connection, id: &str, approval_id: &str) -> Result<bool, StoreError> {
+    let changed = conn.execute(
+        "UPDATE fixes SET approval_id = ?2 WHERE id = ?1 AND state = 'proposed'",
+        params![id, approval_id],
+    )?;
+    Ok(changed == 1)
+}
+
+pub fn mark_rejected(conn: &Connection, id: &str) -> Result<bool, StoreError> {
+    let changed = conn.execute(
+        "UPDATE fixes SET state = 'rejected' WHERE id = ?1 AND state = 'proposed'",
+        params![id],
+    )?;
+    Ok(changed == 1)
+}
+
+pub fn mark_invalidated(conn: &Connection, id: &str, reason: &str) -> Result<bool, StoreError> {
+    let changed = conn.execute(
+        "UPDATE fixes SET state = 'invalidated', invalidated_reason = ?2 WHERE id = ?1 AND state = 'proposed'",
+        params![id, reason],
+    )?;
+    Ok(changed == 1)
+}
+
+pub fn mark_applied(
+    conn: &Connection,
+    id: &str,
+    approval_id: &str,
+    snapshot_id: &str,
+    applied_at: &str,
+) -> Result<bool, StoreError> {
+    let changed = conn.execute(
+        "UPDATE fixes SET state = 'applied', approval_id = ?2, snapshot_id = ?3, applied_at = ?4
+         WHERE id = ?1 AND state = 'proposed'",
+        params![id, approval_id, snapshot_id, applied_at],
+    )?;
+    Ok(changed == 1)
+}
+
+pub fn mark_failed(conn: &Connection, id: &str, reason: &str) -> Result<bool, StoreError> {
+    let changed = conn.execute(
+        "UPDATE fixes SET state = 'failed', invalidated_reason = ?2 WHERE id = ?1 AND state = 'proposed'",
+        params![id, reason],
+    )?;
+    Ok(changed == 1)
+}
+
+pub fn mark_rescan(conn: &Connection, id: &str, scan_id: &str, outcome: &str) -> Result<bool, StoreError> {
+    let changed = conn.execute(
+        "UPDATE fixes SET rescan_scan_id = ?2, rescan_outcome = ?3 WHERE id = ?1 AND state = 'applied'",
+        params![id, scan_id, outcome],
+    )?;
+    Ok(changed == 1)
+}
+
+/// Records an `unverified` rescan outcome when no rescan row could be created
+/// (e.g. another scan held the single running slot).
+pub fn set_rescan_outcome(conn: &Connection, id: &str, outcome: &str) -> Result<bool, StoreError> {
+    let changed = conn.execute(
+        "UPDATE fixes SET rescan_outcome = ?2 WHERE id = ?1 AND state = 'applied'",
+        params![id, outcome],
+    )?;
+    Ok(changed == 1)
+}
+
+pub fn set_test_expectation_changed(conn: &Connection, id: &str) -> Result<bool, StoreError> {
+    let changed = conn.execute(
+        "UPDATE fixes SET test_expectation_changed = 1 WHERE id = ?1",
+        params![id],
+    )?;
+    Ok(changed == 1)
+}
+
+pub fn mark_reverted(conn: &Connection, id: &str, reverted_at: &str) -> Result<bool, StoreError> {
+    let changed = conn.execute(
+        "UPDATE fixes SET state = 'reverted', reverted_at = ?2 WHERE id = ?1 AND state = 'applied'",
+        params![id, reverted_at],
+    )?;
+    Ok(changed == 1)
+}
