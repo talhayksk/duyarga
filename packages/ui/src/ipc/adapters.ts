@@ -44,6 +44,7 @@ import {
   AI_CONNECT_ERROR_401,
   AI_CONNECT_ERROR_OFFLINE,
   AI_CONNECT_ERROR_TIMEOUT,
+  OWN_EDITOR_UNCHANGED_ERROR,
   aiConnectedLine,
   decisionOptionLabel,
   decisionOutcomeLabel,
@@ -59,6 +60,13 @@ import {
 } from '../domain/modules';
 
 import type { DiffLineKind, FixState, RescanOutcome } from './contract';
+import type { ReportFormat } from './contract';
+import {
+  REPORT_GENERATION_FAILED,
+  reportFormatExtension,
+  reportFormatLabel,
+  REPORT_FORMATS,
+} from '../domain/report';
 
 /* ------------------------------------------------------------------ */
 /* Errors                                                              */
@@ -928,6 +936,8 @@ export interface DecisionHistoryView {
   statusAfter: string;
   statusAfterLabel: string;
   note: string | null;
+  /** Typed instruction of the "Kendi önerimi uygula" flow (BE `own_proposal_text`), #09. */
+  instruction: string | null;
   decidedBy: string;
   decidedAt: string;
   /** "21.12.2026 14:05 • yerel kullanıcı • Öyle kalsın / Dokunma" */
@@ -960,6 +970,9 @@ export function toDecisionHistoryView(raw: unknown, index = 0): DecisionHistoryV
   const parts = [formatDateTime(decidedAt), decidedBy, optionLabel];
   if (outcome) parts.push(outcome);
   if (note) parts.push(`Not: ${note}`);
+  const instruction =
+    readString(r.own_proposal_text) ?? readString(r.ownProposalText) ?? null;
+  if (instruction) parts.push(`Talimat: ${instruction}`);
   return {
     id: readString(r.id) ?? `decision-${index}`,
     option,
@@ -969,6 +982,7 @@ export function toDecisionHistoryView(raw: unknown, index = 0): DecisionHistoryV
     statusAfter,
     statusAfterLabel,
     note,
+    instruction,
     decidedBy,
     decidedAt,
     line: parts.join(' • '),
@@ -1300,6 +1314,10 @@ export interface FixFileView {
 export interface FixProposalView {
   fixId: string;
   findingId: string | null;
+  /** `ai_solve` | `ai_own_proposal` | `user_edited` | … (BE `FixDetail.origin`). */
+  origin: string | null;
+  /** Typed instruction of the "Kendi önerimi uygula" flow (#09), null otherwise. */
+  ownProposalText: string | null;
   state: FixState;
   summary: string | null;
   files: FixFileView[];
@@ -1478,6 +1496,9 @@ export function toFixProposalView(raw: unknown): FixProposalView | null {
   return {
     fixId: fixId || 'fix',
     findingId: readString(src.finding_id) ?? readString(src.findingId),
+    origin: readString(src.origin),
+    ownProposalText:
+      readString(src.own_proposal_text) ?? readString(src.ownProposalText) ?? null,
     state: normalizeFixState(readString(src.state)),
     summary: readString(src.summary),
     files,
@@ -1613,6 +1634,8 @@ export function mergeApprovalIntoFix(
     filesSummary,
     testExpectationChange: fix.testExpectationChange || approvalPayload.testExpectationChange,
     summary: approvalPayload.summary ?? fix.summary,
+    ownProposalText: fix.ownProposalText ?? approvalPayload.ownProposalText,
+    origin: fix.origin ?? approvalPayload.origin,
   };
 }
 
@@ -1630,4 +1653,288 @@ export function fixationOutcomeLabel(outcome: RescanOutcome | null): string {
   if (outcome === 'still_open') return 'hâlâ açık';
   if (outcome === 'unverified') return 'düzeltildi (doğrulanmadı)';
   return '—';
+}
+
+/* ------------------------------------------------------------------ */
+/* Round 4 (#09 own edit errors, #10 evidence report views)            */
+/* ------------------------------------------------------------------ */
+
+const OWN_EDIT_PATH_ERROR =
+  'Dosya yolu veya içerik geçersiz. Yalnız çalışma alanındaki dosyanın tam metni düzenlenebilir.';
+
+/** Guard / path errors of `fix.prepareUserDiff` mapped to fixed Turkish copy (#09). */
+export function ownEditErrorMessage(error: unknown): string {
+  const like = toErrorLike(error);
+  if (like.code === 'INVALID_PARAMS') {
+    const details =
+      typeof like.details === 'object' && like.details !== null
+        ? (like.details as Record<string, unknown>)
+        : {};
+    const field = readString(details.field);
+    const reason = readString(details.reason);
+    if (reason === 'no_change') return OWN_EDITOR_UNCHANGED_ERROR;
+    if (reason === 'not_text') return 'Bu dosya ikili (binary) olduğu için metin olarak düzenlenemez.';
+    if (reason === 'too_large') return 'Dosya çok büyük; düzenlenebilir dosya sınırı 1 MB.';
+    if (reason === 'not_found' || reason === 'not_a_file') {
+      return 'Dosya çalışma alanında bulunamadı.';
+    }
+    if (reason === 'empty_file') {
+      return 'Dosya boş olduğu için toplu değiştirme ile düzenlenemez.';
+    }
+    if (reason === 'unapplicable_edit') {
+      return 'Düzenleme mevcut dosyaya uygulanamadı. İçeriği kontrol edip yeniden deneyin.';
+    }
+    if (
+      field === 'files' ||
+      field === 'path' ||
+      field === 'content_after' ||
+      reason === 'path_not_allowed' ||
+      reason === 'invalid_path' ||
+      reason === 'outside_workspace' ||
+      reason === 'duplicate_path'
+    ) {
+      return OWN_EDIT_PATH_ERROR;
+    }
+    if (field === 'finding_id') return MESSAGES_FALLBACK_FINDING;
+  }
+  return userMessageForError(like);
+}
+
+const MESSAGES_FALLBACK_FINDING = 'Bulgu bulunamadı.';
+
+export interface ReportFieldView {
+  label: string;
+  value: string;
+}
+
+export interface ReportItemView {
+  title: string;
+  fields: ReportFieldView[];
+  body: string | null;
+}
+
+export interface ReportTableView {
+  columns: string[];
+  rows: string[][];
+}
+
+export interface ReportSectionView {
+  key: string;
+  title: string;
+  items: ReportItemView[];
+  tables: ReportTableView[];
+}
+
+export interface ReportFormatView {
+  format: ReportFormat;
+  label: string;
+  extension: string;
+  supported: boolean;
+  reasonCode: string | null;
+}
+
+export interface ReportContentView {
+  sessionId: string;
+  sessionTitle: string;
+  workspaceName: string;
+  generatedAt: string;
+  suggestedFileName: string;
+  sections: ReportSectionView[];
+  summary: {
+    findingsTotal: number;
+    findingsByStatus: Record<string, number>;
+    decisionsTotal: number;
+    appliedChanges: number;
+    rescansVerified: number;
+    rescansStillOpen: number;
+    rescansUnverified: number;
+    includedSections: string[];
+    omittedSections: string[];
+  };
+  formats: ReportFormatView[];
+}
+
+function toReportItem(raw: unknown): ReportItemView | null {
+  if (typeof raw !== 'object' || raw === null) return null;
+  const r = raw as Record<string, unknown>;
+  const title = readString(r.title) ?? '';
+  const fields: ReportFieldView[] = [];
+  if (Array.isArray(r.fields)) {
+    for (const field of r.fields) {
+      if (typeof field !== 'object' || field === null) continue;
+      const f = field as Record<string, unknown>;
+      const label = readString(f.label) ?? '';
+      const value = readString(f.value) ?? '';
+      if (label !== '' || value !== '') fields.push({ label, value });
+    }
+  }
+  const body = readString(r.body);
+  if (title === '' && fields.length === 0 && body === null) return null;
+  return { title, fields, body };
+}
+
+function toReportTable(raw: unknown): ReportTableView | null {
+  if (typeof raw !== 'object' || raw === null) return null;
+  const r = raw as Record<string, unknown>;
+  const columns = Array.isArray(r.columns)
+    ? r.columns.filter((c): c is string => typeof c === 'string')
+    : [];
+  const rows: string[][] = [];
+  if (Array.isArray(r.rows)) {
+    for (const row of r.rows) {
+      if (!Array.isArray(row)) continue;
+      rows.push(row.map((cell) => (typeof cell === 'string' ? cell : String(cell ?? ''))));
+    }
+  }
+  if (columns.length === 0 && rows.length === 0) return null;
+  return { columns, rows };
+}
+
+function normalizeReportFormat(value: unknown): ReportFormat | null {
+  if (value === 'pdf' || value === 'html' || value === 'markdown') return value;
+  return null;
+}
+
+function toReportFormats(raw: unknown): ReportFormatView[] {
+  const statuses = new Map<ReportFormat, { supported: boolean; reasonCode: string | null }>();
+  if (Array.isArray(raw)) {
+    for (const item of raw) {
+      if (typeof item !== 'object' || item === null) continue;
+      const r = item as Record<string, unknown>;
+      const format = normalizeReportFormat(r.format);
+      if (!format) continue;
+      statuses.set(format, {
+        supported: readBool(r.supported) ?? true,
+        reasonCode: readString(r.reason_code) ?? readString(r.reasonCode),
+      });
+    }
+  }
+  return REPORT_FORMATS.map((option) => {
+    const status = statuses.get(option.id) ?? { supported: true, reasonCode: null };
+    return {
+      format: option.id,
+      label: reportFormatLabel(option.id),
+      extension: reportFormatExtension(option.id),
+      supported: status.supported,
+      reasonCode: status.reasonCode,
+    };
+  });
+}
+
+/**
+ * `reports.preview` result -> E-12 view model. Sections absent from the session
+ * (`present:false`/`hidden:true`, listed in `summary.omitted_sections`, or
+ * carrying no items and no tables) are dropped so empty sections never render.
+ */
+export function toReportPreviewView(raw: unknown): ReportContentView | null {
+  if (typeof raw !== 'object' || raw === null) return null;
+  const outer = raw as Record<string, unknown>;
+  const content =
+    typeof outer.content === 'object' && outer.content !== null
+      ? (outer.content as Record<string, unknown>)
+      : outer;
+  const summaryRaw =
+    typeof content.summary === 'object' && content.summary !== null
+      ? (content.summary as Record<string, unknown>)
+      : {};
+  const omitted = Array.isArray(summaryRaw.omitted_sections)
+    ? summaryRaw.omitted_sections.filter((s): s is string => typeof s === 'string')
+    : [];
+  const omittedSet = new Set(omitted);
+  const included = Array.isArray(summaryRaw.included_sections)
+    ? summaryRaw.included_sections.filter((s): s is string => typeof s === 'string')
+    : [];
+
+  const sections: ReportSectionView[] = [];
+  if (Array.isArray(content.sections)) {
+    for (const section of content.sections) {
+      if (typeof section !== 'object' || section === null) continue;
+      const s = section as Record<string, unknown>;
+      const key = readString(s.key) ?? '';
+      const title = readString(s.title) ?? key;
+      if (key === '' && title === '') continue;
+      if (readBool(s.present) === false || readBool(s.hidden) === true) continue;
+      if (key !== '' && omittedSet.has(key)) continue;
+      const items = Array.isArray(s.items)
+        ? s.items.map((item) => toReportItem(item)).filter((item): item is ReportItemView => item !== null)
+        : [];
+      const tables = Array.isArray(s.tables)
+        ? s.tables
+            .map((table) => toReportTable(table))
+            .filter((table): table is ReportTableView => table !== null)
+        : [];
+      if (items.length === 0 && tables.length === 0) continue;
+      sections.push({ key: key || `section-${sections.length}`, title, items, tables });
+    }
+  }
+
+  const byStatus: Record<string, number> = {};
+  if (typeof summaryRaw.findings_by_status === 'object' && summaryRaw.findings_by_status !== null) {
+    for (const [key, value] of Object.entries(summaryRaw.findings_by_status as Record<string, unknown>)) {
+      byStatus[key] = readNumber(value) ?? 0;
+    }
+  }
+
+  return {
+    sessionId: readString(content.session_id) ?? '',
+    sessionTitle: readString(content.session_title) ?? '',
+    workspaceName: readString(content.workspace_name) ?? '',
+    generatedAt: readString(content.generated_at) ?? '',
+    suggestedFileName: readString(content.suggested_file_name) ?? '',
+    sections,
+    summary: {
+      findingsTotal: readNumber(summaryRaw.findings_total) ?? 0,
+      findingsByStatus: byStatus,
+      decisionsTotal: readNumber(summaryRaw.decisions_total) ?? 0,
+      appliedChanges: readNumber(summaryRaw.applied_changes) ?? 0,
+      rescansVerified: readNumber(summaryRaw.rescans_verified) ?? 0,
+      rescansStillOpen: readNumber(summaryRaw.rescans_still_open) ?? 0,
+      rescansUnverified: readNumber(summaryRaw.rescans_unverified) ?? 0,
+      includedSections: included,
+      omittedSections: omitted,
+    },
+    formats: toReportFormats(outer.formats),
+  };
+}
+
+export interface ReportExportView {
+  reportId: string;
+  sessionId: string;
+  format: ReportFormat;
+  fileName: string;
+  targetPath: string;
+  bytes: number;
+  createdAt: string;
+}
+
+/** `reports.export` result -> view model (location shown in "Rapor kaydedildi: <konum>"). */
+export function toReportExportView(raw: unknown): ReportExportView | null {
+  if (typeof raw !== 'object' || raw === null) return null;
+  const r = raw as Record<string, unknown>;
+  const targetPath = readString(r.target_path) ?? readString(r.targetPath);
+  if (targetPath === null || targetPath === '') return null;
+  const format = normalizeReportFormat(r.format) ?? 'html';
+  return {
+    reportId: readString(r.report_id) ?? '',
+    sessionId: readString(r.session_id) ?? '',
+    format,
+    fileName: readString(r.file_name) ?? targetPath,
+    targetPath,
+    bytes: readNumber(r.bytes) ?? 0,
+    createdAt: readString(r.created_at) ?? '',
+  };
+}
+
+/** Export failures: unreadable session/data becomes "Rapor oluşturulamadı (veri dosyası okunamadı)." */
+export function reportExportErrorMessage(error: unknown): string {
+  const code = errorCode(error);
+  if (
+    code === 'DB_ERROR' ||
+    code === 'INTERNAL_ERROR' ||
+    code === 'SESSION_NOT_FOUND' ||
+    code === 'NOT_FOUND'
+  ) {
+    return REPORT_GENERATION_FAILED;
+  }
+  return errorMessage(error);
 }

@@ -11,8 +11,8 @@
 use crate::finding::{DependencyInfo, FixGuidance, Location};
 use crate::vocab::{
     AiCallDecision, AiProvider, ApprovalDecision, Confidence, ConsentKind, FindingDecisionOption,
-    FindingStatus, FixPrepareMode, ModuleStatus, Origin, ScanKind, ScanStatus, ScanTrigger, Severity,
-    WorkspaceKind,
+    FindingStatus, FixPrepareMode, ModuleStatus, Origin, ReportFormat, ScanKind, ScanStatus,
+    ScanTrigger, Severity, WorkspaceKind,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -801,6 +801,10 @@ pub struct AiContextItem {
 pub struct FixPrepareAiParams {
     pub finding_id: String,
     pub mode: FixPrepareMode,
+    /// Free-text user instruction; required (1..=4000 chars, trimmed) for `mode:'own_proposal'` (#09).
+    #[serde(default)]
+    #[ts(optional)]
+    pub instruction: Option<String>,
     #[serde(default)]
     #[ts(optional)]
     pub client_request_id: Option<String>,
@@ -854,6 +858,49 @@ pub struct FixPrepareApplyResult {
     pub requires_confirmations: Vec<String>,
 }
 
+/// One user-supplied file replacement for `fix.prepareUserDiff` (#09).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+#[serde(deny_unknown_fields)]
+pub struct FixUserFileInput {
+    /// Workspace-relative path (`/` separators; no `..`, absolute path or `.git`).
+    pub path: String,
+    /// Complete new text content of the file after the edit.
+    pub content_after: String,
+}
+
+/// `fix.prepareUserDiff` params: the user's own edit of allowed workspace files (no AI call).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+#[serde(deny_unknown_fields)]
+pub struct FixPrepareUserDiffParams {
+    pub finding_id: String,
+    pub files: Vec<FixUserFileInput>,
+}
+
+/// One editable file returned by `fix.composeUserEdit` (#09): current base and proposed content.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct UserEditFile {
+    pub path: String,
+    pub before: String,
+    pub after: String,
+    pub is_test_file: bool,
+}
+
+/// Result of `fix.composeUserEdit`: read-only editable content of a proposed fix.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct ComposeUserEditResult {
+    pub fix_id: String,
+    pub finding_id: Option<String>,
+    pub origin: String,
+    pub state: String,
+    pub summary: String,
+    pub base_manifest: Vec<FixBaseFile>,
+    pub files: Vec<UserEditFile>,
+}
+
 /// One changed file of a fix (`fixes.files_json` entry).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[ts(export)]
@@ -903,6 +950,8 @@ pub struct FixDetail {
     pub applied_at: Option<String>,
     pub reverted_at: Option<String>,
     pub invalidated_reason: Option<String>,
+    /// Free-text instruction of the "apply my own proposal" flow (#09); null when not applicable.
+    pub own_proposal_text: Option<String>,
 }
 
 // ---------------------------------------------------------------------------
@@ -1007,4 +1056,134 @@ pub struct ApprovalsCancelParams {
 #[ts(export)]
 pub struct ApprovalsCancelResult {
     pub approval: Approval,
+}
+
+// ---------------------------------------------------------------------------
+// reports.* (#10)
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+#[serde(deny_unknown_fields)]
+pub struct ReportsPreviewParams {
+    pub session_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+#[serde(deny_unknown_fields)]
+pub struct ReportsExportParams {
+    pub session_id: String,
+    pub format: ReportFormat,
+    /// Absolute path of the file to write (the user-chosen save location).
+    pub target_path: String,
+    #[serde(default)]
+    #[ts(optional)]
+    pub overwrite: Option<bool>,
+}
+
+/// Label/value pair of a report item (Turkish labels).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct ReportField {
+    pub label: String,
+    pub value: String,
+}
+
+/// One item of a report section (e.g. one fix with its diff in `body`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct ReportItem {
+    pub title: String,
+    pub fields: Vec<ReportField>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub body: Option<String>,
+}
+
+/// Deterministic table of a report section.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct ReportTable {
+    pub title: String,
+    pub columns: Vec<String>,
+    pub rows: Vec<Vec<String>>,
+}
+
+/// One report section; only sections with data in the session are present.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct ReportSection {
+    /// Stable section key: `summary` | `kb_versions` | `findings_decisions` | `approvals_changes`
+    /// | `rescans` | `package_updates` | `active_test` | `test_results` | `git_ci` | `d_events`.
+    pub key: String,
+    pub title: String,
+    pub items: Vec<ReportItem>,
+    pub tables: Vec<ReportTable>,
+}
+
+/// Headline counts and section presence of the report.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct ReportSummary {
+    pub findings_total: u32,
+    /// Counts keyed by finding status; all five fixed status keys are present.
+    pub findings_by_status: BTreeMap<String, u32>,
+    pub decisions_total: u32,
+    pub applied_changes: u32,
+    pub rescans_verified: u32,
+    pub rescans_still_open: u32,
+    pub rescans_unverified: u32,
+    /// Section keys included in the report, in display order.
+    pub included_sections: Vec<String>,
+    /// Section keys omitted because the session has no data for them, in display order.
+    pub omitted_sections: Vec<String>,
+}
+
+/// The single report content model shared by `reports.preview`, HTML and Markdown.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct ReportContent {
+    pub session_id: String,
+    pub session_title: String,
+    pub workspace_name: String,
+    pub generated_at: String,
+    /// Suggested file name stem: `duyarga-kanit-raporu-<tarih>-<saat>-<klasor>`.
+    pub suggested_file_name: String,
+    pub sections: Vec<ReportSection>,
+    pub summary: ReportSummary,
+}
+
+/// Whether a report format can be exported by this build.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct ReportFormatStatus {
+    pub format: ReportFormat,
+    pub supported: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub reason_code: Option<String>,
+}
+
+/// Result of `reports.preview`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct ReportPreviewResult {
+    pub content: ReportContent,
+    pub formats: Vec<ReportFormatStatus>,
+}
+
+/// Result of `reports.export`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct ReportExportResult {
+    pub report_id: String,
+    pub session_id: String,
+    pub format: ReportFormat,
+    pub file_name: String,
+    pub target_path: String,
+    #[ts(type = "number")]
+    pub bytes: u64,
+    pub sha256: String,
+    pub created_at: String,
 }

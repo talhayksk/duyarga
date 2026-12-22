@@ -3,7 +3,7 @@
  * Files scanned, duration, per-class counts, severity distribution, scope and
  * skipped files, KB and rule-pack versions — all read through the adapter view
  * model built from the BE ScanSummary. Actions: [İnteraktif raporu aç],
- * [Yeniden tara], [Kanıt raporu] (disabled, #10 is a later ticket).
+ * [Yeniden tara], [Kanıt raporu] (navigates to E-12 for this session, #10).
  */
 import { Navigate, useNavigate } from 'react-router-dom';
 import type { ShellData, ScanSummaryView } from '../../ipc/adapters';
@@ -147,13 +147,10 @@ export function ScanSummaryScreen({ shell }: { shell: ShellData }) {
         <Button variant="secondary" onClick={() => void start()}>
           Yeniden tara
         </Button>
-        <Button variant="secondary" disabled aria-describedby="evidence-report-reason">
+        <Button variant="secondary" onClick={() => navigate(`/reports?session=${summary.session_id}`)}>
           Kanıt raporu
         </Button>
       </div>
-      <p id="evidence-report-reason" className={styles.muted}>
-        Kanıt raporu bu sürümde henüz hazır değil (yakında).
-      </p>
     </div>
   );
 }

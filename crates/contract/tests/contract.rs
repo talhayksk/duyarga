@@ -569,8 +569,16 @@ fn round_three_command_dtos_round_trip_and_validate_params() {
     }))
     .unwrap();
     assert_eq!(prepare.mode, FixPrepareMode::Solve);
+    assert_eq!(prepare.instruction, None);
+    // #09: own_proposal accepts the user instruction.
+    let own: FixPrepareAiParams = serde_json::from_value(json!({
+        "finding_id": "f1", "mode": "own_proposal", "instruction": "BinaryFormatter yerine System.Text.Json kullan"
+    }))
+    .unwrap();
+    assert_eq!(own.mode, FixPrepareMode::OwnProposal);
+    assert_eq!(own.instruction.as_deref(), Some("BinaryFormatter yerine System.Text.Json kullan"));
     assert!(serde_json::from_value::<FixPrepareAiParams>(json!({
-        "finding_id": "f1", "mode": "solve", "instruction": "x"
+        "finding_id": "f1", "mode": "solve", "unexpected": true
     }))
     .is_err());
 }
@@ -609,4 +617,145 @@ fn decision_record_carries_optional_history_references() {
     }))
     .unwrap();
     assert_eq!(simple.option, "leave");
+}
+
+#[test]
+fn round_four_error_codes_use_stable_wire_names() {
+    let cases = [
+        (ErrorCode::ReportFormatUnsupported, "REPORT_FORMAT_UNSUPPORTED"),
+        (ErrorCode::ReportTargetInvalid, "REPORT_TARGET_INVALID"),
+        (ErrorCode::ReportTargetExists, "REPORT_TARGET_EXISTS"),
+        (ErrorCode::ReportWriteFailed, "REPORT_WRITE_FAILED"),
+    ];
+    for (code, wire) in cases {
+        assert_eq!(serde_json::to_value(code).unwrap(), json!(wire));
+        assert_eq!(code.code_str(), wire);
+        let parsed: ErrorCode = serde_json::from_value(json!(wire)).unwrap();
+        assert_eq!(parsed, code);
+    }
+}
+
+#[test]
+fn round_four_report_format_and_dtos_round_trip() {
+    assert_eq!(
+        ReportFormat::ALL.iter().map(|f| f.as_str()).collect::<Vec<_>>(),
+        vec!["pdf", "html", "markdown"]
+    );
+    assert_eq!(serde_json::to_value(ReportFormat::Markdown).unwrap(), json!("markdown"));
+
+    let preview_params: ReportsPreviewParams =
+        serde_json::from_value(json!({ "session_id": "s1" })).unwrap();
+    assert_eq!(preview_params.session_id, "s1");
+    assert!(serde_json::from_value::<ReportsPreviewParams>(json!({ "session_id": "s1", "x": 1 })).is_err());
+
+    let export: ReportsExportParams = serde_json::from_value(json!({
+        "session_id": "s1", "format": "html", "target_path": "C:/temp/rapor.html"
+    }))
+    .unwrap();
+    assert_eq!(export.format, ReportFormat::Html);
+    assert_eq!(export.overwrite, None);
+    assert!(serde_json::from_value::<ReportsExportParams>(json!({
+        "session_id": "s1", "format": "docx", "target_path": "C:/temp/rapor.docx"
+    }))
+    .is_err());
+
+    let content = ReportContent {
+        session_id: "s1".into(),
+        session_title: "Tarama oturumu".into(),
+        workspace_name: "SiparisYonetimi".into(),
+        generated_at: "2026-12-22T14:18:00.000Z".into(),
+        suggested_file_name: "duyarga-kanit-raporu-2026-12-22-1418-siparisyontetimi".into(),
+        sections: vec![ReportSection {
+            key: "summary".into(),
+            title: "Özet".into(),
+            items: vec![ReportItem {
+                title: "Oturum".into(),
+                fields: vec![ReportField {
+                    label: "Oturum".into(),
+                    value: "Tarama oturumu".into(),
+                }],
+                body: None,
+            }],
+            tables: vec![ReportTable {
+                title: "Tablo".into(),
+                columns: vec!["A".into()],
+                rows: vec![vec!["1".into()]],
+            }],
+        }],
+        summary: ReportSummary {
+            findings_total: 0,
+            findings_by_status: std::collections::BTreeMap::new(),
+            decisions_total: 0,
+            applied_changes: 0,
+            rescans_verified: 0,
+            rescans_still_open: 0,
+            rescans_unverified: 0,
+            included_sections: vec!["summary".into()],
+            omitted_sections: vec![],
+        },
+    };
+    let v = serde_json::to_value(&content).unwrap();
+    let back: ReportContent = serde_json::from_value(v).unwrap();
+    assert_eq!(back, content);
+
+    let preview = ReportPreviewResult {
+        content,
+        formats: vec![
+            ReportFormatStatus {
+                format: ReportFormat::Pdf,
+                supported: false,
+                reason_code: Some("pdf_not_supported_in_build".into()),
+            },
+            ReportFormatStatus {
+                format: ReportFormat::Html,
+                supported: true,
+                reason_code: None,
+            },
+        ],
+    };
+    let v = serde_json::to_value(&preview).unwrap();
+    let back: ReportPreviewResult = serde_json::from_value(v).unwrap();
+    assert_eq!(back, preview);
+    assert_eq!(serde_json::to_value(&back.formats[1]).unwrap(), json!({ "format": "html", "supported": true }));
+
+    let exported = ReportExportResult {
+        report_id: "r1".into(),
+        session_id: "s1".into(),
+        format: ReportFormat::Markdown,
+        file_name: "rapor.md".into(),
+        target_path: "C:/temp/rapor.md".into(),
+        bytes: 1234,
+        sha256: "c".repeat(64),
+        created_at: "2026-12-22T14:19:00.000Z".into(),
+    };
+    let back: ReportExportResult = serde_json::from_value(serde_json::to_value(&exported).unwrap()).unwrap();
+    assert_eq!(back, exported);
+
+    let user_diff: FixPrepareUserDiffParams = serde_json::from_value(json!({
+        "finding_id": "f1",
+        "files": [{ "path": "src/File.cs", "content_after": "new content" }]
+    }))
+    .unwrap();
+    assert_eq!(user_diff.files[0].path, "src/File.cs");
+    assert!(serde_json::from_value::<FixPrepareUserDiffParams>(json!({
+        "finding_id": "f1", "files": [{ "path": "src/File.cs", "content_after": "x", "extra": 1 }]
+    }))
+    .is_err());
+
+    let compose = ComposeUserEditResult {
+        fix_id: "fix-1".into(),
+        finding_id: Some("f1".into()),
+        origin: "user_edited".into(),
+        state: "proposed".into(),
+        summary: "Kullanıcı düzenlemesi".into(),
+        base_manifest: vec![],
+        files: vec![UserEditFile {
+            path: "src/File.cs".into(),
+            before: "old".into(),
+            after: "new".into(),
+            is_test_file: false,
+        }],
+    };
+    let back: ComposeUserEditResult = serde_json::from_value(serde_json::to_value(&compose).unwrap()).unwrap();
+    assert_eq!(back, compose);
 }

@@ -168,10 +168,17 @@ string_enum!(AiCallDecision {
     Deny => "deny",
 });
 
-// Mode of `fix.prepareAi`; only `solve` is implemented in this build (#09 owns `own_proposal`).
+// Mode of `fix.prepareAi`: `solve` (#08) or `own_proposal` (#09).
 string_enum!(FixPrepareMode {
     Solve => "solve",
     OwnProposal => "own_proposal",
+});
+
+// Export format of the evidence report (`reports.export`, #10).
+string_enum!(ReportFormat {
+    Pdf => "pdf",
+    Html => "html",
+    Markdown => "markdown",
 });
 
 impl AiProvider {

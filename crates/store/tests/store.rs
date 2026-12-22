@@ -139,7 +139,7 @@ fn finding(
 #[test]
 fn open_configures_pragmas_and_records_migrations() {
     let (db, _dir) = open_db("pragmas");
-    assert_eq!(db.schema_version(), 4);
+    assert_eq!(db.schema_version(), 5);
     let conn = db.conn();
     let journal: String = conn
         .query_row("PRAGMA journal_mode", [], |r| r.get(0))
@@ -167,6 +167,7 @@ fn open_configures_pragmas_and_records_migrations() {
             (2, "module_a_scan".to_string(), NOW.to_string()),
             (3, "kb_update_runs".to_string(), NOW.to_string()),
             (4, "decisions_ai_fixes".to_string(), NOW.to_string()),
+            (5, "reports".to_string(), NOW.to_string()),
         ]
     );
 }
@@ -450,7 +451,7 @@ fn reopening_an_up_to_date_database_is_a_noop() {
         settings::set(&db.conn(), "telemetry_enabled", &serde_json::json!(false), NOW).unwrap();
     }
     let db = Database::open(&path, NOW2).unwrap();
-    assert_eq!(db.schema_version(), 4);
+    assert_eq!(db.schema_version(), 5);
     assert!(!dir.join("backups").exists(), "no backup when nothing is pending");
     let value = settings::get(&db.conn(), "telemetry_enabled").unwrap();
     assert_eq!(value, Some(serde_json::json!(false)));
@@ -467,7 +468,7 @@ fn pending_migration_takes_a_backup_first_and_prunes_old_ones() {
     }
     // Same database opened by the newer build -> pending migrations + backup.
     let db = Database::open(&path, NOW2).unwrap();
-    assert_eq!(db.schema_version(), 4);
+    assert_eq!(db.schema_version(), 5);
     let backups: Vec<PathBuf> = std::fs::read_dir(dir.join("backups"))
         .unwrap()
         .map(|e| e.unwrap().path())
@@ -1092,4 +1093,56 @@ fn update_runs_lifecycle_order_recovery_and_supersede_helpers() {
     let active = kb::list_active_rule_packs(&conn).unwrap();
     let active_ids: Vec<&str> = active.iter().map(|p| p.id.as_str()).collect();
     assert_eq!(active_ids, vec!["rp-c", "rp-b"]);
+}
+
+#[test]
+fn round_four_reports_table_enforces_check_fk_and_cascade() {
+    let (db, _dir) = open_db("round4-reports");
+    let conn = db.conn();
+    insert_workspace(&conn, "ws-r4", "C:/work/r4");
+    insert_session(&conn, "sess-r4", "ws-r4");
+    let row = NewReportRow {
+        id: "rep-1",
+        session_id: "sess-r4",
+        format: "html",
+        target_path: "C:/out/rapor.html",
+        bytes: 4096,
+        sha256: &"a".repeat(64),
+        created_at: NOW,
+    };
+    duyarga_store::repos::reports::insert(&conn, &row).unwrap();
+    let got = duyarga_store::repos::reports::get(&conn, "rep-1").unwrap().unwrap();
+    assert_eq!(got.format, "html");
+    assert_eq!(got.bytes, 4096);
+    assert_eq!(got.target_path, "C:/out/rapor.html");
+    let listed = duyarga_store::repos::reports::for_session(&conn, "sess-r4").unwrap();
+    assert_eq!(listed.len(), 1);
+
+    // CHECK on format.
+    let bad = NewReportRow {
+        id: "rep-2",
+        session_id: "sess-r4",
+        format: "docx",
+        target_path: "C:/out/rapor.docx",
+        bytes: 1,
+        sha256: &"b".repeat(64),
+        created_at: NOW,
+    };
+    assert!(duyarga_store::repos::reports::insert(&conn, &bad).is_err());
+
+    // FK: unknown session is rejected.
+    let orphan = NewReportRow {
+        id: "rep-3",
+        session_id: "no-such-session",
+        format: "markdown",
+        target_path: "C:/out/rapor.md",
+        bytes: 1,
+        sha256: &"c".repeat(64),
+        created_at: NOW,
+    };
+    assert!(duyarga_store::repos::reports::insert(&conn, &orphan).is_err());
+
+    // Deleting the session cascades to its report rows.
+    conn.execute("DELETE FROM sessions WHERE id = ?1", ["sess-r4"]).unwrap();
+    assert!(duyarga_store::repos::reports::get(&conn, "rep-1").unwrap().is_none());
 }

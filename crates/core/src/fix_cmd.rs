@@ -17,7 +17,7 @@ use duyarga_contract::commands::*;
 use duyarga_contract::error::{ApiError, ErrorCode};
 use duyarga_contract::event::{AiUpdatedEvent, Event, FindingsUpdatedEvent, FixUpdatedEvent};
 use duyarga_contract::vocab::{FindingStatus, FixPrepareMode};
-use duyarga_fix::{parse_proposal, prepare_patch, FixErrorKind};
+use duyarga_fix::{parse_proposal, prepare_patch, FixErrorKind, StructuredEdit, StructuredProposal};
 use duyarga_store::db::immediate_transaction;
 use duyarga_store::repos::{
     ai as ai_repo, approvals, decisions, findings, fixes as fixes_repo, snapshots, workspaces,
@@ -26,15 +26,48 @@ use duyarga_store::rows::{
     AiCallRow, AiConnectionRow, FindingRow, FixRow, NewApprovalRow, NewDecisionRow, NewFixRow,
 };
 use duyarga_wsops::snapshot::{restore_snapshot, verify_files, VerifyPhase};
-use duyarga_wsops::{file_sha256, read_text};
+use duyarga_wsops::{file_sha256, normalize_rel_path, read_text};
 use serde_json::{json, Value};
 use std::path::Path;
 
 pub(crate) const FIX_INSTRUCTION: &str = "Sen Duyarga'nın güvenlik düzeltme asistanısın. Sana gönderilen bulgu bilgisi ve dosya içeriğine göre bulguyu giderecek en küçük değişikliği öner. Yalnızca şu biçimde tek bir JSON nesnesi döndür: {\"summary\": \"<kısa Türkçe özet>\", \"edits\": [{\"path\": \"<göreli dosya yolu>\", \"find\": \"<dosyada tam olarak bir kez geçen mevcut metin>\", \"replace\": \"<yeni metin>\"}]}. Başka açıklama, markdown veya kod bloğu ekleme. Test dosyalarını silme, atlama veya beklentilerini değiştirme. Yalnızca verilen dosyayı düzenle.";
 
+pub(crate) const OWN_PROPOSAL_INSTRUCTION: &str = "Sen Duyarga'nın güvenlik düzeltme asistanısın. Kullanıcı bu bulgu için kendi çözüm talimatını/önerisini yazdı. Yalnızca kullanıcının talimatına, gönderilen bulgu bilgisine ve dosya içeriğine göre bulguyu giderecek en küçük değişikliği öner. Güvenlik kurallarını aşan, verilen dosya dışına çıkan veya test dosyalarını silen, atlayan ya da beklentilerini değiştiren bir öneri üretme. Yalnızca şu biçimde tek bir JSON nesnesi döndür: {\"summary\": \"<kısa Türkçe özet>\", \"edits\": [{\"path\": \"<göreli dosya yolu>\", \"find\": \"<dosyada tam olarak bir kez geçen mevcut metin>\", \"replace\": \"<yeni metin>\"}]}. Başka açıklama, markdown veya kod bloğu ekleme. Yalnızca verilen dosyayı düzenle.";
+
+pub(crate) const MAX_INSTRUCTION_CHARS: usize = 4000;
+pub(crate) const MAX_USER_FILES: usize = 32;
+
 pub(crate) const WHOLE_FILE_LIMIT: usize = 64 * 1024;
 pub(crate) const WINDOW_RADIUS: usize = 20;
 pub(crate) const WINDOW_MAX_LINES: usize = 120;
+
+/// Decision option recorded in `finding_decisions` for a fix of this origin:
+/// AI "Çöz" fixes use `solve`; own-proposal / user-edited fixes use `apply_own`.
+pub(crate) fn fix_option_for_origin(origin: &str) -> &'static str {
+    if origin == "ai_solve" {
+        "solve"
+    } else {
+        "apply_own"
+    }
+}
+
+/// The user's own-proposal instruction stored with a fix (in `diff_json`).
+pub(crate) fn fix_own_proposal_text(fix: &FixRow) -> Option<String> {
+    let value: Value = serde_json::from_str(&fix.diff_json).ok()?;
+    value
+        .get("own_proposal_text")
+        .and_then(|v| v.as_str())
+        .map(|s| s.to_string())
+}
+
+/// The user instruction of an `own_proposal_to_diff` AI call (from its manifest).
+pub(crate) fn call_own_instruction(call: &AiCallRow) -> Option<String> {
+    let ctx: StoredContext = serde_json::from_str(&call.context_manifest_json).ok()?;
+    ctx.items
+        .into_iter()
+        .find(|i| i.key == "own_instruction")
+        .map(|i| i.content)
+}
 
 fn fix_not_applicable(finding_id: &str, reason: &str) -> ApiError {
     ApiError::with_details(
@@ -65,6 +98,10 @@ pub(crate) fn fix_row_to_detail(row: &FixRow) -> Result<FixDetail, ApiError> {
         .and_then(|s| s.as_str())
         .unwrap_or_default()
         .to_string();
+    let own_proposal_text = diff
+        .get("own_proposal_text")
+        .and_then(|s| s.as_str())
+        .map(|s| s.to_string());
     Ok(FixDetail {
         fix_id: row.id.clone(),
         session_id: row.session_id.clone(),
@@ -88,6 +125,7 @@ pub(crate) fn fix_row_to_detail(row: &FixRow) -> Result<FixDetail, ApiError> {
         applied_at: row.applied_at.clone(),
         reverted_at: row.reverted_at.clone(),
         invalidated_reason: row.invalidated_reason.clone(),
+        own_proposal_text,
     })
 }
 
@@ -281,18 +319,28 @@ pub(crate) fn finish_fix_ai_call(
             ));
         }
     };
+    let is_own_proposal = call.purpose == "own_proposal_to_diff";
+    let origin = if is_own_proposal { "ai_own_proposal" } else { "ai_solve" };
+    let own_proposal_text = if is_own_proposal {
+        call_own_instruction(call)
+    } else {
+        None
+    };
     let guard = patch.guard.clone();
     let guard_result = guard.result.as_str().to_string();
     let base_manifest_json = serde_json::to_string(&patch.base_manifest())
         .map_err(|e| ApiError::internal(e.to_string()))?;
     let files_json =
         serde_json::to_string(&patch.file_items()).map_err(|e| ApiError::internal(e.to_string()))?;
-    let diff_json = serde_json::to_string(&json!({
+    let mut diff_value = json!({
         "schema": "duyarga.fixdiff/v1",
         "summary": patch.summary,
         "edits": patch.edits.iter().map(|e| json!({"path": e.path, "find": e.find, "replace": e.replace})).collect::<Vec<_>>(),
-    }))
-    .map_err(|e| ApiError::internal(e.to_string()))?;
+    });
+    if let Some(text) = &own_proposal_text {
+        diff_value["own_proposal_text"] = json!(text);
+    }
+    let diff_json = serde_json::to_string(&diff_value).map_err(|e| ApiError::internal(e.to_string()))?;
     let fix_id = new_id();
     {
         let mut guard_conn = engine.db.conn();
@@ -303,7 +351,7 @@ pub(crate) fn finish_fix_ai_call(
                     id: &fix_id,
                     session_id: &finding.session_id,
                     finding_id: Some(&finding.id),
-                    origin: "ai_solve",
+                    origin,
                     ai_call_id: Some(&call.id),
                     state: "proposed",
                     base_manifest_json: &base_manifest_json,
@@ -356,12 +404,31 @@ impl Engine {
     pub(crate) fn cmd_fix_prepare_ai(&self, params: Value) -> Result<Value, ApiError> {
         self.require_privacy_consent()?;
         let p: FixPrepareAiParams = parse_params(params)?;
-        if p.mode != FixPrepareMode::Solve {
-            return Err(ApiError::param(
-                "mode",
-                "only 'solve' is supported in this build ('own_proposal' arrives with #09)",
-            ));
-        }
+        let (purpose, own_instruction) = match p.mode {
+            FixPrepareMode::Solve => ("finding_fix", None),
+            FixPrepareMode::OwnProposal => {
+                let raw = p.instruction.as_deref().ok_or_else(|| {
+                    ApiError::param(
+                        "instruction",
+                        "instruction is required for mode 'own_proposal'",
+                    )
+                })?;
+                let trimmed = raw.trim();
+                if trimmed.is_empty() {
+                    return Err(ApiError::param(
+                        "instruction",
+                        "instruction must not be empty",
+                    ));
+                }
+                if trimmed.chars().count() > MAX_INSTRUCTION_CHARS {
+                    return Err(ApiError::param(
+                        "instruction",
+                        "instruction must be at most 4000 characters",
+                    ));
+                }
+                ("own_proposal_to_diff", Some(trimmed.to_string()))
+            }
+        };
         let client_request_id = normalize_client_request_id(p.client_request_id.as_deref())?;
         let finding_id = p.finding_id.trim();
         if finding_id.is_empty() {
@@ -397,7 +464,7 @@ impl Engine {
                 ai_repo::call_by_client_request(&conn, cid).map_err(map_store_error)?
             };
             if let Some(existing) = existing {
-                if existing.purpose == "finding_fix" && existing.linked_entity_id.as_deref() == Some(finding.id.as_str()) {
+                if existing.purpose == purpose && existing.linked_entity_id.as_deref() == Some(finding.id.as_str()) {
                     if existing.status == "awaiting_approval" {
                         return to_value(public_manifest_result(&existing)?);
                     }
@@ -414,7 +481,13 @@ impl Engine {
             if let Some(existing) = ai_repo::pending_call_for_entity(&conn, "finding", &finding.id)
                 .map_err(map_store_error)?
             {
-                return to_value(public_manifest_result(&existing)?);
+                if existing.purpose == purpose {
+                    return to_value(public_manifest_result(&existing)?);
+                }
+                return Err(ApiError::param(
+                    "finding_id",
+                    "another AI call for this finding is still awaiting approval",
+                ));
             }
         }
 
@@ -428,16 +501,33 @@ impl Engine {
             .map_err(|e| fix_not_applicable(finding_id, &format!("target_file_unreadable: {:?}", e.kind)))?;
         let (file_label, file_content) = file_item(&file_path, &content, finding.start_line);
         let finding_content = finding_item_content(&finding)?;
+        let mut items = Vec::new();
+        if own_instruction.is_some() {
+            items.push(build_item(
+                "instruction",
+                "Talimat",
+                "system",
+                OWN_PROPOSAL_INSTRUCTION,
+            ));
+        } else {
+            items.push(build_item("instruction", "Talimat", "system", FIX_INSTRUCTION));
+        }
+        items.push(build_item("finding", "Bulgu bilgisi", "finding", &finding_content));
+        if let Some(instruction) = &own_instruction {
+            items.push(build_item(
+                "own_instruction",
+                "Kullanıcının kendi önerisi",
+                "instruction",
+                instruction,
+            ));
+        }
+        items.push(build_item("file", &file_label, "file", &file_content));
         let ctx = StoredContext {
             schema: CONTEXT_SCHEMA.to_string(),
             provider,
             model: connection.model.clone(),
-            request_kind: "finding_fix".to_string(),
-            items: vec![
-                build_item("instruction", "Talimat", "system", FIX_INSTRUCTION),
-                build_item("finding", "Bulgu bilgisi", "finding", &finding_content),
-                build_item("file", &file_label, "file", &file_content),
-            ],
+            request_kind: purpose.to_string(),
+            items,
             not_sent: vec![
                 "projenin geri kalanı".to_string(),
                 "diğer dosyalar".to_string(),
@@ -468,7 +558,7 @@ impl Engine {
                     provider: provider.as_str(),
                     model: &connection.model,
                     base_url: connection.base_url.as_deref(),
-                    purpose: "finding_fix",
+                    purpose,
                     linked_entity_type: Some("finding"),
                     linked_entity_id: Some(&finding.id),
                     context_manifest_json: &manifest_json,
@@ -529,15 +619,58 @@ impl Engine {
                 if let Some(approval_id) = &fix.approval_id {
                     approvals::invalidate(tx, approval_id, &now, "fix_rejected")?;
                 }
+                // #09: rejecting an own-proposal / user-edited fix is recorded in
+                // the finding's decision history (option `apply_own`).
+                if fix.origin != "ai_solve" {
+                    if let Some(finding_id) = fix.finding_id.as_deref() {
+                        if let Some(finding) = findings::get(tx, finding_id)? {
+                            let own_text = fix_own_proposal_text(&fix);
+                            decisions::insert(
+                                tx,
+                                &NewDecisionRow {
+                                    id: &new_id(),
+                                    finding_id: &finding.id,
+                                    session_id: &finding.session_id,
+                                    option: "apply_own",
+                                    status_before: finding.status,
+                                    status_after: finding.status,
+                                    user_note: None,
+                                    own_proposal_text: own_text.as_deref(),
+                                    ai_call_id: fix.ai_call_id.as_deref(),
+                                    fix_id: Some(&fix.id),
+                                    approval_id: fix.approval_id.as_deref(),
+                                    rescan_scan_id: None,
+                                    outcome: Some("not_applicable"),
+                                    is_bulk: false,
+                                    decided_by: LOCAL_USER,
+                                    decided_at: &now,
+                                    client_request_id: None,
+                                },
+                            )?;
+                        }
+                    }
+                }
                 Ok(())
             })
             .map_err(map_write_error)?;
         }
+        let rejected_own = fix.origin != "ai_solve";
         self.emit(Event::FixUpdated(FixUpdatedEvent {
             fix_id: fix.id.clone(),
             state: "rejected".to_string(),
             rescan_outcome: None,
         }));
+        if rejected_own {
+            if let Some(finding_id) = fix.finding_id.as_deref() {
+                let session_id = {
+                    let conn = self.db.conn();
+                    findings::get(&conn, finding_id).ok().flatten().map(|f| f.session_id)
+                };
+                if let Some(session_id) = session_id {
+                    self.emit(Event::FindingsUpdated(FindingsUpdatedEvent { session_id }));
+                }
+            }
+        }
         let updated = {
             let conn = self.db.conn();
             fixes_repo::get(&conn, &fix.id).map_err(map_store_error)?
@@ -771,6 +904,8 @@ impl Engine {
             )
         })?;
         let now = now_utc();
+        let decision_option = fix_option_for_origin(&fix.origin);
+        let own_text = fix_own_proposal_text(&fix);
         {
             let mut conn = self.db.conn();
             immediate_transaction(&mut conn, |tx| {
@@ -783,11 +918,11 @@ impl Engine {
                         id: &new_id(),
                         finding_id: &finding.id,
                         session_id: &finding.session_id,
-                        option: "solve",
+                        option: decision_option,
                         status_before: finding.status,
                         status_after: FindingStatus::Open,
                         user_note: None,
-                        own_proposal_text: None,
+                        own_proposal_text: own_text.as_deref(),
                         ai_call_id: fix.ai_call_id.as_deref(),
                         fix_id: Some(&fix.id),
                         approval_id: fix.approval_id.as_deref(),
@@ -817,6 +952,270 @@ impl Engine {
         }
         .ok_or_else(|| fix_not_found(&p.fix_id))?;
         to_value(fix_row_to_detail(&updated)?)
+    }
+
+    /// `fix.composeUserEdit` (#09): read-only helper returning the editable
+    /// content of a `proposed` fix (current base content + proposed content per
+    /// file) so the UI can let the user edit an AI-proposed change by hand.
+    /// It never saves or mutates anything; `fix.prepareUserDiff` is the
+    /// canonical save path.
+    pub(crate) fn cmd_fix_compose_user_edit(&self, params: Value) -> Result<Value, ApiError> {
+        self.require_privacy_consent()?;
+        let p: FixIdParams = parse_params(params)?;
+        let fix = {
+            let conn = self.db.conn();
+            fixes_repo::get(&conn, &p.fix_id).map_err(map_store_error)?
+        }
+        .ok_or_else(|| fix_not_found(&p.fix_id))?;
+        if fix.state != "proposed" {
+            return Err(fix_invalid_state(&fix, "compose_user_edit"));
+        }
+        let finding_id = fix
+            .finding_id
+            .clone()
+            .ok_or_else(|| ApiError::internal("fix has no finding_id"))?;
+        let (_finding, workspace) = {
+            let conn = self.db.conn();
+            let finding = findings::get(&conn, &finding_id)
+                .map_err(map_store_error)?
+                .ok_or_else(|| crate::engine::finding_not_found(&finding_id))?;
+            let workspace = workspaces::get(&conn, &finding.workspace_id)
+                .map_err(map_store_error)?
+                .ok_or_else(|| fix_not_applicable(&finding_id, "workspace_missing"))?;
+            (finding, workspace)
+        };
+        let root = Path::new(&workspace.path);
+        let base_manifest: Vec<FixBaseFile> = serde_json::from_str(&fix.base_manifest_json)
+            .map_err(|e| ApiError::internal(format!("fixes.base_manifest_json invalid: {e}")))?;
+        let mut changed: Vec<String> = Vec::new();
+        for entry in &base_manifest {
+            let current = file_sha256(root, &entry.path).map_err(|e| ApiError::internal(e.message))?;
+            if current.as_deref() != Some(entry.sha256.as_str()) {
+                changed.push(entry.path.clone());
+            }
+        }
+        if !changed.is_empty() {
+            return Err(ApiError::with_details(
+                ErrorCode::ApprovalContextChanged,
+                "The workspace files changed since the fix was proposed.",
+                json!({ "fix_id": fix.id, "reason": "file_hash_changed", "files": changed, "retryable": true }),
+            ));
+        }
+        let patch = rebuild_patch(root, &fix.diff_json).map_err(|e| {
+            ApiError::with_details(
+                ErrorCode::ApprovalContextChanged,
+                format!("The stored fix edits no longer apply: {}", e.message),
+                json!({ "fix_id": fix.id, "reason": "edits_unapplicable", "retryable": false }),
+            )
+        })?;
+        let files = patch
+            .files
+            .iter()
+            .map(|f| UserEditFile {
+                path: f.path.clone(),
+                before: f.before.clone(),
+                after: f.after.clone(),
+                is_test_file: f.is_test_file,
+            })
+            .collect();
+        to_value(ComposeUserEditResult {
+            fix_id: fix.id.clone(),
+            finding_id: fix.finding_id.clone(),
+            origin: fix.origin.clone(),
+            state: fix.state.clone(),
+            summary: patch.summary.clone(),
+            base_manifest,
+            files,
+        })
+    }
+
+    /// `fix.prepareUserDiff` (#09): the user's own edited file contents become
+    /// a `proposed` fix (`origin='user_edited'`, no `ai_call`) with diff, base
+    /// manifest and the `wsops` test-guard decision. Nothing is written to the
+    /// workspace; the change still goes through `fix.prepareApply` →
+    /// `approvals.decide`. Blocked test edits return `FIX_GUARD_BLOCKED` and
+    /// create no fix (all-or-nothing).
+    pub(crate) fn cmd_fix_prepare_user_diff(&self, params: Value) -> Result<Value, ApiError> {
+        self.require_privacy_consent()?;
+        let p: FixPrepareUserDiffParams = parse_params(params)?;
+        let finding_id = p.finding_id.trim();
+        if finding_id.is_empty() {
+            return Err(ApiError::param("finding_id", "finding_id must not be empty"));
+        }
+        if p.files.is_empty() {
+            return Err(ApiError::param("files", "files must not be empty"));
+        }
+        if p.files.len() > MAX_USER_FILES {
+            return Err(ApiError::param(
+                "files",
+                format!("at most {MAX_USER_FILES} files can be edited per call"),
+            ));
+        }
+        let finding = {
+            let conn = self.db.conn();
+            findings::get(&conn, finding_id).map_err(map_store_error)?
+        }
+        .ok_or_else(|| crate::engine::finding_not_found(finding_id))?;
+        if finding.status != FindingStatus::Open {
+            return Err(fix_not_applicable(finding_id, "finding_not_open"));
+        }
+        let workspace = {
+            let conn = self.db.conn();
+            workspaces::get(&conn, &finding.workspace_id).map_err(map_store_error)?
+        }
+        .ok_or_else(|| fix_not_applicable(finding_id, "workspace_missing"))?;
+        let root = Path::new(&workspace.path);
+
+        let param_error = |index: usize, reason: &str, message: String, path: Option<&str>| {
+            let mut details = json!({ "field": "files", "index": index, "reason": reason });
+            if let Some(path) = path {
+                details["path"] = json!(path);
+            }
+            ApiError::with_details(ErrorCode::InvalidParams, message, details)
+        };
+
+        let mut edits: Vec<StructuredEdit> = Vec::with_capacity(p.files.len());
+        let mut paths: Vec<String> = Vec::with_capacity(p.files.len());
+        for (idx, file) in p.files.iter().enumerate() {
+            let rel = normalize_rel_path(file.path.trim()).map_err(|e| {
+                param_error(idx, "invalid_path", format!("file {idx}: {}", e.message), None)
+            })?;
+            if paths.iter().any(|p| p == &rel) {
+                return Err(param_error(
+                    idx,
+                    "duplicate_path",
+                    format!("file {rel} is listed more than once"),
+                    Some(&rel),
+                ));
+            }
+            if file.content_after.len() as u64 > duyarga_wsops::path::MAX_EDIT_FILE_BYTES {
+                return Err(param_error(
+                    idx,
+                    "too_large",
+                    format!("new content of {rel} exceeds the 1 MiB edit limit"),
+                    Some(&rel),
+                ));
+            }
+            if file.content_after.as_bytes().iter().take(1024).any(|b| *b == 0) {
+                return Err(param_error(
+                    idx,
+                    "not_text",
+                    format!("new content of {rel} is binary"),
+                    Some(&rel),
+                ));
+            }
+            let before = read_text(root, &rel, duyarga_wsops::path::MAX_EDIT_FILE_BYTES).map_err(|e| {
+                let reason = match e.kind {
+                    duyarga_wsops::WsErrorKind::InvalidPath => "invalid_path",
+                    duyarga_wsops::WsErrorKind::OutsideWorkspace => "outside_workspace",
+                    duyarga_wsops::WsErrorKind::NotFound => "not_found",
+                    duyarga_wsops::WsErrorKind::NotAFile => "not_a_file",
+                    duyarga_wsops::WsErrorKind::NotText => "not_text",
+                    duyarga_wsops::WsErrorKind::TooLarge => "too_large",
+                    _ => "unreadable",
+                };
+                param_error(idx, reason, format!("file {rel} is not editable: {}", e.message), Some(&rel))
+            })?;
+            if before == file.content_after {
+                return Err(param_error(
+                    idx,
+                    "no_change",
+                    format!("new content of {rel} does not differ from the current file"),
+                    Some(&rel),
+                ));
+            }
+            if before.is_empty() {
+                return Err(param_error(
+                    idx,
+                    "empty_file",
+                    format!("file {rel} is empty and cannot be edited as a whole-file replacement"),
+                    Some(&rel),
+                ));
+            }
+            paths.push(rel.clone());
+            edits.push(StructuredEdit {
+                path: rel,
+                find: before,
+                replace: file.content_after.clone(),
+            });
+        }
+        let summary_raw = format!("Kullanıcı düzenlemesi: {}", paths.join(", "));
+        let summary: String = if summary_raw.chars().count() > duyarga_fix::proposal::MAX_SUMMARY_CHARS {
+            summary_raw
+                .chars()
+                .take(duyarga_fix::proposal::MAX_SUMMARY_CHARS)
+                .collect()
+        } else {
+            summary_raw
+        };
+        let proposal = StructuredProposal { summary, edits };
+        let patch = prepare_patch(root, &proposal).map_err(|e| match e.kind {
+            FixErrorKind::NotApplicable => fix_not_applicable(finding_id, &e.message),
+            _ => ApiError::with_details(
+                ErrorCode::InvalidParams,
+                e.message,
+                json!({ "field": "files", "reason": "unapplicable_edit" }),
+            ),
+        })?;
+        let guard = patch.guard.clone();
+        let guard_result = guard.result.as_str().to_string();
+        if guard_result.starts_with("blocked_") {
+            return Err(ApiError::with_details(
+                ErrorCode::FixGuardBlocked,
+                "The test guard blocked this edit (test deletion, skip or removal).",
+                json!({ "guard_result": guard_result, "files": paths }),
+            ));
+        }
+        let base_manifest_json = serde_json::to_string(&patch.base_manifest())
+            .map_err(|e| ApiError::internal(e.to_string()))?;
+        let files_json = serde_json::to_string(&patch.file_items())
+            .map_err(|e| ApiError::internal(e.to_string()))?;
+        let diff_json = serde_json::to_string(&json!({
+            "schema": "duyarga.fixdiff/v1",
+            "summary": patch.summary,
+            "edits": patch.edits.iter().map(|e| json!({"path": e.path, "find": e.find, "replace": e.replace})).collect::<Vec<_>>(),
+        }))
+        .map_err(|e| ApiError::internal(e.to_string()))?;
+        let fix_id = new_id();
+        let now = now_utc();
+        {
+            let mut conn = self.db.conn();
+            immediate_transaction(&mut conn, |tx| {
+                fixes_repo::insert(
+                    tx,
+                    &NewFixRow {
+                        id: &fix_id,
+                        session_id: &finding.session_id,
+                        finding_id: Some(&finding.id),
+                        origin: "user_edited",
+                        ai_call_id: None,
+                        state: "proposed",
+                        base_manifest_json: &base_manifest_json,
+                        files_json: &files_json,
+                        diff_json: &diff_json,
+                        summary_added: patch.summary_added(),
+                        summary_removed: patch.summary_removed(),
+                        guard_result: &guard_result,
+                        touches_tests: guard.touches_tests,
+                        test_expectation_changed: guard.test_expectation_changed,
+                        created_at: &now,
+                    },
+                )?;
+                Ok(())
+            })
+            .map_err(map_write_error)?;
+        }
+        self.emit(Event::FixUpdated(FixUpdatedEvent {
+            fix_id: fix_id.clone(),
+            state: "proposed".to_string(),
+            rescan_outcome: None,
+        }));
+        let fix = {
+            let conn = self.db.conn();
+            fixes_repo::get(&conn, &fix_id).map_err(map_store_error)?
+        }
+        .ok_or_else(|| ApiError::internal("fix row vanished after insert"))?;
+        to_value(fix_row_to_detail(&fix)?)
     }
 }
 

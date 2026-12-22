@@ -65,6 +65,9 @@ import {
   DECISION_LABELS,
   DECISION_SAVE_ERROR_PREFIX,
   FIX_ERROR_TITLE,
+  OWN_PROPOSAL_CANCEL,
+  OWN_PROPOSAL_PREPARING,
+  OWN_PROPOSAL_PREPARING_TITLE,
 } from '../../domain/decisions';
 import { useAppStore, type ReportTarget } from '../../state/appStore';
 import { useFixFlowStore } from '../../state/fixFlowStore';
@@ -80,6 +83,8 @@ import { RiskAcceptDialog } from './RiskAcceptDialog';
 import { AiContextDialog } from './AiContextDialog';
 import { FixApprovalDialog } from './FixApprovalDialog';
 import { FixOutcomeDialog } from './FixOutcomeDialog';
+import { OwnProposalDialog } from './OwnProposalDialog';
+import { OwnDiffEditor } from './OwnDiffEditor';
 import { useFixFlow } from './useFixFlow';
 import styles from '../screens.module.css';
 import comp from '../../components/components.module.css';
@@ -115,6 +120,11 @@ export function FindingReportScreen({ shell }: { shell: ShellData }) {
   const [pendingIds, setPendingIds] = useState<Set<string>>(() => new Set());
   const [decisionError, setDecisionError] = useState<string | null>(null);
   const [riskTargets, setRiskTargets] = useState<string[] | null>(null);
+  // #09 "Kendi önerimi uygula": E-19 instruction dialog and B-03 diff editor.
+  const [ownTarget, setOwnTarget] = useState<{ findingId: string } | null>(null);
+  const [ownEditor, setOwnEditor] = useState<{ findingId: string; instruction: string | null } | null>(
+    null,
+  );
 
   const sessionId = target?.sessionId ?? null;
   const scanId = target?.scanId ?? null;
@@ -126,6 +136,15 @@ export function FindingReportScreen({ shell }: { shell: ShellData }) {
     },
     [flow],
   );
+
+  // The user diff editor hands over to the shared E-20/E-21 flow as soon as
+  // `fix.prepareUserDiff` succeeds (store step leaves 'idle'); guard errors keep
+  // the store idle so the editor stays open with the inline error.
+  useEffect(() => {
+    if (ownEditor && flowState.step !== 'idle' && flowState.step !== 'error') {
+      setOwnEditor(null);
+    }
+  }, [ownEditor, flowState.step]);
 
   const filter = useMemo<FindingQueryFilter>(() => {
     const next: FindingQueryFilter = {};
@@ -241,6 +260,12 @@ export function FindingReportScreen({ shell }: { shell: ShellData }) {
     flow.startSolve(findingId);
   }
 
+  // #09: card, drawer and guidance panel open E-19 for the finding.
+  function handleApplyOwn(findingId: string) {
+    setSelectedFindingId(null);
+    setOwnTarget({ findingId });
+  }
+
   function cardDecision(findingId: string) {
     return {
       aiConnected,
@@ -252,6 +277,7 @@ export function FindingReportScreen({ shell }: { shell: ShellData }) {
         void runDecide([id], 'leave');
       },
       onAcceptRisk: (id: string) => setRiskTargets([id]),
+      onApplyOwn: handleApplyOwn,
       onUndo: (id: string) => {
         void runClearDecision(id);
       },
@@ -535,6 +561,7 @@ export function FindingReportScreen({ shell }: { shell: ShellData }) {
               void runDecide([id], 'leave');
             },
             onAcceptRisk: (id) => setRiskTargets([id]),
+            onApplyOwn: handleApplyOwn,
             onUndo: (id) => {
               void runClearDecision(id);
             },
@@ -555,16 +582,22 @@ export function FindingReportScreen({ shell }: { shell: ShellData }) {
 
       {flowState.step === 'preparing_ai' ? (
         <ModalDialog
-          title="AI çağrısı hazırlanıyor"
+          title={
+            flowState.mode === 'own_proposal' ? OWN_PROPOSAL_PREPARING_TITLE : 'AI çağrısı hazırlanıyor'
+          }
           eyebrow="Bağlam onayı"
           onClose={flow.close}
           footer={
             <Button variant="secondary" onClick={flow.close}>
-              Vazgeç
+              {flowState.mode === 'own_proposal' ? OWN_PROPOSAL_CANCEL : 'Vazgeç'}
             </Button>
           }
         >
-          <p role="status">AI çağrısı hazırlanıyor…</p>
+          <p role="status">
+            {flowState.mode === 'own_proposal'
+              ? OWN_PROPOSAL_PREPARING
+              : 'AI çağrısı hazırlanıyor…'}
+          </p>
         </ModalDialog>
       ) : null}
 
@@ -598,6 +631,10 @@ export function FindingReportScreen({ shell }: { shell: ShellData }) {
       {flowState.step === 'diff' && flowState.fix ? (
         <FixApprovalDialog
           fix={flowState.fix}
+          instruction={flowState.fix.ownProposalText ?? flowState.ownProposalText}
+          canRequestNewProposal={
+            flowState.mode !== 'user_diff' && flowState.fix.origin !== 'user_edited'
+          }
           contextChangedMessage={flowState.contextChangedMessage}
           busy={flowState.applying}
           error={flowState.diffError}
@@ -611,6 +648,7 @@ export function FindingReportScreen({ shell }: { shell: ShellData }) {
         <FixOutcomeDialog
           step={outcomeStep}
           fix={flowState.fix}
+          instruction={flowState.fix.ownProposalText ?? flowState.ownProposalText}
           snapshotId={flowState.snapshotId}
           rescanScanId={flowState.rescanScanId}
           rescanProgress={flowState.rescanProgress}
@@ -622,6 +660,11 @@ export function FindingReportScreen({ shell }: { shell: ShellData }) {
           onRevert={flow.revertFix}
           onClose={flow.close}
           onInspectNew={flow.requestNewProposal}
+          onApplyOwn={() => {
+            const findingId = flowState.fix?.findingId ?? null;
+            flow.close();
+            if (findingId) setOwnTarget({ findingId });
+          }}
           onRescanAgain={() => {
             flow.close();
             void startScan();
@@ -642,6 +685,39 @@ export function FindingReportScreen({ shell }: { shell: ShellData }) {
         >
           <ErrorBox message={flowState.error ?? 'Beklenmeyen bir hata oluştu. Yeniden deneyin.'} />
         </ModalDialog>
+      ) : null}
+
+      {ownTarget ? (
+        <OwnProposalDialog
+          findingId={ownTarget.findingId}
+          aiConnected={aiConnected}
+          onCancel={() => setOwnTarget(null)}
+          onSubmitAi={(instruction) => {
+            const findingId = ownTarget.findingId;
+            setOwnTarget(null);
+            flow.startOwnProposal(findingId, instruction);
+          }}
+          onOpenEditor={(instruction) => {
+            const findingId = ownTarget.findingId;
+            setOwnTarget(null);
+            setOwnEditor({ findingId, instruction });
+          }}
+        />
+      ) : null}
+
+      {ownEditor && flowState.step === 'idle' ? (
+        <OwnDiffEditor
+          findingId={ownEditor.findingId}
+          instruction={ownEditor.instruction}
+          onCancel={() => setOwnEditor(null)}
+          onSave={(path, contentAfter) =>
+            flow.startUserDiff(
+              ownEditor.findingId,
+              { path, content_after: contentAfter },
+              ownEditor.instruction,
+            )
+          }
+        />
       ) : null}
     </div>
   );

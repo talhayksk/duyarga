@@ -1,7 +1,7 @@
 /**
- * B-07 decision selector (E-17 card + E-18 drawer, #06): "Çöz", "Öyle kalsın /
- * Dokunma", "Kendi önerimi uygula" (visible but disabled until #09) and "Risk
- * kabul edildi olarak işaretle"; plus the inline status explanation and
+ * B-07 decision selector (E-17 card + E-18 drawer, #06/#09): "Çöz", "Öyle
+ * kalsın / Dokunma", "Kendi önerimi uygula" (opens E-19, #09) and "Risk kabul
+ * edildi olarak işaretle"; plus the inline status explanation and
  * [Kararı geri al] for file-non-changing decisions.
  */
 import type { FindingListItem } from '../../ipc/contract';
@@ -9,7 +9,6 @@ import {
   DECISION_HINTS,
   DECISION_LABELS,
   LEAVE_EXPLANATION,
-  OWN_PROPOSAL_SOON,
   RISK_ACCEPT_EXPLANATION,
 } from '../../domain/decisions';
 import { Button } from '../../components/Button';
@@ -21,6 +20,7 @@ export interface DecisionActionsProps {
   onSolve: () => void;
   onLeave: () => void;
   onAcceptRisk: () => void;
+  onApplyOwn: () => void;
   onUndo: () => void;
 }
 
@@ -30,10 +30,10 @@ export function DecisionActions({
   onSolve,
   onLeave,
   onAcceptRisk,
+  onApplyOwn,
   onUndo,
 }: DecisionActionsProps) {
   const id = finding.finding_id;
-  const ownReasonId = `own-proposal-reason-${id}`;
   const hintsId = `decision-hints-${id}`;
   const showUndo =
     finding.status === 'untouched_user_decision' || finding.status === 'risk_accepted';
@@ -71,10 +71,11 @@ export function DecisionActions({
         <Button
           variant="secondary"
           small
-          disabled
-          aria-describedby={`${ownReasonId} decision-hint-own-${id}`}
+          onClick={onApplyOwn}
+          disabled={pending}
+          aria-describedby={`decision-hint-own-${id}`}
         >
-          {DECISION_LABELS.applyOwn} <span className={styles.soonTag}>yakında</span>
+          {DECISION_LABELS.applyOwn}
         </Button>
         {showUndo ? (
           <Button variant="secondary" small onClick={onUndo} disabled={pending}>
@@ -97,10 +98,6 @@ export function DecisionActions({
       {finding.status === 'risk_accepted' ? (
         <p className={styles.small}>{RISK_ACCEPT_EXPLANATION}</p>
       ) : null}
-
-      <p id={ownReasonId} className={styles.small}>
-        {OWN_PROPOSAL_SOON}
-      </p>
 
       <ul id={hintsId} className={styles.decisionHintList} aria-label="Karar seçenekleri açıklamaları">
         <li id={`decision-hint-solve-${id}`}>

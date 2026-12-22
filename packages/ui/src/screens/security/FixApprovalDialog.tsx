@@ -22,7 +22,9 @@ import {
   FIX_REVERSIBLE_COPY,
   FIX_TEST_EXPECTATION_CHECKBOX,
   FIX_TEST_EXPECTATION_WARNING,
+  OWN_EDITOR_NO_PROPOSAL_NOTE,
   fixApplySummary,
+  ownInstructionLine,
 } from '../../domain/decisions';
 import { Button } from '../../components/Button';
 import { ErrorBox } from '../../components/Feedback';
@@ -32,6 +34,10 @@ import styles from '../screens.module.css';
 
 export interface FixApprovalDialogProps {
   fix: FixProposalView;
+  /** Typed instruction of the "Kendi önerimi uygula" flow (#09); null for Çöz. */
+  instruction?: string | null;
+  /** False for user-edited fixes: a changed file cannot be re-proposed by AI. */
+  canRequestNewProposal?: boolean;
   contextChangedMessage: string | null;
   busy: boolean;
   error: string | null;
@@ -42,6 +48,8 @@ export interface FixApprovalDialogProps {
 
 export function FixApprovalDialog({
   fix,
+  instruction = null,
+  canRequestNewProposal = true,
   contextChangedMessage,
   busy,
   error,
@@ -65,15 +73,21 @@ export function FixApprovalDialog({
             <Button variant="secondary" onClick={onReject} disabled={busy}>
               {FIX_REJECT}
             </Button>
-            <Button variant="primary" onClick={onRequestNewProposal} disabled={busy}>
-              {FIX_NEW_PROPOSAL}
-            </Button>
+            {canRequestNewProposal ? (
+              <Button variant="primary" onClick={onRequestNewProposal} disabled={busy}>
+                {FIX_NEW_PROPOSAL}
+              </Button>
+            ) : null}
           </>
         }
       >
         <div role="alert" className={styles.riskBlock}>
           <p className={styles.riskBlockTitle}>{contextChangedMessage}</p>
-          <p>Güncel içerik aşağıda gösteriliyor; bu öneri artık uygulanamaz.</p>
+          <p>
+            {canRequestNewProposal
+              ? 'Güncel içerik aşağıda gösteriliyor; bu öneri artık uygulanamaz.'
+              : OWN_EDITOR_NO_PROPOSAL_NOTE}
+          </p>
         </div>
         <p>{summaryText}</p>
         <DiffViewer files={fix.files} />
@@ -106,6 +120,7 @@ export function FixApprovalDialog({
       }
     >
       <p>{summaryText}</p>
+      {instruction ? <p className={styles.small}>{ownInstructionLine(instruction)}</p> : null}
       <DiffViewer files={fix.files} />
 
       {needsConfirm ? (

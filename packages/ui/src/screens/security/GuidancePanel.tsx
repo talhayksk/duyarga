@@ -1,29 +1,26 @@
 /**
  * E-18 "Çöz" without an AI key: deterministic fix guidance panel (UX §8.5).
- * Nothing is sent and no file is touched; [AI anahtarı bağla] opens E-07,
- * [Kendi önerimi uygula] stays disabled ("yakında", ticket #09).
+ * Nothing is sent and no file is touched; [AI anahtarı bağla] opens E-07 and
+ * [Kendi önerimi uygula] opens E-19 (#09).
  */
 import { useNavigate } from 'react-router-dom';
 import type { FixGuidance } from '../../ipc/contract';
-import {
-  DECISION_LABELS,
-  GUIDANCE_PANEL_TITLE,
-  OWN_PROPOSAL_SOON,
-} from '../../domain/decisions';
+import { DECISION_LABELS, GUIDANCE_PANEL_TITLE } from '../../domain/decisions';
 import { Button } from '../../components/Button';
 import styles from '../screens.module.css';
 
 export function GuidancePanel({
   guidance,
   onClose,
+  onApplyOwn,
   idPrefix,
 }: {
   guidance: FixGuidance | null;
   onClose: () => void;
+  onApplyOwn: () => void;
   idPrefix: string;
 }) {
   const navigate = useNavigate();
-  const reasonId = `guidance-own-reason-${idPrefix}`;
   return (
     <section
       className={styles.guidancePanel}
@@ -57,16 +54,13 @@ export function GuidancePanel({
         <Button variant="primary" small onClick={() => navigate('/settings/ai')}>
           AI anahtarı bağla
         </Button>
-        <Button variant="secondary" small disabled aria-describedby={reasonId}>
-          {DECISION_LABELS.applyOwn} <span className={styles.soonTag}>yakında</span>
+        <Button variant="secondary" small onClick={onApplyOwn}>
+          {DECISION_LABELS.applyOwn}
         </Button>
         <Button variant="secondary" small onClick={onClose}>
           Kapat
         </Button>
       </div>
-      <p id={reasonId} className={styles.small}>
-        {OWN_PROPOSAL_SOON}
-      </p>
     </section>
   );
 }

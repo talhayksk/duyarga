@@ -321,12 +321,13 @@ fn ai_deny_records_the_refusal_and_sends_nothing() {
     assert_eq!(e.code, ErrorCode::AiCallNotFound);
 
     // prepareAi validation.
+    // #09: own_proposal requires the user instruction (param error before any request).
     let e = err(env.engine.call(
         "fix.prepareAi",
         json!({ "finding_id": finding_id, "mode": "own_proposal" }),
     ));
     assert_eq!(e.code, ErrorCode::InvalidParams);
-    assert_eq!(e.details.unwrap()["field"], "mode");
+    assert_eq!(e.details.unwrap()["field"], "instruction");
     let e = err(env.engine.call(
         "fix.prepareAi",
         json!({ "finding_id": "00000000-0000-7000-8000-000000000000", "mode": "solve" }),

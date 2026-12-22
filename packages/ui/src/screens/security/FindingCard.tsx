@@ -26,6 +26,7 @@ export interface FindingCardDecisionProps {
   onSolve: (findingId: string) => void;
   onLeave: (findingId: string) => void;
   onAcceptRisk: (findingId: string) => void;
+  onApplyOwn: (findingId: string) => void;
   onUndo: (findingId: string) => void;
 }
 
@@ -52,6 +53,12 @@ export function FindingCard({
     } else {
       setGuidanceOpen(true);
     }
+  }
+
+  function handleApplyOwn() {
+    if (!decision) return;
+    setGuidanceOpen(false);
+    decision.onApplyOwn(finding.finding_id);
   }
 
   return (
@@ -119,6 +126,7 @@ export function FindingCard({
           onSolve={handleSolve}
           onLeave={() => decision.onLeave(finding.finding_id)}
           onAcceptRisk={() => decision.onAcceptRisk(finding.finding_id)}
+          onApplyOwn={handleApplyOwn}
           onUndo={() => decision.onUndo(finding.finding_id)}
         />
       ) : null}
@@ -127,6 +135,7 @@ export function FindingCard({
         <GuidancePanel
           guidance={finding.fix_guidance}
           onClose={() => setGuidanceOpen(false)}
+          onApplyOwn={handleApplyOwn}
           idPrefix={finding.finding_id}
         />
       ) : null}

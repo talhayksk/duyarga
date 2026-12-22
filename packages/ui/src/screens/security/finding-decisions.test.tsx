@@ -10,7 +10,6 @@ import { createMock, renderApp, seedReady, TEST_NOW_DISPLAY } from '../../test/r
 import {
   GUIDANCE_PANEL_TITLE,
   LEAVE_EXPLANATION,
-  OWN_PROPOSAL_SOON,
   RISK_ACCEPT_BODY,
   RISK_ACCEPT_NOTE_LABEL,
   RISK_ACCEPT_TITLE,
@@ -40,7 +39,7 @@ async function leaveCard(user: ReturnType<typeof renderApp>['user'], name: strin
 }
 
 describe('#06 E-17 cards expose the B-07 decision actions', () => {
-  it('renders Çöz, Öyle kalsın / Dokunma, Risk kabul edildi and a disabled "Kendi önerimi uygula" (yakında)', async () => {
+  it('renders Çöz, Öyle kalsın / Dokunma, Risk kabul edildi and the active "Kendi önerimi uygula" (#09)', async () => {
     await openReport();
     const article = card(CRITICAL);
 
@@ -49,10 +48,9 @@ describe('#06 E-17 cards expose the B-07 decision actions', () => {
     expect(
       within(article).getByRole('button', { name: 'Risk kabul edildi olarak işaretle' }),
     ).toBeEnabled();
-    const own = within(article).getByRole('button', { name: /Kendi önerimi uygula/ });
-    expect(own).toBeDisabled();
-    expect(own).toHaveTextContent('yakında');
-    expect(within(article).getByText(OWN_PROPOSAL_SOON)).toBeInTheDocument();
+    const own = within(article).getByRole('button', { name: 'Kendi önerimi uygula' });
+    expect(own).toBeEnabled();
+    expect(own).not.toHaveTextContent('yakında');
     expect(within(article).queryByRole('button', { name: 'Kararı geri al' })).not.toBeInTheDocument();
     // Card checkbox for bulk selection with an accessible name.
     expect(within(article).getByRole('checkbox', { name: `Seç: ${CRITICAL}` })).toBeInTheDocument();
@@ -187,7 +185,7 @@ describe('#06 "Çöz" without an AI key (deterministic guidance, no file change)
       name: 'Deterministik düzeltme yönlendirmesi',
     });
     expect(within(panel).getByRole('button', { name: 'AI anahtarı bağla' })).toBeInTheDocument();
-    expect(within(panel).getByRole('button', { name: /Kendi önerimi uygula/ })).toBeDisabled();
+    expect(within(panel).getByRole('button', { name: 'Kendi önerimi uygula' })).toBeEnabled();
     expect(within(panel).getByRole('button', { name: 'Kapat' })).toBeInTheDocument();
 
     // Nothing changed: no AI call, no fix, no decision; status stays açık.

@@ -78,8 +78,8 @@ describe('E-17 interactive finding report (read-only)', () => {
     expect(within(secret).getByText('CWE-798')).toBeInTheDocument();
     expect(within(secret).getByText('appsettings.json:17')).toBeInTheDocument();
 
-    // #06: every card carries the B-07 decision actions; "Kendi önerimi uygula" is
-    // visible but disabled ("yakında", #09).
+    // #06/#09: every card carries the B-07 decision actions; "Kendi önerimi
+    // uygula" opens E-19.
     for (const label of [
       'Çöz',
       'Öyle kalsın / Dokunma',
@@ -88,9 +88,7 @@ describe('E-17 interactive finding report (read-only)', () => {
     ]) {
       expect(within(critical).getByRole('button', { name: new RegExp(label) }), label).toBeInTheDocument();
     }
-    expect(
-      within(critical).getByRole('button', { name: /Kendi önerimi uygula/ }),
-    ).toBeDisabled();
+    expect(within(critical).getByRole('button', { name: 'Kendi önerimi uygula' })).toBeEnabled();
     expect(within(critical).queryByRole('button', { name: 'Kararı geri al' })).not.toBeInTheDocument();
     expect(
       screen.getByText(

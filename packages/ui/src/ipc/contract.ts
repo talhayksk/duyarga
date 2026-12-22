@@ -74,6 +74,11 @@ import {
   type FixPrepareAiResult,
   type FixPrepareApplyParams,
   type FixPrepareApplyResult,
+  type FixPrepareUserDiffParams,
+  type ReportExportResult,
+  type ReportPreviewResult,
+  type ReportsExportParams,
+  type ReportsPreviewParams,
   type WorkspacePathParams,
   type WorkspaceSetActiveParams,
 } from '../generated';
@@ -183,6 +188,9 @@ export interface MethodMap {
   'fix.prepareApply': { params: FixPrepareApplyParams; result: FixPrepareApplyResult };
   'fix.reject': { params: FixIdParams; result: FixDetail };
   'fix.revert': { params: FixIdParams; result: FixDetail };
+  'fix.prepareUserDiff': { params: FixPrepareUserDiffParams; result: FixDetail };
+  'reports.preview': { params: ReportsPreviewParams; result: ReportPreviewResult };
+  'reports.export': { params: ReportsExportParams; result: ReportExportResult };
   'approvals.get': { params: ApprovalsGetParams; result: Approval };
   'approvals.decide': { params: ApprovalsDecideParams; result: ApprovalsDecideResult };
   'runtime.stopAll': { params: NoParams; result: RuntimeStopAllResult };

@@ -31,6 +31,7 @@ import {
   E21_UNVERIFIED_MESSAGE,
   e21RescanStepLabel,
   e21VerifiedMessage,
+  ownInstructionLine,
 } from '../../domain/decisions';
 import { formatDateTime } from '../../domain/format';
 import { Button } from '../../components/Button';
@@ -41,6 +42,8 @@ import styles from '../screens.module.css';
 export interface FixOutcomeDialogProps {
   step: 'apply' | 'rescan' | 'result';
   fix: FixProposalView;
+  /** Typed instruction of the "Kendi önerimi uygula" flow (#09); null for Çöz. */
+  instruction?: string | null;
   snapshotId: string | null;
   rescanScanId: string | null;
   rescanProgress: { current: number; total: number } | null;
@@ -52,6 +55,8 @@ export interface FixOutcomeDialogProps {
   onRevert: () => void;
   onClose: () => void;
   onInspectNew: () => void;
+  /** E-21 "hâlâ açık" → [Kendi önerimi uygula] opens E-19 (#09). */
+  onApplyOwn: () => void;
   onRescanAgain: () => void;
 }
 
@@ -67,6 +72,7 @@ function stepStatusLabel(state: StepState): string {
 export function FixOutcomeDialog({
   step,
   fix,
+  instruction = null,
   snapshotId,
   rescanScanId,
   rescanProgress,
@@ -78,6 +84,7 @@ export function FixOutcomeDialog({
   onRevert,
   onClose,
   onInspectNew,
+  onApplyOwn,
   onRescanAgain,
 }: FixOutcomeDialogProps) {
   const resultHeadingRef = useRef<HTMLHeadingElement>(null);
@@ -178,6 +185,7 @@ export function FixOutcomeDialog({
       <p className={styles.small}>
         {fixLabel} • +{fix.added} −{fix.removed}
       </p>
+      {instruction ? <p className={styles.small}>{ownInstructionLine(instruction)}</p> : null}
 
       <ol className={styles.flowSteps} aria-label="Uygulama adımları">
         {steps.map((item) => (
@@ -217,13 +225,10 @@ export function FixOutcomeDialog({
               </p>
               <p>{E21_NEW_PROPOSAL_READY}</p>
               <div className={styles.decisionButtons}>
-                <Button variant="secondary" small disabled aria-describedby="e21-own-proposal-soon">
-                  {DECISION_LABELS.applyOwn} <span className={styles.soonTag}>yakında</span>
+                <Button variant="secondary" small onClick={onApplyOwn}>
+                  {DECISION_LABELS.applyOwn}
                 </Button>
               </div>
-              <p id="e21-own-proposal-soon" className={styles.small}>
-                Kendi önerimi uygula bu sürümde henüz etkin değil (yakında).
-              </p>
             </>
           ) : (
             <h3 ref={resultHeadingRef} tabIndex={-1} className={styles.flowResultTitle}>

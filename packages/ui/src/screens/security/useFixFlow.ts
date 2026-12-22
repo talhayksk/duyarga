@@ -21,7 +21,9 @@ import {
   rejectFixFlow,
   requestNewProposal,
   revertFixFlow,
+  startOwnProposalFlow,
   startSolveFlow,
+  startUserDiffFlow,
 } from '../../state/fixFlowStore';
 
 export function useFixFlow() {
@@ -54,6 +56,11 @@ export function useFixFlow() {
       startSolve: (findingId: string) => {
         void startSolveFlow(client, queryClient, findingId);
       },
+      startOwnProposal: (findingId: string, instruction: string) => {
+        void startOwnProposalFlow(client, queryClient, findingId, instruction);
+      },
+      startUserDiff: (findingId: string, file: { path: string; content_after: string }, instruction: string | null) =>
+        startUserDiffFlow(client, queryClient, findingId, file, instruction),
       approveContext: () => {
         void approveContext(client, queryClient);
       },

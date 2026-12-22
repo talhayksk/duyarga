@@ -34,8 +34,55 @@ export const RISK_ACCEPT_EXPLANATION =
 
 export const GUIDANCE_PANEL_TITLE =
   'AI anahtarı bağlı değil; dosya değiştirilmedi. Aşağıdaki deterministik düzeltme yönlendirmesini uygulayabilir veya kendi önerinizi yazabilirsiniz.';
-export const OWN_PROPOSAL_SOON = 'Kendi önerimi uygula bu sürümde henüz etkin değil (yakında).';
 export const BULK_DECISIONS_SOON = 'Toplu AI düzeltmesi bu sürümde henüz etkin değil (yakında).';
+
+/* ----------------------- #09 "Kendi önerimi uygula" ---------------------- */
+
+export const OWN_PROPOSAL_EYEBROW = 'Kendi önerimi uygula';
+export const OWN_PROPOSAL_TITLE = 'Kendi önerinizi yazın';
+export const OWN_PROPOSAL_LABEL = 'Kendi önerinizi yazın';
+export const OWN_PROPOSAL_PLACEHOLDER =
+  "Örn. 'BinaryFormatter yerine System.Text.Json kullan ve içe aktarılan türleri beyaz listeye al.'";
+/** BE `fix.prepareAi` accepts 1..=4000 trimmed characters for `mode:'own_proposal'`. */
+export const OWN_PROPOSAL_MAX = 4000;
+export const OWN_PROPOSAL_HINT =
+  'Yazdığınız talimat yalnız bu bulgu için kullanılır ve karar kaydına işlenir.';
+export const OWN_PROPOSAL_COUNTER_LABEL = (length: number): string =>
+  `${length} / ${OWN_PROPOSAL_MAX} karakter`;
+export const OWN_PROPOSAL_EMPTY_ERROR = 'Talimat boş olamaz. Çözüm önerinizi yazın.';
+export const OWN_PROPOSAL_TOO_LONG_ERROR = `Talimat en fazla ${OWN_PROPOSAL_MAX} karakter olabilir.`;
+export const OWN_PROPOSAL_SUBMIT_AI = "Diff'e çevir";
+export const OWN_PROPOSAL_SUBMIT_EDIT = 'Düzeltmeyi kendim düzenleyeceğim';
+export const OWN_PROPOSAL_NO_AI_NOTE =
+  'AI anahtarı bağlı değil; düzeltmeyi kendiniz düzenleyeceksiniz.';
+export const OWN_PROPOSAL_PREPARING = "Öneriniz diff'e çevriliyor…";
+export const OWN_PROPOSAL_PREPARING_TITLE = "Öneriniz diff'e çevriliyor";
+export const OWN_PROPOSAL_CANCEL = 'İptal';
+
+export function ownInstructionLine(instruction: string): string {
+  return `Talimatınız: ${instruction}`;
+}
+
+export const OWN_EDITOR_TITLE = 'Düzeltmeyi kendiniz düzenleyin';
+export const OWN_EDITOR_FILE_LABEL = 'Dosya';
+export const OWN_EDITOR_BEFORE_LABEL = 'Önceki içerik (mevcut)';
+export const OWN_EDITOR_AFTER_LABEL = 'Sonraki içerik (düzenlenecek)';
+export const OWN_EDITOR_HINT =
+  'Kaydettiğinizde onay ekranı açılır; siz onaylamadan hiçbir dosya değişmez.';
+export const OWN_EDITOR_SUBMIT = 'Onaya geç';
+export const OWN_EDITOR_SAVING = 'Hazırlanıyor…';
+export const OWN_EDITOR_EMPTY_ERROR = 'Sonraki içerik boş olamaz.';
+export const OWN_EDITOR_UNCHANGED_ERROR =
+  'Değişiklik yok. İçeriği düzenledikten sonra onaya geçin.';
+export const OWN_EDITOR_NO_FILE =
+  'Bu bulgu bir dosya konumuna bağlı değil; düzenlenecek dosya yok.';
+export const OWN_EDITOR_LEAVE_TITLE = 'Değişiklikler kaybolacak';
+export const OWN_EDITOR_LEAVE_BODY =
+  'Kaydedilmemiş değişiklikler var. Düzenleyiciyi kapatırsanız değişiklikler kaybolur.';
+export const OWN_EDITOR_LEAVE_STAY = 'Düzenlemeye dön';
+export const OWN_EDITOR_LEAVE_CONFIRM = 'Değişiklikleri kaydetmeden çık';
+export const OWN_EDITOR_NO_PROPOSAL_NOTE =
+  'Dosya değişti; bu düzenleme artık uygulanamaz. Yeni bir öneri için düzenlemeyi yeniden yapın.';
 
 export const AI_INVITE_COPY =
   'AI anahtarı bağlı değil. Tespit, tarama, mevcut testleri çalıştırma ve envanter AI olmadan çalışır.';

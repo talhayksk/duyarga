@@ -26,6 +26,7 @@ import { SecurityScreen } from '../screens/security/SecurityScreen';
 import { ScanRunningScreen } from '../screens/security/ScanRunningScreen';
 import { ScanSummaryScreen } from '../screens/security/ScanSummaryScreen';
 import { FindingReportScreen } from '../screens/security/FindingReportScreen';
+import { EvidenceReportScreen } from '../screens/reports/EvidenceReportScreen';
 import styles from '../screens/screens.module.css';
 
 /** Forwards core events into the flow store and refreshes affected queries. */
@@ -46,12 +47,14 @@ function EventBridge() {
         void queryClient.invalidateQueries({ queryKey: ['findings'] });
         void queryClient.invalidateQueries({ queryKey: ['finding-counts'] });
         void queryClient.invalidateQueries({ queryKey: ['finding'] });
+        void queryClient.invalidateQueries({ queryKey: ['report-preview'] });
       }
     });
     const offFindings = client.on(EVENTS.findingsUpdated, () => {
       void queryClient.invalidateQueries({ queryKey: ['findings'] });
       void queryClient.invalidateQueries({ queryKey: ['finding-counts'] });
       void queryClient.invalidateQueries({ queryKey: ['finding'] });
+      void queryClient.invalidateQueries({ queryKey: ['report-preview'] });
     });
     // `evt.kb.updated {state, active_version, error_code?}` (ticket #05): updates the
     // runtime KB state (banner/card/status bar) and refreshes the KB queries.
@@ -159,6 +162,7 @@ function AppRoutes() {
           <Route path="/security/running" element={<ScanRunningScreen shell={shell} />} />
           <Route path="/security/summary" element={<ScanSummaryScreen shell={shell} />} />
           <Route path="/security/report" element={<FindingReportScreen shell={shell} />} />
+          <Route path="/reports" element={<EvidenceReportScreen shell={shell} />} />
           <Route path="/settings" element={<SettingsLayout />}>
             <Route index element={<Navigate to="/settings/privacy" replace />} />
             <Route path="privacy" element={<SettingsPrivacyScreen shell={shell} />} />

@@ -17,6 +17,7 @@ import {
   errorCode,
   errorMessage,
   mergeApprovalIntoFix,
+  ownEditErrorMessage,
   toAiCallView,
   toAiUpdatedEvent,
   toApprovalDecisionView,
@@ -48,9 +49,15 @@ export type FixFlowStep =
 
 export type ContextPhase = 'approval' | 'waiting' | 'error';
 
+/** Which entry point started the flow (#08 Çöz, #09 AI own proposal, #09 user diff). */
+export type FixFlowMode = 'solve' | 'own_proposal' | 'user_diff';
+
 export interface FixFlowState {
   step: FixFlowStep;
+  mode: FixFlowMode | null;
   findingId: string | null;
+  /** Typed instruction of the "Kendi önerimi uygula" flow (shown in E-13/E-20/E-21). */
+  ownProposalText: string | null;
   aiCall: AiCallView | null;
   contextPhase: ContextPhase;
   contextError: string | null;
@@ -73,7 +80,9 @@ export interface FixFlowState {
 
 export const INITIAL_FIX_FLOW: FixFlowState = {
   step: 'idle',
+  mode: null,
   findingId: null,
+  ownProposalText: null,
   aiCall: null,
   contextPhase: 'approval',
   contextError: null,
@@ -96,7 +105,14 @@ export const INITIAL_FIX_FLOW: FixFlowState = {
 
 export const useFixFlowStore = create<FixFlowState>(() => ({ ...INITIAL_FIX_FLOW }));
 
+/**
+ * Monotonic token: incremented on every reset/close so a late response from a
+ * cancelled `fix.prepareAi` call cannot re-open the dialog.
+ */
+let flowGeneration = 0;
+
 export function resetFixFlowStore(): void {
+  flowGeneration += 1;
   useFixFlowStore.setState({ ...INITIAL_FIX_FLOW });
 }
 
@@ -137,14 +153,57 @@ export async function startSolveFlow(
   queryClient: QueryClient,
   findingId: string,
 ): Promise<void> {
+  await startAiFixFlow(client, queryClient, findingId, 'solve', null);
+}
+
+/**
+ * #09 AI path: [Diff'e çevir] → `fix.prepareAi({mode:'own_proposal', instruction})`
+ * → E-13 (the instruction is part of the approved manifest; mock/BE include it)
+ * → E-20 → E-21, identical to the #08 solve flow.
+ */
+export async function startOwnProposalFlow(
+  client: IpcClient,
+  queryClient: QueryClient,
+  findingId: string,
+  instruction: string,
+): Promise<void> {
+  await startAiFixFlow(client, queryClient, findingId, 'own_proposal', instruction.trim());
+}
+
+async function startAiFixFlow(
+  client: IpcClient,
+  queryClient: QueryClient,
+  findingId: string,
+  mode: 'solve' | 'own_proposal',
+  instruction: string | null,
+): Promise<void> {
   resetFixFlowStore();
-  patch({ step: 'preparing_ai', findingId });
+  const generation = flowGeneration;
+  patch({
+    step: 'preparing_ai',
+    findingId,
+    mode,
+    ownProposalText: instruction,
+  });
   try {
-    const raw = await client.request('fix.prepareAi', {
-      finding_id: findingId,
-      mode: 'solve',
-    });
+    const raw = await client.request(
+      'fix.prepareAi',
+      mode === 'own_proposal'
+        ? { finding_id: findingId, mode, instruction: instruction ?? '' }
+        : { finding_id: findingId, mode },
+    );
     const call = toAiCallView(raw);
+    if (generation !== flowGeneration) {
+      // Cancelled while in flight: consume the just-created call as a denial.
+      if (call) {
+        try {
+          await client.request('ai.decide', { ai_call_id: call.aiCallId, decision: 'deny' });
+        } catch {
+          /* already decided or expired */
+        }
+      }
+      return;
+    }
     if (!call) {
       patch({
         step: 'error',
@@ -155,8 +214,48 @@ export async function startSolveFlow(
     }
     patch({ step: 'context', aiCall: call, contextPhase: 'approval', contextBusy: false });
   } catch (error) {
+    if (generation !== flowGeneration) return;
     patch({ step: 'error', error: errorMessage(error), errorTitle: FIX_ERROR_TITLE });
     await refreshFindings(queryClient);
+  }
+}
+
+/**
+ * #09 no-AI path (B-03 diff editor): `fix.prepareUserDiff({finding_id, files})`
+ * creates a `user_edited` fix proposal; then `fix.get` + `fix.prepareApply`
+ * open the same E-20 approval as the AI flow. Guard/path errors are returned
+ * so the editor can show them inline and stay open.
+ */
+export async function startUserDiffFlow(
+  client: IpcClient,
+  queryClient: QueryClient,
+  findingId: string,
+  file: { path: string; content_after: string },
+  instruction?: string | null,
+): Promise<{ ok: true } | { ok: false; message: string }> {
+  resetFixFlowStore();
+  const generation = flowGeneration;
+  try {
+    const raw = await client.request('fix.prepareUserDiff', {
+      finding_id: findingId,
+      files: [{ path: file.path, content_after: file.content_after }],
+    });
+    const view = toFixProposalView(raw);
+    if (!view) {
+      return { ok: false, message: errorMessage({ code: 'FIX_BAD_RESPONSE' }) };
+    }
+    if (generation !== flowGeneration) return { ok: true };
+    patch({
+      step: 'preparing_fix',
+      mode: 'user_diff',
+      findingId,
+      ownProposalText: instruction ?? null,
+      fix: view,
+    });
+    await loadFixProposal(client, queryClient, view.fixId);
+    return { ok: true };
+  } catch (error) {
+    return { ok: false, message: ownEditErrorMessage(error) };
   }
 }
 
@@ -396,9 +495,19 @@ export async function requestNewProposal(
   client: IpcClient,
   queryClient: QueryClient,
 ): Promise<void> {
-  const findingId = useFixFlowStore.getState().findingId;
+  const state = useFixFlowStore.getState();
+  const findingId = state.findingId;
   if (!findingId) {
     resetFixFlowStore();
+    return;
+  }
+  // #09: own proposal re-runs with the same typed instruction; user edits have no AI call.
+  if (state.mode === 'own_proposal' && state.ownProposalText) {
+    await startOwnProposalFlow(client, queryClient, findingId, state.ownProposalText);
+    return;
+  }
+  if (state.mode === 'user_diff') {
+    await rejectFixFlow(client, queryClient);
     return;
   }
   await startSolveFlow(client, queryClient, findingId);

@@ -1,0 +1,560 @@
+//! Seam: report crate - masking parity with the bundled secret rules, content
+//! model, HTML/Markdown renderers, PDF typed error, export path handling.
+//! Core integration tests (`crates/core/tests/report.rs`) cover the full
+//! session flow through `reports.preview` / `reports.export`.
+
+use duyarga_contract::commands::ReportContent;
+use duyarga_contract::vocab::{
+    Confidence, FindingStatus, Origin, ReportFormat, ScanKind, ScanStatus, ScanTrigger, Severity,
+    SessionStatus, WorkspaceKind,
+};
+use duyarga_report::mask::{redact, SECRET_PATTERNS};
+use duyarga_report::{
+    build_content, export_bytes, render, render_html, render_markdown, ReportErrorKind,
+};
+use duyarga_store::repos::reports::SessionReportData;
+use duyarga_store::rows::*;
+use serde_json::Value;
+use std::fs;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU32, Ordering};
+
+const RAW_AWS: &str = "AKIAZ7Q2M4X9T8K3L5P6";
+const RAW_PASSWORD: &str = "Sup3rS3cret!Pass";
+const RAW_JWT: &str = "k9Qv!2mZx7#Lp4Rw8$Tf1Yb6Nc3Hd5Sg";
+const RAW_AI_KEY: &str = "sk-test-SECRET-key-7kQ2";
+const NOW: &str = "2026-12-22T14:18:05.123Z";
+
+static COUNTER: AtomicU32 = AtomicU32::new(0);
+
+fn temp_dir(name: &str) -> PathBuf {
+    let n = COUNTER.fetch_add(1, Ordering::SeqCst);
+    let dir = std::env::temp_dir().join(format!(
+        "duyarga-report-test-{}-{}-{}",
+        std::process::id(),
+        name,
+        n
+    ));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+fn secret_patterns_from_seed() -> Vec<String> {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../kb/seed/rules");
+    let mut out = Vec::new();
+    for pack in ["dotnet_csharp.rulepack.json", "angular_ts.rulepack.json"] {
+        let raw = fs::read_to_string(root.join(pack)).unwrap();
+        let value: Value = serde_json::from_str(&raw).unwrap();
+        for rule in value["rules"].as_array().unwrap() {
+            if rule["class"] == "secret" {
+                out.push(rule["pattern"].as_str().unwrap().to_string());
+            }
+        }
+    }
+    assert!(!out.is_empty());
+    out
+}
+
+#[test]
+fn secret_patterns_mirror_every_bundled_secret_rule() {
+    let seed = secret_patterns_from_seed();
+    let ours: Vec<&str> = SECRET_PATTERNS.iter().map(|p| p.pattern).collect();
+    for pattern in seed {
+        assert!(
+            ours.contains(&pattern.as_str()),
+            "bundled secret rule pattern is missing from report masking: {pattern}"
+        );
+    }
+}
+
+#[test]
+fn redact_masks_bundled_secrets_and_ai_key_shapes() {
+    let pem = "-----BEGIN RSA PRIVATE KEY-----\nMIIBogIBAAJBAK\n-----END RSA PRIVATE KEY-----";
+    let text = format!(
+        "AccessKey: {RAW_AWS}\nConn: Server=x;Password={RAW_PASSWORD};Trusted=1\n\"JwtSecret\": \"{RAW_JWT}\"\nkey: {RAW_AI_KEY}\nGoogle: AIza{}\nStripe: sk_live_0123456789abcdef0123\nGitHub: ghp_{}\n{pem}\nAlready masked: AKIA••••••••L5P6",
+        "A".repeat(35),
+        "b".repeat(36)
+    );
+    let masked = redact(&text);
+    for raw in [
+        RAW_AWS,
+        RAW_PASSWORD,
+        RAW_JWT,
+        RAW_AI_KEY,
+        "sk_live_0123456789abcdef0123",
+        "MIIBogIBAAJBAK",
+    ] {
+        assert!(!masked.contains(raw), "raw secret survived redaction: {raw}");
+    }
+    assert!(!masked.contains(&"A".repeat(35)), "google key masked");
+    assert!(!masked.contains(&"b".repeat(36)), "github token masked");
+    assert!(masked.contains("AKIA••••••••L5P6"), "aws mask present");
+    assert!(masked.contains("Sup3••••••••Pass"), "connection string password mask");
+    assert!(masked.contains("••••••••"), "mask marker present");
+    assert!(
+        masked.contains("Already masked: AKIA••••••••L5P6"),
+        "already-masked values are left untouched"
+    );
+}
+
+fn workspace_row() -> WorkspaceRow {
+    WorkspaceRow {
+        id: "ws-1".into(),
+        name: "Sipariş Yönetimi".into(),
+        path: "C:/work/SiparisYonetimi".into(),
+        kind: WorkspaceKind::Dotnet,
+        dotnet_tfm: Some("net10.0".into()),
+        dotnet_sdk_pin: None,
+        angular_version: None,
+        is_git_repo: false,
+        git_remote_url: None,
+        git_remote_provider: None,
+        git_default_branch: None,
+        last_opened_at: Some(NOW.into()),
+        created_at: NOW.into(),
+        updated_at: NOW.into(),
+    }
+}
+
+fn session_row() -> SessionRow {
+    SessionRow {
+        id: "sess-1".into(),
+        workspace_id: "ws-1".into(),
+        title: "Tarama oturumu - 2026-12-22".into(),
+        status: SessionStatus::Active,
+        started_at: NOW.into(),
+        ended_at: None,
+        app_version: "0.1.0".into(),
+        kb_snapshot_version: Some("2026.12.21".into()),
+        rule_pack_versions_json: Some(r#"{"angular_ts":"2026.12.1","dotnet_csharp":"2026.12.1"}"#.into()),
+    }
+}
+
+fn scan_row(id: &str, kind: ScanKind) -> ScanRow {
+    ScanRow {
+        id: id.into(),
+        session_id: "sess-1".into(),
+        workspace_id: "ws-1".into(),
+        kind,
+        trigger: if kind == ScanKind::Rescan { ScanTrigger::Verification } else { ScanTrigger::User },
+        parents_json: None,
+        status: ScanStatus::Completed,
+        started_at: NOW.into(),
+        finished_at: Some(NOW.into()),
+        duration_ms: Some(1200),
+        files_total: Some(12),
+        files_scanned: Some(12),
+        files_skipped_json: Some("[]".into()),
+        kb_snapshot_version: "2026.12.21".into(),
+        rule_pack_versions_json: r#"{"angular_ts":"2026.12.1","dotnet_csharp":"2026.12.1"}"#.into(),
+        summary_json: None,
+        error_code: None,
+        error_message: None,
+    }
+}
+
+fn finding_row(id: &str, title: &str, origin: Origin, severity: Severity, status: FindingStatus) -> FindingRow {
+    FindingRow {
+        id: id.into(),
+        session_id: "sess-1".into(),
+        workspace_id: "ws-1".into(),
+        origin,
+        rule_id: Some("DUY-TEST-001".into()),
+        rule_pack_version: Some("2026.12.1".into()),
+        title: title.into(),
+        description: "desc".into(),
+        why: None,
+        fix_guidance_json: None,
+        cwe_id: Some("CWE-79".into()),
+        cwe_title: None,
+        category: None,
+        severity,
+        severity_source: Some("rule".into()),
+        confidence: Some(Confidence::High),
+        file_path: Some("src/App.cs".into()),
+        start_line: Some(3),
+        end_line: Some(3),
+        location_json: r#"{"file":"src/App.cs","start_line":3,"end_line":3}"#.into(),
+        snippet_masked: Some("\"AccessKey\": \"AKIA••••••••L5P6\"".into()),
+        snippet_sha256: Some("0".repeat(64)),
+        dependency_json: None,
+        fingerprint: format!("fp-{id}"),
+        status,
+        status_note: None,
+        first_scan_id: Some("scan-1".into()),
+        last_scan_id: Some("scan-1".into()),
+        verified_by_scan_id: None,
+        supersedes_finding_id: None,
+        first_seen_at: NOW.into(),
+        last_seen_at: NOW.into(),
+        verified_at: None,
+        fixed_at: None,
+        created_at: NOW.into(),
+        updated_at: NOW.into(),
+    }
+}
+
+fn empty_data() -> SessionReportData {
+    SessionReportData {
+        session: session_row(),
+        workspace: workspace_row(),
+        scans: Vec::new(),
+        findings: Vec::new(),
+        decisions: Vec::new(),
+        fixes: Vec::new(),
+        approvals: Vec::new(),
+        ai_calls: Vec::new(),
+        snapshots: Vec::new(),
+        update_runs: Vec::new(),
+    }
+}
+
+fn rich_data() -> SessionReportData {
+    let mut data = empty_data();
+    data.scans = vec![
+        scan_row("scan-1", ScanKind::Passive),
+        scan_row("scan-2", ScanKind::Rescan),
+    ];
+    data.findings = vec![
+        finding_row("f1", "XSS <script>alert('x')</script>", Origin::Code, Severity::High, FindingStatus::Verified),
+        finding_row("f2", "Gömülü sır", Origin::Secret, Severity::High, FindingStatus::FixedUnverified),
+    ];
+    data.decisions = vec![
+        DecisionRow {
+            id: "d1".into(),
+            finding_id: "f1".into(),
+            session_id: "sess-1".into(),
+            option: "apply_own".into(),
+            status_before: FindingStatus::Open,
+            status_after: FindingStatus::Verified,
+            user_note: Some(format!("Not: {RAW_AWS}; Password={RAW_PASSWORD}; {RAW_AI_KEY}")),
+            own_proposal_text: Some(format!("Talimat: {RAW_AI_KEY} ve Password={RAW_PASSWORD};"),),
+            ai_call_id: Some("ai-1".into()),
+            fix_id: Some("fix-1".into()),
+            approval_id: Some("ap-1".into()),
+            rescan_scan_id: Some("scan-2".into()),
+            outcome: Some("verified".into()),
+            is_bulk: false,
+            decided_by: "yerel kullanıcı".into(),
+            decided_at: NOW.into(),
+            client_request_id: None,
+        },
+        DecisionRow {
+            id: "d2".into(),
+            finding_id: "f2".into(),
+            session_id: "sess-1".into(),
+            option: "solve".into(),
+            status_before: FindingStatus::Open,
+            status_after: FindingStatus::FixedUnverified,
+            user_note: None,
+            own_proposal_text: None,
+            ai_call_id: None,
+            fix_id: Some("fix-2".into()),
+            approval_id: Some("ap-2".into()),
+            rescan_scan_id: None,
+            outcome: Some("unverified".into()),
+            is_bulk: false,
+            decided_by: "yerel kullanıcı".into(),
+            decided_at: NOW.into(),
+            client_request_id: None,
+        },
+    ];
+    let diff = format!(
+        "--- a/src/App.cs\n+++ b/src/App.cs\n@@ -1,2 +1,2 @@\n-\"AccessKey\": \"{RAW_AWS}\"\n+\"AccessKey\": \"\"\n"
+    );
+    data.fixes = vec![
+        FixRow {
+            id: "fix-1".into(),
+            session_id: "sess-1".into(),
+            finding_id: Some("f1".into()),
+            test_result_id: None,
+            update_id: None,
+            origin: "ai_own_proposal".into(),
+            ai_call_id: Some("ai-1".into()),
+            state: "applied".into(),
+            base_manifest_json: r#"[{"path":"src/App.cs","sha256":"aa"}]"#.into(),
+            files_json: serde_json::to_string(&vec![serde_json::json!({
+                "path": "src/App.cs",
+                "change_type": "modified",
+                "added": 1,
+                "removed": 1,
+                "is_test_file": false,
+                "diff": diff
+            })])
+            .unwrap(),
+            diff_json: serde_json::to_string(&serde_json::json!({
+                "schema": "duyarga.fixdiff/v1",
+                "summary": "Kullanıcı talimatı uygulandı",
+                "edits": [],
+                "own_proposal_text": "Talimat: BinaryFormatter yerine System.Text.Json kullan"
+            }))
+            .unwrap(),
+            summary_added: 1,
+            summary_removed: 1,
+            guard_result: "ok".into(),
+            touches_tests: false,
+            test_expectation_changed: false,
+            approval_id: Some("ap-1".into()),
+            snapshot_id: Some("snap-1".into()),
+            applied_at: Some(NOW.into()),
+            rescan_scan_id: Some("scan-2".into()),
+            rescan_outcome: Some("verified".into()),
+            reverted_at: None,
+            invalidated_reason: None,
+            created_at: NOW.into(),
+        },
+        FixRow {
+            id: "fix-2".into(),
+            session_id: "sess-1".into(),
+            finding_id: Some("f2".into()),
+            test_result_id: None,
+            update_id: None,
+            origin: "ai_solve".into(),
+            ai_call_id: None,
+            state: "applied".into(),
+            base_manifest_json: r#"[{"path":"src/App.cs","sha256":"bb"}]"#.into(),
+            files_json: "[]".into(),
+            diff_json: r#"{"schema":"duyarga.fixdiff/v1","summary":"Düzeltme denemesi","edits":[]}"#.into(),
+            summary_added: 0,
+            summary_removed: 0,
+            guard_result: "ok".into(),
+            touches_tests: false,
+            test_expectation_changed: false,
+            approval_id: Some("ap-2".into()),
+            snapshot_id: None,
+            applied_at: Some(NOW.into()),
+            rescan_scan_id: None,
+            rescan_outcome: Some("unverified".into()),
+            reverted_at: None,
+            invalidated_reason: None,
+            created_at: NOW.into(),
+        },
+    ];
+    data.approvals = vec![ApprovalRow {
+        id: "ap-1".into(),
+        session_id: Some("sess-1".into()),
+        kind: "fix_apply".into(),
+        subject_type: "fix".into(),
+        subject_id: "fix-1".into(),
+        status: "executed".into(),
+        payload_json: r#"{"kind":"fix_apply"}"#.into(),
+        payload_hash: "h".into(),
+        confirmations_json: None,
+        client_request_id: None,
+        requested_at: NOW.into(),
+        decided_at: Some(NOW.into()),
+        decided_by: Some("yerel kullanıcı".into()),
+        executed_at: Some(NOW.into()),
+        invalidated_reason: None,
+        result_json: Some(
+            r#"{"fix_id":"fix-1","snapshot_id":"snap-1","rescan_scan_id":"scan-2","rescan_outcome":"verified","finding_id":"f1","finding_status":"verified"}"#.into(),
+        ),
+    }];
+    data.ai_calls = vec![AiCallRow {
+        id: "ai-1".into(),
+        session_id: Some("sess-1".into()),
+        workspace_id: Some("ws-1".into()),
+        provider: "openai".into(),
+        model: "gpt-4o-mini".into(),
+        base_url: None,
+        purpose: "own_proposal_to_diff".into(),
+        linked_entity_type: Some("finding".into()),
+        linked_entity_id: Some("f1".into()),
+        context_manifest_json: r#"{"items":[{"content":"SECRET-CONTEXT-CONTENT-NEVER-IN-REPORT"}],"schema":"duyarga.ai_context/v1","provider":"openai","model":"gpt-4o-mini","request_kind":"own_proposal_to_diff","not_sent":[]}"#.into(),
+        context_hash: "ctx-hash".into(),
+        context_bytes: 10,
+        status: "succeeded".into(),
+        decided_at: Some(NOW.into()),
+        decided_by: Some("yerel kullanıcı".into()),
+        started_at: Some(NOW.into()),
+        finished_at: Some(NOW.into()),
+        http_status: Some(200),
+        error_code: None,
+        error_message: Some("raw AI response body must not appear".into()),
+        prompt_tokens: None,
+        completion_tokens: None,
+        response_sha256: Some("r".into()),
+        client_request_id: None,
+        created_at: NOW.into(),
+    }];
+    data.update_runs = vec![UpdateRunRow {
+        id: "run-1".into(),
+        kind: "kb".into(),
+        trigger: "manual".into(),
+        started_at: NOW.into(),
+        finished_at: Some(NOW.into()),
+        status: "succeeded".into(),
+        from_version: Some("2026.12.21".into()),
+        to_version: Some("2026.12.22".into()),
+        source: Some("osv+kev+epss".into()),
+        bytes_in: 1024,
+        error_code: None,
+        error_message: None,
+    }];
+    data
+}
+
+#[test]
+fn content_model_has_only_sections_with_data_and_masks_everything() {
+    let mut empty = empty_data();
+    empty.session.kb_snapshot_version = None;
+    empty.session.rule_pack_versions_json = None;
+    let content = build_content(&empty, NOW).unwrap();
+    assert_eq!(
+        content.sections.iter().map(|s| s.key.as_str()).collect::<Vec<_>>(),
+        vec!["summary"]
+    );
+    assert_eq!(content.summary.included_sections, vec!["summary".to_string()]);
+    for omitted in [
+        "kb_versions",
+        "findings_decisions",
+        "approvals_changes",
+        "rescans",
+        "package_updates",
+        "active_test",
+        "test_results",
+        "git_ci",
+        "d_events",
+    ] {
+        assert!(content.summary.omitted_sections.contains(&omitted.to_string()), "omitted {omitted}");
+    }
+    assert_eq!(content.suggested_file_name, "duyarga-kanit-raporu-2026-12-22-1418-siparisyonetimi");
+
+    let rich = build_content(&rich_data(), NOW).unwrap();
+    assert_eq!(
+        rich.sections.iter().map(|s| s.key.as_str()).collect::<Vec<_>>(),
+        vec!["summary", "kb_versions", "findings_decisions", "approvals_changes", "rescans"]
+    );
+    for omitted in ["package_updates", "active_test", "test_results", "git_ci", "d_events"] {
+        assert!(rich.summary.omitted_sections.contains(&omitted.to_string()));
+        assert!(!rich.summary.included_sections.contains(&omitted.to_string()));
+    }
+    assert_eq!(rich.summary.findings_total, 2);
+    assert_eq!(rich.summary.findings_by_status.len(), 5);
+    assert_eq!(rich.summary.findings_by_status["verified"], 1);
+    assert_eq!(rich.summary.findings_by_status["fixed_unverified"], 1);
+    assert_eq!(rich.summary.decisions_total, 2);
+    assert_eq!(rich.summary.applied_changes, 2);
+    assert_eq!(rich.summary.rescans_verified, 1);
+    assert_eq!(rich.summary.rescans_unverified, 1);
+    assert_eq!(rich.summary.rescans_still_open, 0);
+
+    let json = serde_json::to_string(&rich).unwrap();
+    for raw in [RAW_AWS, RAW_PASSWORD, RAW_JWT, RAW_AI_KEY] {
+        assert!(!json.contains(raw), "raw secret in preview model: {raw}");
+    }
+    assert!(!json.contains("SECRET-CONTEXT-CONTENT-NEVER-IN-REPORT"), "AI context content is never included");
+    assert!(json.contains("AKIA••••••••L5P6"), "masked secret kept");
+    assert!(json.contains("sk-t••••••••7kQ2"), "AI key shape masked in notes/instructions");
+    assert!(json.contains("Kendi önerimi uygula"), "decision option label");
+    assert!(json.contains("Kendi öneri metni"), "own proposal text is included");
+    assert!(json.contains("doğrulanamadı"), "unverified outcome is shown honestly");
+}
+
+#[test]
+fn html_is_escaped_self_contained_and_deterministic() {
+    let content = build_content(&rich_data(), NOW).unwrap();
+    let html = render_html(&content);
+    let again = render_html(&content);
+    assert_eq!(html, again, "HTML rendering is deterministic");
+    assert!(html.starts_with("<!DOCTYPE html>"));
+    assert!(html.contains("<html lang=\"tr\">"));
+    assert!(html.contains("<style>"));
+    assert!(!html.contains("<script>alert"), "user text is escaped, no raw script tag");
+    assert!(html.contains("&lt;script&gt;alert(&#39;x&#39;)&lt;/script&gt;"));
+    assert!(!html.contains("Paket güncellemeleri"), "omitted sections are not rendered");
+    for raw in [RAW_AWS, RAW_PASSWORD, RAW_JWT, RAW_AI_KEY, "SECRET-CONTEXT-CONTENT-NEVER-IN-REPORT"] {
+        assert!(!html.contains(raw), "raw secret in HTML: {raw}");
+    }
+    assert!(html.contains("Bu rapor cihazınızda oluşturuldu; hiçbir yere otomatik gönderilmez."));
+    assert!(html.contains("id=\"bolum-rescans\""));
+    assert!(html.contains("Yeniden tarama doğrulamaları"));
+    assert!(html.contains("src/App.cs"), "file path rendered");
+}
+
+#[test]
+fn markdown_is_deterministic_and_matches_the_same_model() {
+    let content = build_content(&rich_data(), NOW).unwrap();
+    let md = render_markdown(&content);
+    assert_eq!(md, render_markdown(&content), "Markdown rendering is deterministic");
+    assert!(md.starts_with("# Kanıt Raporu\n"));
+    assert!(md.contains("## Özet"));
+    assert!(md.contains("## Bulgular ve kararlar"));
+    assert!(md.contains("## Onaylar ve değişiklikler"));
+    assert!(md.contains("## Yeniden tarama doğrulamaları"));
+    assert!(!md.contains("## Paket güncellemeleri"));
+    assert!(!md.contains("<script>alert"), "user text is escaped in Markdown too");
+    for raw in [RAW_AWS, RAW_PASSWORD, RAW_JWT, RAW_AI_KEY] {
+        assert!(!md.contains(raw), "raw secret in Markdown: {raw}");
+    }
+    assert!(md.contains("AKIA••••••••L5P6"));
+}
+
+#[test]
+fn pdf_export_returns_a_typed_unsupported_error() {
+    let content = build_content(&empty_data(), NOW).unwrap();
+    let err = render(ReportFormat::Pdf, &content).expect_err("pdf is not supported");
+    assert_eq!(err.kind, ReportErrorKind::FormatUnsupported);
+    assert!(err.message.contains("PDF"));
+    let html = render(ReportFormat::Html, &content).unwrap();
+    assert!(html.contains("Kanıt Raporu"));
+    let md = render(ReportFormat::Markdown, &content).unwrap();
+    assert!(md.contains("Kanıt Raporu"));
+}
+
+#[test]
+fn export_helpers_validate_paths_check_overwrite_and_write_atomically() {
+    let dir = temp_dir("export");
+    assert_eq!(
+        export_bytes("relative/rapor.html", b"x", false).unwrap_err().kind,
+        ReportErrorKind::TargetInvalid
+    );
+    let missing_parent = dir.join("no-such-dir").join("rapor.html");
+    assert_eq!(
+        export_bytes(&missing_parent.to_string_lossy(), b"x", false).unwrap_err().kind,
+        ReportErrorKind::TargetInvalid
+    );
+    assert_eq!(
+        export_bytes(&dir.to_string_lossy(), b"x", false).unwrap_err().kind,
+        ReportErrorKind::TargetInvalid,
+        "a directory is not a target"
+    );
+
+    let target = dir.join("rapor.html");
+    let target_str = target.to_string_lossy().to_string();
+    export_bytes(&target_str, b"first", false).unwrap();
+    assert_eq!(fs::read(&target).unwrap(), b"first");
+    let err = export_bytes(&target_str, b"second", false).unwrap_err();
+    assert_eq!(err.kind, ReportErrorKind::TargetExists);
+    assert_eq!(fs::read(&target).unwrap(), b"first", "existing target is left untouched");
+    export_bytes(&target_str, b"second", true).unwrap();
+    assert_eq!(fs::read(&target).unwrap(), b"second");
+
+    let names: Vec<String> = fs::read_dir(&dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().to_string())
+        .collect();
+    assert_eq!(names, vec!["rapor.html".to_string()], "no temp files are left behind");
+}
+
+#[test]
+fn preview_content_and_rendered_output_use_the_same_sections() {
+    let content: ReportContent = build_content(&rich_data(), NOW).unwrap();
+    let html = render_html(&content);
+    let md = render_markdown(&content);
+    for section in &content.sections {
+        assert!(html.contains(&section.title), "html contains section {}", section.key);
+        assert!(md.contains(&section.title), "markdown contains section {}", section.key);
+        for table in &section.tables {
+            assert!(html.contains(&table.title), "html contains table {}", table.title);
+            assert!(md.contains(&table.title), "markdown contains table {}", table.title);
+            for cell in table.columns.iter().chain(table.rows.iter().flatten()) {
+                let escaped = duyarga_report::html::escape_html(cell);
+                assert!(html.contains(&escaped), "html contains table cell {cell:?}");
+            }
+        }
+    }
+    assert!(md.contains(&content.suggested_file_name));
+    assert!(html.contains(&content.suggested_file_name));
+}

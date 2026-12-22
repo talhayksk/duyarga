@@ -18,8 +18,10 @@ import {
   fetchAllFindings,
   toKbHistoryView,
   toKbUpdateOutcome,
+  toReportPreviewView,
   type KbUpdateOutcome,
   type KbUpdateRunView,
+  type ReportContentView,
   type ShellData,
 } from '../ipc/adapters';
 import type {
@@ -240,6 +242,19 @@ export function useSetAutoUpdateKb() {
     onSuccess: async () => {
       await queryClient.invalidateQueries({ queryKey: ['shell'] });
     },
+  });
+}
+
+/** Evidence report preview (`reports.preview`, E-12) mapped to the section view model (#10). */
+export function useReportPreview(
+  sessionId: string | null,
+): UseQueryResult<ReportContentView | null> {
+  const { client } = useIpc();
+  return useQuery({
+    queryKey: ['report-preview', sessionId],
+    queryFn: async () =>
+      toReportPreviewView(await client.request('reports.preview', { session_id: sessionId ?? '' })),
+    enabled: sessionId !== null,
   });
 }
 

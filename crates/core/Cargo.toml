@@ -12,6 +12,7 @@ duyarga-scan = { path = "../scan" }
 duyarga-wsops = { path = "../wsops" }
 duyarga-ai = { path = "../ai" }
 duyarga-fix = { path = "../fix" }
+duyarga-report = { path = "../report" }
 serde = { workspace = true }
 serde_json = { workspace = true }
 uuid = { workspace = true }

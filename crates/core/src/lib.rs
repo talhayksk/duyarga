@@ -10,6 +10,7 @@ pub mod engine;
 pub mod fix_cmd;
 pub mod kb_cmd;
 pub mod mapping;
+pub mod report_cmd;
 pub mod scan_cmd;
 pub mod settings;
 

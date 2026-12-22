@@ -7,7 +7,7 @@ use crate::engine::{
     approval_not_found, new_id, now_utc, parse_params, session_not_found, to_value, Engine,
     LOCAL_USER,
 };
-use crate::fix_cmd::rebuild_patch;
+use crate::fix_cmd::{fix_option_for_origin, fix_own_proposal_text, rebuild_patch};
 use crate::mapping::{approval_row_to_dto, map_scan_error, map_store_error, map_write_error};
 use crate::scan_cmd::new_finding_row;
 use duyarga_contract::commands::*;
@@ -184,6 +184,12 @@ impl Engine {
         if row.status != "pending" {
             return Err(approval_already_decided(&row));
         }
+        let subject_fix = if row.kind == "fix_apply" {
+            let conn = self.db.conn();
+            fixes_repo::get(&conn, &row.subject_id).map_err(map_store_error)?
+        } else {
+            None
+        };
         // Integrity: the stored payload must still match its recorded hash.
         let payload: Value = serde_json::from_str(&row.payload_json)
             .map_err(|e| ApiError::internal(format!("approvals.payload_json invalid: {e}")))?;
@@ -212,7 +218,7 @@ impl Engine {
                 } else {
                     None
                 };
-                let changed = {
+                let reject_outcome = {
                     let mut conn = self.db.conn();
                     immediate_transaction(&mut conn, |tx| {
                         let changed = approvals::mark_rejected(
@@ -224,11 +230,45 @@ impl Engine {
                         )?;
                         if changed && row.kind == "fix_apply" {
                             fixes_repo::mark_rejected(tx, &row.subject_id)?;
+                            // #09: rejecting an own-proposal / user-edited fix
+                            // is recorded in the finding's decision history.
+                            if let Some(fix) = &subject_fix {
+                                if fix.origin != "ai_solve" {
+                                    if let Some(finding_id) = fix.finding_id.as_deref() {
+                                        if let Some(finding) = findings::get(tx, finding_id)? {
+                                            let own_text = fix_own_proposal_text(fix);
+                                            decisions::insert(
+                                                tx,
+                                                &NewDecisionRow {
+                                                    id: &new_id(),
+                                                    finding_id: &finding.id,
+                                                    session_id: &finding.session_id,
+                                                    option: "apply_own",
+                                                    status_before: finding.status,
+                                                    status_after: finding.status,
+                                                    user_note: None,
+                                                    own_proposal_text: own_text.as_deref(),
+                                                    ai_call_id: fix.ai_call_id.as_deref(),
+                                                    fix_id: Some(&fix.id),
+                                                    approval_id: Some(&row.id),
+                                                    rescan_scan_id: None,
+                                                    outcome: Some("not_applicable"),
+                                                    is_bulk: false,
+                                                    decided_by: LOCAL_USER,
+                                                    decided_at: &now,
+                                                    client_request_id: None,
+                                                },
+                                            )?;
+                                        }
+                                    }
+                                }
+                            }
                         }
                         Ok(changed)
                     })
                     .map_err(map_write_error)?
                 };
+                let changed = reject_outcome;
                 if !changed {
                     let current = {
                         let conn = self.db.conn();
@@ -243,6 +283,19 @@ impl Engine {
                         state: "rejected".to_string(),
                         rescan_outcome: None,
                     }));
+                    if let Some(fix) = &subject_fix {
+                        if fix.origin != "ai_solve" {
+                            if let Some(finding_id) = fix.finding_id.as_deref() {
+                                let session_id = {
+                                    let conn = self.db.conn();
+                                    findings::get(&conn, finding_id).ok().flatten().map(|f| f.session_id)
+                                };
+                                if let Some(session_id) = session_id {
+                                    self.emit(Event::FindingsUpdated(FindingsUpdatedEvent { session_id }));
+                                }
+                            }
+                        }
+                    }
                 }
                 let updated = {
                     let conn = self.db.conn();
@@ -794,6 +847,8 @@ impl Engine {
             RescanOutcome::StillOpen => RescanOutcome::StillOpen,
             RescanOutcome::Unverified => RescanOutcome::Unverified,
         };
+        let decision_option = fix_option_for_origin(&fix.origin);
+        let own_text = fix_own_proposal_text(fix);
         let committed = {
             let mut guard = self.db.conn();
             immediate_transaction(&mut guard, |tx| {
@@ -844,11 +899,11 @@ impl Engine {
                         id: &new_id(),
                         finding_id: &finding.id,
                         session_id: &finding.session_id,
-                        option: "solve",
+                        option: decision_option,
                         status_before: FindingStatus::Open,
                         status_after: status_after,
                         user_note: None,
-                        own_proposal_text: None,
+                        own_proposal_text: own_text.as_deref(),
                         ai_call_id: fix.ai_call_id.as_deref(),
                         fix_id: Some(&fix.id),
                         approval_id: Some(approval_id),
@@ -931,6 +986,8 @@ impl Engine {
         finished: &str,
         applied_at: &str,
     ) -> RescanOutcome {
+        let decision_option = fix_option_for_origin(&fix.origin);
+        let own_text = fix_own_proposal_text(fix);
         {
             let mut conn = self.db.conn();
             let _ = immediate_transaction(&mut conn, |tx| {
@@ -949,11 +1006,11 @@ impl Engine {
                         id: &new_id(),
                         finding_id: &finding.id,
                         session_id: &finding.session_id,
-                        option: "solve",
+                        option: decision_option,
                         status_before: FindingStatus::Open,
                         status_after: FindingStatus::FixedUnverified,
                         user_note: None,
-                        own_proposal_text: None,
+                        own_proposal_text: own_text.as_deref(),
                         ai_call_id: fix.ai_call_id.as_deref(),
                         fix_id: Some(&fix.id),
                         approval_id: Some(approval_id),

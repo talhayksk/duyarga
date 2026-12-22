@@ -111,6 +111,14 @@ pub enum ErrorCode {
     FixNotApplicable,
     /// The finding's status does not accept the requested decision transition.
     FindingNotDecidable,
+    /// PDF export is not supported by this build (no platform print path shipped yet).
+    ReportFormatUnsupported,
+    /// The export target path is not an absolute file path inside an existing directory.
+    ReportTargetInvalid,
+    /// The export target file already exists and `overwrite` was not true.
+    ReportTargetExists,
+    /// Writing the exported report file failed (permissions, disk, ...).
+    ReportWriteFailed,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
@@ -219,6 +227,10 @@ impl ErrorCode {
             FixRevertConflict => "FIX_REVERT_CONFLICT",
             FixNotApplicable => "FIX_NOT_APPLICABLE",
             FindingNotDecidable => "FINDING_NOT_DECIDABLE",
+            ReportFormatUnsupported => "REPORT_FORMAT_UNSUPPORTED",
+            ReportTargetInvalid => "REPORT_TARGET_INVALID",
+            ReportTargetExists => "REPORT_TARGET_EXISTS",
+            ReportWriteFailed => "REPORT_WRITE_FAILED",
         }
     }
 }

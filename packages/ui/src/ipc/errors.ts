@@ -96,6 +96,13 @@ const MESSAGES: Record<string, string> = {
     'Bu bulgu için AI düzeltmesi uygulanamaz (bulgu açık değil veya dosya konumu yok). Durum değişmedi.',
   FINDING_NOT_DECIDABLE:
     'Bu bulgu şu anki durumunda bu kararı kabul etmiyor. Durum değişmedi.',
+  /* --- round 4 (#10 reports) codes from crates/contract ErrorCode --- */
+  REPORT_FORMAT_UNSUPPORTED:
+    'Bu biçim bu sürümde dışa aktarılamıyor. Farklı bir biçim seçip yeniden deneyin.',
+  REPORT_TARGET_INVALID:
+    'Rapor kaydedilemedi: kaydetme konumu geçersiz. Tam bir dosya yolu seçin.',
+  REPORT_TARGET_EXISTS: 'Bu konumda aynı adlı bir dosya zaten var.',
+  REPORT_WRITE_FAILED: 'Rapor kaydedilemedi. Farklı bir konum seçip yeniden deneyin.',
 };
 
 const FALLBACK = 'Beklenmeyen bir hata oluştu. Yeniden deneyin.';
@@ -128,6 +135,27 @@ export function userMessageForError(error: ErrorLike): string {
   if (code.startsWith('KB_HTTP_')) {
     const status = code.slice('KB_HTTP_'.length);
     return `Bilgi tabanı güncellenemedi (kaynak sunucu yanıt vermedi: HTTP ${status}). Son başarılı sürüm kullanılmaya devam ediyor.`;
+  }
+
+  // #09: guard blocks are mapped by cause (test removal/skip, `.only`, binary).
+  if (code === 'FIX_GUARD_BLOCKED' || code === 'GUARD_BLOCKED') {
+    const cause = readDetail(error.details, 'guard_result') ?? readDetail(error.details, 'reason');
+    if (cause === 'blocked_only_directive') {
+      return 'Bu düzenleme testte .only bırakıyor; diğer testler atlanır. Öneri uygulanamaz; .only kaldırıp yeniden deneyin.';
+    }
+    if (cause === 'blocked_binary') {
+      return 'Bu dosya ikili (binary) olduğu için metin olarak düzenlenemez.';
+    }
+    return MESSAGES.FIX_GUARD_BLOCKED as string;
+  }
+
+  // #10: report write failures are mapped by reason (UX G4 error copy).
+  if (code === 'REPORT_WRITE_FAILED') {
+    const reason = readDetail(error.details, 'reason');
+    if (reason === 'permission_denied') return 'Rapor kaydedilemedi: seçilen konuma yazma izni yok.';
+    if (reason === 'not_found') return 'Rapor kaydedilemedi: seçilen klasör bulunamadı.';
+    if (reason === 'disk_full') return 'Rapor kaydedilemedi: disk dolu. Yer açıp yeniden deneyin.';
+    return MESSAGES.REPORT_WRITE_FAILED as string;
   }
 
   return MESSAGES[code] ?? FALLBACK;

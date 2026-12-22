@@ -6,6 +6,10 @@ import {
   FIX_APPROVAL_TITLE,
   FIX_REJECT,
   LEAVE_EXPLANATION,
+  OWN_PROPOSAL_LABEL,
+  OWN_PROPOSAL_SUBMIT_EDIT,
+  OWN_PROPOSAL_TITLE,
+  OWN_EDITOR_TITLE,
 } from '../domain/decisions';
 
 const CRITICAL = 'Güvenli olmayan deserialization (BinaryFormatter)';
@@ -131,5 +135,45 @@ describe('accessibility behaviours (WCAG 2.1 AA subset)', () => {
       LEAVE_EXPLANATION,
     );
     expect(explanation).toHaveAttribute('role', 'status');
+  });
+
+  it('E-19 instruction dialog and B-03 editor: aria-modal, heading focus, focus trap and Esc returns focus to the trigger (#09)', async () => {
+    const mock = createMock();
+    await seedReady(mock, { completedScan: true });
+    const { user } = renderApp(mock, '/security/report');
+    const article = await screen.findByRole('article', { name: CRITICAL });
+    const trigger = within(article).getByRole('button', { name: 'Kendi önerimi uygula' });
+    trigger.focus();
+    await user.click(trigger);
+
+    const dialog = await screen.findByRole('dialog', { name: OWN_PROPOSAL_TITLE });
+    expect(dialog).toHaveAttribute('aria-modal', 'true');
+    const heading = within(dialog).getByRole('heading', { level: 2, name: OWN_PROPOSAL_TITLE });
+    await waitFor(() => expect(heading).toHaveFocus());
+    expect(within(dialog).getByRole('button', { name: OWN_PROPOSAL_SUBMIT_EDIT })).not.toHaveFocus();
+
+    for (let i = 0; i < 10; i += 1) await user.tab();
+    expect(dialog.contains(document.activeElement)).toBe(true);
+
+    // Textarea is labelled and linked to its hint/counter via aria-describedby.
+    const textarea = within(dialog).getByLabelText(OWN_PROPOSAL_LABEL);
+    expect(textarea.getAttribute('aria-describedby')).toContain('own-proposal-hint');
+    expect(textarea.getAttribute('aria-describedby')).toContain('own-proposal-counter');
+
+    // Esc closes E-19 and returns focus to the card trigger.
+    await user.keyboard('{Escape}');
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    await waitFor(() => expect(trigger).toHaveFocus());
+
+    // B-03 editor is also a modal dialog with heading focus.
+    await user.click(trigger);
+    const again = await screen.findByRole('dialog', { name: OWN_PROPOSAL_TITLE });
+    await user.type(within(again).getByLabelText(OWN_PROPOSAL_LABEL), 'System.Text.Json kullan');
+    await user.click(within(again).getByRole('button', { name: OWN_PROPOSAL_SUBMIT_EDIT }));
+    const editor = await screen.findByRole('dialog', { name: OWN_EDITOR_TITLE });
+    expect(editor).toHaveAttribute('aria-modal', 'true');
+    await waitFor(() =>
+      expect(within(editor).getByRole('heading', { level: 2, name: OWN_EDITOR_TITLE })).toHaveFocus(),
+    );
   });
 });

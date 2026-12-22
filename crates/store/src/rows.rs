@@ -891,4 +891,45 @@ pub struct NewSnapshotRow<'a> {
     pub created_at: &'a str,
 }
 
+// ---------------------------------------------------------------------------
+// reports (#10)
+// ---------------------------------------------------------------------------
+
+pub const REPORT_COLUMNS: &str = "id, session_id, format, target_path, bytes, sha256, created_at";
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ReportRow {
+    pub id: String,
+    pub session_id: String,
+    pub format: String,
+    pub target_path: String,
+    pub bytes: u64,
+    pub sha256: String,
+    pub created_at: String,
+}
+
+impl ReportRow {
+    pub fn from_row(row: &Row<'_>) -> rusqlite::Result<Self> {
+        Ok(Self {
+            id: row.get("id")?,
+            session_id: row.get("session_id")?,
+            format: row.get("format")?,
+            target_path: row.get("target_path")?,
+            bytes: row.get::<_, i64>("bytes")?.max(0) as u64,
+            sha256: row.get("sha256")?,
+            created_at: row.get("created_at")?,
+        })
+    }
+}
+
+pub struct NewReportRow<'a> {
+    pub id: &'a str,
+    pub session_id: &'a str,
+    pub format: &'a str,
+    pub target_path: &'a str,
+    pub bytes: u64,
+    pub sha256: &'a str,
+    pub created_at: &'a str,
+}
+
 

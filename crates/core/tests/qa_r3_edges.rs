@@ -275,14 +275,14 @@ fn unknown_ids_and_out_of_scope_modes_fail_cleanly_without_side_effects() {
         assert_eq!(e.code, expected, "method {method}: {e:?}");
     }
 
-    // #09 is out of scope: own_proposal mode is rejected as a param error
+    // #09 is implemented: own_proposal without an instruction is a param error
     // (before any AI connection / provider request).
     let e = err(env.engine.call(
         "fix.prepareAi",
         json!({ "finding_id": f1, "mode": "own_proposal" }),
     ));
     assert_eq!(e.code, ErrorCode::InvalidParams);
-    assert_eq!(e.details.as_ref().unwrap()["field"], "mode");
+    assert_eq!(e.details.as_ref().unwrap()["field"], "instruction");
 
     // A scan.start rescan request from outside is still rejected.
     let e = err(env.engine.call("scan.start", json!({ "kind": "rescan" })));

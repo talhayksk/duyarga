@@ -1,0 +1,161 @@
+//! `reports` repository (#10): exported report records plus the read-only
+//! session snapshot the report crate builds the content model from.
+
+use crate::error::StoreError;
+use crate::repos::scans::SCAN_COLUMNS;
+use crate::repos::{kb, sessions, workspaces};
+use crate::rows::*;
+use rusqlite::{params, Connection, OptionalExtension};
+
+pub fn insert(conn: &Connection, r: &NewReportRow<'_>) -> Result<(), StoreError> {
+    conn.execute(
+        "INSERT INTO reports (id, session_id, format, target_path, bytes, sha256, created_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        params![
+            r.id,
+            r.session_id,
+            r.format,
+            r.target_path,
+            r.bytes as i64,
+            r.sha256,
+            r.created_at,
+        ],
+    )?;
+    Ok(())
+}
+
+pub fn get(conn: &Connection, id: &str) -> Result<Option<ReportRow>, StoreError> {
+    Ok(conn
+        .query_row(
+            &format!("SELECT {REPORT_COLUMNS} FROM reports WHERE id = ?1"),
+            params![id],
+            ReportRow::from_row,
+        )
+        .optional()?)
+}
+
+/// Exported reports of a session, oldest first.
+pub fn for_session(conn: &Connection, session_id: &str) -> Result<Vec<ReportRow>, StoreError> {
+    let mut stmt = conn.prepare(&format!(
+        "SELECT {REPORT_COLUMNS} FROM reports WHERE session_id = ?1 ORDER BY created_at ASC, id ASC"
+    ))?;
+    let rows = stmt.query_map(params![session_id], ReportRow::from_row)?;
+    let mut out = Vec::new();
+    for row in rows {
+        out.push(row?);
+    }
+    Ok(out)
+}
+
+/// Read-only snapshot of everything the evidence report needs for one session
+/// (ticket #10). All ordering is deterministic; no AI context content is read.
+pub struct SessionReportData {
+    pub session: SessionRow,
+    pub workspace: WorkspaceRow,
+    pub scans: Vec<ScanRow>,
+    pub findings: Vec<FindingRow>,
+    pub decisions: Vec<DecisionRow>,
+    pub fixes: Vec<FixRow>,
+    pub approvals: Vec<ApprovalRow>,
+    pub ai_calls: Vec<AiCallRow>,
+    pub snapshots: Vec<SnapshotRow>,
+    pub update_runs: Vec<UpdateRunRow>,
+}
+
+fn query_rows<T>(
+    conn: &Connection,
+    sql: &str,
+    session_id: &str,
+    map: fn(&rusqlite::Row<'_>) -> rusqlite::Result<T>,
+) -> Result<Vec<T>, StoreError> {
+    let mut stmt = conn.prepare(sql)?;
+    let rows = stmt.query_map(params![session_id], map)?;
+    let mut out = Vec::new();
+    for row in rows {
+        out.push(row?);
+    }
+    Ok(out)
+}
+
+pub fn load_session_report(
+    conn: &Connection,
+    session_id: &str,
+) -> Result<Option<SessionReportData>, StoreError> {
+    let Some(session) = sessions::get(conn, session_id)? else {
+        return Ok(None);
+    };
+    let workspace = workspaces::get(conn, &session.workspace_id)?.ok_or_else(|| {
+        StoreError::new(
+            crate::error::StoreErrorKind::NotFound,
+            format!("workspace {} of session {session_id} is missing", session.workspace_id),
+        )
+    })?;
+    let scans = query_rows(
+        conn,
+        &format!("SELECT {SCAN_COLUMNS} FROM scans WHERE session_id = ?1 ORDER BY started_at ASC, id ASC"),
+        session_id,
+        ScanRow::from_row,
+    )?;
+    let findings = query_rows(
+        conn,
+        &format!(
+            "SELECT {FINDING_COLUMNS} FROM findings WHERE session_id = ?1 \
+             ORDER BY CASE severity WHEN 'critical' THEN 5 WHEN 'high' THEN 4 WHEN 'medium' THEN 3 \
+                  WHEN 'low' THEN 2 WHEN 'info' THEN 1 ELSE 0 END DESC, fingerprint ASC, id ASC"
+        ),
+        session_id,
+        FindingRow::from_row,
+    )?;
+    let decisions = query_rows(
+        conn,
+        &format!(
+            "SELECT {DECISION_COLUMNS} FROM finding_decisions WHERE session_id = ?1 \
+             ORDER BY decided_at ASC, id ASC"
+        ),
+        session_id,
+        DecisionRow::from_row,
+    )?;
+    let fixes = query_rows(
+        conn,
+        &format!("SELECT {FIX_COLUMNS} FROM fixes WHERE session_id = ?1 ORDER BY created_at ASC, id ASC"),
+        session_id,
+        FixRow::from_row,
+    )?;
+    let approvals = query_rows(
+        conn,
+        &format!(
+            "SELECT {APPROVAL_COLUMNS} FROM approvals WHERE session_id = ?1 ORDER BY requested_at ASC, id ASC"
+        ),
+        session_id,
+        ApprovalRow::from_row,
+    )?;
+    let ai_calls = query_rows(
+        conn,
+        &format!(
+            "SELECT {AI_CALL_COLUMNS} FROM ai_calls WHERE session_id = ?1 ORDER BY created_at ASC, id ASC"
+        ),
+        session_id,
+        AiCallRow::from_row,
+    )?;
+    let snapshots = query_rows(
+        conn,
+        &format!(
+            "SELECT {SNAPSHOT_COLUMNS} FROM snapshots WHERE session_id = ?1 ORDER BY created_at ASC, id ASC"
+        ),
+        session_id,
+        SnapshotRow::from_row,
+    )?;
+    let update_runs = kb::list_update_runs(conn, 200)?;
+    Ok(Some(SessionReportData {
+        session,
+        workspace,
+        scans,
+        findings,
+        decisions,
+        fixes,
+        approvals,
+        ai_calls,
+        snapshots,
+        update_runs,
+    }))
+}

@@ -177,7 +177,7 @@ fn app_info_and_bootstrap_report_the_documented_initial_state() {
     let (engine, _sink, _dir) = open_engine("bootstrap");
     let info = ok(engine.call("app.info", json!({})));
     assert_eq!(info["contract_version"], 1);
-    assert_eq!(info["db_schema"], 4);
+    assert_eq!(info["db_schema"], 5);
     assert_eq!(info["app_version"], env!("CARGO_PKG_VERSION"));
     assert_eq!(info["platform"], std::env::consts::OS);
 
@@ -1202,6 +1202,7 @@ fn kb_status_and_offline_guarantee() {
         ("wsops", include_str!("../../wsops/Cargo.toml")),
         ("scan", include_str!("../../scan/Cargo.toml")),
         ("fix", include_str!("../../fix/Cargo.toml")),
+        ("report", include_str!("../../report/Cargo.toml")),
         ("core", include_str!("../../core/Cargo.toml")),
         ("app", include_str!("../../app/Cargo.toml")),
         ("kbgen", include_str!("../../kbgen/Cargo.toml")),
@@ -1236,6 +1237,7 @@ fn kb_status_and_offline_guarantee() {
         "crates/scan/src",
         "crates/wsops/src",
         "crates/fix/src",
+        "crates/report/src",
         "crates/store/src",
         "crates/contract/src",
         "crates/kbgen/src",
@@ -1260,6 +1262,7 @@ fn kb_status_and_offline_guarantee() {
         "decision_cmd.rs",
         "fix_cmd.rs",
         "approval_cmd.rs",
+        "report_cmd.rs",
     ];
     for name in core_files {
         let file = root.join("crates/core/src").join(name);

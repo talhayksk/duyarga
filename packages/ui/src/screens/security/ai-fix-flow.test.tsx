@@ -363,7 +363,7 @@ describe('#08 E-21 applying + rescan results', () => {
     expect(mock.getFindingStatus(CRITICAL_ID)).toBe('open');
     expect(mock.getState().fixes[0]!.rescan_outcome).toBe('still_open');
     expect(screen.getByRole('button', { name: E21_INSPECT_NEW })).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: /Kendi önerimi uygula/ })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Kendi önerimi uygula' })).toBeEnabled();
 
     await user.click(screen.getByRole('button', { name: E21_BACK_TO_REPORT }));
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());

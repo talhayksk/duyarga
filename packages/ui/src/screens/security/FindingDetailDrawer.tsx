@@ -30,6 +30,7 @@ export interface FindingDrawerDecisionProps {
   onSolve: (findingId: string) => void;
   onLeave: (findingId: string) => void;
   onAcceptRisk: (findingId: string) => void;
+  onApplyOwn: (findingId: string) => void;
   onUndo: (findingId: string) => void;
 }
 
@@ -85,6 +86,12 @@ function FindingDetailContent({
     }
   }
 
+  function handleApplyOwn() {
+    if (!decision) return;
+    setGuidanceOpen(false);
+    decision.onApplyOwn(finding.finding_id);
+  }
+
   return (
     <>
       <div className={styles.stackSm}>
@@ -117,12 +124,14 @@ function FindingDetailContent({
             onSolve={handleSolve}
             onLeave={() => decision.onLeave(finding.finding_id)}
             onAcceptRisk={() => decision.onAcceptRisk(finding.finding_id)}
+            onApplyOwn={handleApplyOwn}
             onUndo={() => decision.onUndo(finding.finding_id)}
           />
           {!decision.aiConnected && guidanceOpen ? (
             <GuidancePanel
               guidance={finding.fix_guidance}
               onClose={() => setGuidanceOpen(false)}
+              onApplyOwn={handleApplyOwn}
               idPrefix={`drawer-${finding.finding_id}`}
             />
           ) : null}

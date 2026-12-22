@@ -41,9 +41,14 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "decisions_ai_fixes",
         sql: include_str!("../migrations/0004_decisions_ai_fixes.sql"),
     },
+    Migration {
+        version: 5,
+        name: "reports",
+        sql: include_str!("../migrations/0005_reports.sql"),
+    },
 ];
 
-pub const LATEST_SCHEMA_VERSION: u32 = 4;
+pub const LATEST_SCHEMA_VERSION: u32 = 5;
 pub const BACKUP_KEEP: usize = 2;
 
 pub fn latest_version(migrations: &[Migration]) -> u32 {

@@ -18,4 +18,8 @@ guard_result: string, touches_tests: boolean, test_expectation_changed: boolean,
 /**
  * `verified` | `still_open` | `unverified`
  */
-rescan_outcome: string | null, created_at: string, applied_at: string | null, reverted_at: string | null, invalidated_reason: string | null, };
+rescan_outcome: string | null, created_at: string, applied_at: string | null, reverted_at: string | null, invalidated_reason: string | null, 
+/**
+ * Free-text instruction of the "apply my own proposal" flow (#09); null when not applicable.
+ */
+own_proposal_text: string | null, };

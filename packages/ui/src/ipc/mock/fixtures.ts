@@ -1020,6 +1020,11 @@ export function buildFixProposal(
     aiCallId: string;
     createdAt: string;
     testExpectationChange?: boolean;
+    /** `ai_solve` (Çöz) | `ai_own_proposal` (Kendi önerimi uygula + AI), #09. */
+    origin?: 'ai_solve' | 'ai_own_proposal';
+    ownProposalText?: string | null;
+    /** Overrides the canned summary (own-proposal fixes carry the user's instruction). */
+    summary?: string;
   },
 ): FixDetail {
   const path = proposalPath(finding);
@@ -1032,9 +1037,10 @@ export function buildFixProposal(
     finding_id: finding.finding_id,
     ai_call_id: args.aiCallId,
     approval_id: null,
-    origin: 'ai_solve',
+    origin: args.origin ?? 'ai_solve',
     state: 'proposed',
-    summary: finding.fix_guidance?.summary ?? 'Önerilen düzeltme',
+    summary: args.summary ?? finding.fix_guidance?.summary ?? 'Önerilen düzeltme',
+    own_proposal_text: args.ownProposalText ?? null,
     files: [
       {
         path,

@@ -1,0 +1,967 @@
+//! Evidence report content model (#10): one deterministic model built from the
+//! read-only session snapshot (`store::repos::reports::load_session_report`).
+//! Every string coming from session data passes through `mask::redact`; the
+//! model never includes AI context content or any AI key (keys are not in the
+//! database at all).
+
+use crate::error::ReportError;
+use crate::mask::redact;
+use duyarga_contract::commands::{
+    FixFileItem, ReportContent, ReportField, ReportItem, ReportSection, ReportSummary, ReportTable,
+};
+use duyarga_contract::finding::Location;
+use duyarga_contract::vocab::{FindingStatus, Origin, ReportFormat, Severity};
+use duyarga_store::repos::reports::SessionReportData;
+use duyarga_store::rows::{
+    AiCallRow, ApprovalRow, DecisionRow, FindingRow, ScanRow, UpdateRunRow,
+};
+use serde_json::Value;
+use std::collections::BTreeMap;
+
+pub const SECTION_SUMMARY: &str = "summary";
+pub const SECTION_KB_VERSIONS: &str = "kb_versions";
+pub const SECTION_FINDINGS: &str = "findings_decisions";
+pub const SECTION_APPROVALS: &str = "approvals_changes";
+pub const SECTION_RESCANS: &str = "rescans";
+
+/// Sections whose data sources arrive with later modules (#11-#28); they are
+/// omitted until the session actually has such records.
+pub const FUTURE_SECTIONS: &[(&str, &str)] = &[
+    ("package_updates", "Paket güncellemeleri"),
+    ("active_test", "Aktif test"),
+    ("test_results", "Test sonuçları"),
+    ("git_ci", "Git/CI eylemleri"),
+    ("d_events", "D olay özeti"),
+];
+
+pub const REPORT_DISCLAIMER: &str = "Bu rapor cihazınızda oluşturuldu; hiçbir yere otomatik gönderilmez. Sırlar maskelenmiştir; AI anahtarı raporda bulunmaz.";
+
+fn clean(text: &str) -> String {
+    redact(text)
+}
+
+fn opt_clean(value: Option<&str>, empty: &str) -> String {
+    match value.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(v) => clean(v),
+        None => empty.to_string(),
+    }
+}
+
+fn field(label: &str, value: impl Into<String>) -> ReportField {
+    ReportField {
+        label: label.to_string(),
+        value: value.into(),
+    }
+}
+
+fn table(title: &str, columns: &[&str], rows: Vec<Vec<String>>) -> Option<ReportTable> {
+    if rows.is_empty() {
+        return None;
+    }
+    Some(ReportTable {
+        title: title.to_string(),
+        columns: columns.iter().map(|c| c.to_string()).collect(),
+        rows,
+    })
+}
+
+pub fn severity_label(severity: Severity) -> &'static str {
+    match severity {
+        Severity::Critical => "Kritik",
+        Severity::High => "Yüksek",
+        Severity::Medium => "Orta",
+        Severity::Low => "Düşük",
+        Severity::Info => "Bilgi",
+        Severity::Unknown => "Bilinmiyor",
+    }
+}
+
+pub fn status_label(status: FindingStatus) -> &'static str {
+    match status {
+        FindingStatus::Open => "açık",
+        FindingStatus::UntouchedUserDecision => "dokunulmadı (kullanıcı kararı)",
+        FindingStatus::RiskAccepted => "risk kabul edildi",
+        FindingStatus::FixedUnverified => "düzeltildi (doğrulanmadı)",
+        FindingStatus::Verified => "doğrulandı",
+    }
+}
+
+fn origin_label(origin: Origin) -> &'static str {
+    match origin {
+        Origin::Code => "Kod zafiyeti",
+        Origin::Secret => "Gömülü sır",
+        Origin::Dependency => "Zafiyetli bağımlılık",
+        Origin::Active => "Aktif test",
+    }
+}
+
+fn option_label(option: &str) -> &str {
+    match option {
+        "solve" => "Çöz",
+        "leave" => "Öyle kalsın",
+        "apply_own" => "Kendi önerimi uygula",
+        "accept_risk" => "Risk kabul edildi",
+        "clear_decision" => "Kararı geri al",
+        other => other,
+    }
+}
+
+fn outcome_label(outcome: Option<&str>) -> String {
+    match outcome {
+        None => "—".to_string(),
+        Some("not_applicable") => "uygulanamaz".to_string(),
+        Some("applied") => "uygulandı".to_string(),
+        Some("verified") => "doğrulandı".to_string(),
+        Some("still_open") => "hâlâ açık".to_string(),
+        Some("unverified") => "doğrulanamadı".to_string(),
+        Some("reverted") => "geri alındı".to_string(),
+        Some(other) => clean(other),
+    }
+}
+
+fn scan_kind_label(kind: &str) -> &str {
+    match kind {
+        "passive" => "pasif",
+        "rescan" => "yeniden tarama",
+        other => other,
+    }
+}
+
+fn scan_status_label(status: &str) -> &str {
+    match status {
+        "running" => "sürüyor",
+        "completed" => "tamamlandı",
+        "cancelled" => "iptal edildi",
+        "failed" => "başarısız",
+        "interrupted" => "kesildi",
+        other => other,
+    }
+}
+
+fn fix_origin_label(origin: &str) -> &str {
+    match origin {
+        "ai_solve" => "AI çözüm önerisi",
+        "ai_own_proposal" => "AI (kendi önerim)",
+        "user_edited" => "Kullanıcı düzenlemesi",
+        "ai_test_fix" => "AI test düzeltmesi",
+        "ai_update_fix" => "AI güncelleme düzeltmesi",
+        other => other,
+    }
+}
+
+fn fix_state_label(state: &str) -> &str {
+    match state {
+        "proposed" => "önerildi",
+        "rejected" => "reddedildi",
+        "invalidated" => "geçersiz",
+        "applied" => "uygulandı",
+        "failed" => "başarısız",
+        "reverted" => "geri alındı",
+        other => other,
+    }
+}
+
+fn rescan_outcome_label(outcome: &str) -> &str {
+    match outcome {
+        "verified" => "doğrulandı",
+        "still_open" => "hâlâ açık",
+        "unverified" => "doğrulanamadı",
+        other => other,
+    }
+}
+
+fn approval_status_label(status: &str) -> &str {
+    match status {
+        "pending" => "bekliyor",
+        "approved" => "onaylandı",
+        "rejected" => "reddedildi",
+        "invalidated" => "geçersiz",
+        "executed" => "uygulandı",
+        "failed" => "başarısız",
+        "cancelled" => "iptal edildi",
+        other => other,
+    }
+}
+
+fn approval_kind_label(kind: &str) -> &str {
+    match kind {
+        "fix_apply" => "Düzeltmeyi uygula",
+        "test_fix_apply" => "Test düzeltmesini uygula",
+        "test_generate_write" => "Test dosyası yazma",
+        "package_update" => "Paket güncellemesi",
+        "active_test_run" => "Aktif test çalıştırması",
+        "commit" => "Commit",
+        "push" => "Push",
+        "pr_create" => "PR oluşturma",
+        "auto_plan_step" => "Otomatik plan adımı",
+        "d_activate" => "D etkinleştirme",
+        "d_extension_activate" => "Eklenti etkinleştirme",
+        other => other,
+    }
+}
+
+fn ai_purpose_label(purpose: &str) -> &str {
+    match purpose {
+        "finding_fix" => "Çöz (diff önerisi)",
+        "own_proposal_to_diff" => "Kendi önerimi uygula (diff'e çevirme)",
+        "key_verify" => "Anahtar doğrulama",
+        "test_generate" => "Test üretimi",
+        "test_fix" => "Test düzeltmesi",
+        "update_error_fix" => "Güncelleme hata düzeltmesi",
+        other => other,
+    }
+}
+
+fn ai_status_label(status: &str) -> &str {
+    match status {
+        "awaiting_approval" => "bağlam onayı bekliyor",
+        "approved" => "onaylandı",
+        "denied" => "reddedildi",
+        "sent" => "gönderildi",
+        "succeeded" => "tamamlandı",
+        "failed" => "başarısız",
+        "cancelled" => "iptal edildi",
+        "timeout" => "zaman aşımı",
+        other => other,
+    }
+}
+
+fn update_kind_label(kind: &str) -> &str {
+    match kind {
+        "kb" => "bilgi tabanı",
+        "rule_pack" => "kural paketi",
+        "version_metadata" => "sürüm meta verisi",
+        "app" => "uygulama",
+        other => other,
+    }
+}
+
+fn update_status_label(status: &str) -> &str {
+    match status {
+        "running" => "sürüyor",
+        "succeeded" => "başarılı",
+        "failed" => "başarısız",
+        "no_update" => "güncelleme yok",
+        "offline" => "çevrimdışı",
+        other => other,
+    }
+}
+
+fn rule_versions_text(raw: &str) -> String {
+    match serde_json::from_str::<BTreeMap<String, String>>(raw) {
+        Ok(map) if !map.is_empty() => map
+            .iter()
+            .map(|(pack, version)| format!("{pack} {version}"))
+            .collect::<Vec<_>>()
+            .join(", "),
+        _ => "—".to_string(),
+    }
+}
+
+fn location_text(row: &FindingRow) -> String {
+    match serde_json::from_str::<Location>(&row.location_json) {
+        Ok(Location::File {
+            file,
+            start_line,
+            end_line,
+            ..
+        }) => {
+            if start_line == end_line {
+                format!("{}:{start_line}", clean(&file))
+            } else {
+                format!("{}:{start_line}-{end_line}", clean(&file))
+            }
+        }
+        Ok(Location::Package {
+            package,
+            ecosystem,
+            version,
+        }) => format!("{}@{} ({})", clean(&package), clean(&version), clean(&ecosystem)),
+        Err(_) => opt_clean(row.file_path.as_deref(), "—"),
+    }
+}
+
+fn parse_fix_files(raw: &str) -> Vec<FixFileItem> {
+    serde_json::from_str(raw).unwrap_or_default()
+}
+
+fn parse_fix_diff(raw: &str) -> (String, Option<String>) {
+    let value: Value = serde_json::from_str(raw).unwrap_or(Value::Null);
+    let summary = value
+        .get("summary")
+        .and_then(|v| v.as_str())
+        .unwrap_or_default()
+        .to_string();
+    let own = value
+        .get("own_proposal_text")
+        .and_then(|v| v.as_str())
+        .map(|s| s.to_string());
+    (summary, own)
+}
+
+/// `2026-12-22T14:18:05.123Z` -> `2026-12-22-1418`.
+fn compact_timestamp(generated_at: &str) -> String {
+    let bytes = generated_at.as_bytes();
+    if bytes.len() >= 16 && bytes[10] == b'T' {
+        let date = &generated_at[..10];
+        let time: String = generated_at[11..].chars().take(5).collect();
+        let time = time.replace(':', "");
+        if time.len() == 4 {
+            return format!("{date}-{time}");
+        }
+    }
+    let sanitized: String = generated_at
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .collect();
+    sanitized.trim_matches('-').to_string()
+}
+
+/// Lowercase ASCII slug of the workspace name (Turkish letters transliterated).
+pub fn slugify(name: &str) -> String {
+    let mut out = String::new();
+    for ch in name.chars() {
+        let mapped: Option<char> = match ch {
+            'ç' | 'Ç' => Some('c'),
+            'ğ' | 'Ğ' => Some('g'),
+            'ı' | 'İ' | 'i' | 'I' => Some('i'),
+            'ö' | 'Ö' => Some('o'),
+            'ş' | 'Ş' => Some('s'),
+            'ü' | 'Ü' => Some('u'),
+            c if c.is_ascii_alphanumeric() => Some(c.to_ascii_lowercase()),
+            _ => None,
+        };
+        if let Some(c) = mapped {
+            out.push(c);
+        }
+    }
+    if out.is_empty() {
+        "oturum".to_string()
+    } else {
+        out
+    }
+}
+
+/// Suggested file name stem: `duyarga-kanit-raporu-<tarih>-<saat>-<klasor>`.
+pub fn suggested_file_stem(generated_at: &str, workspace_name: &str) -> String {
+    format!(
+        "duyarga-kanit-raporu-{}-{}",
+        compact_timestamp(generated_at),
+        slugify(workspace_name)
+    )
+}
+
+fn findings_counts(findings: &[FindingRow]) -> BTreeMap<String, u32> {
+    let mut by_status: BTreeMap<String, u32> = FindingStatus::ALL
+        .iter()
+        .map(|s| (s.as_str().to_string(), 0))
+        .collect();
+    for f in findings {
+        *by_status.entry(f.status.as_str().to_string()).or_insert(0) += 1;
+    }
+    by_status
+}
+
+fn summary_section(data: &SessionReportData, generated_at: &str, counts: &BTreeMap<String, u32>) -> ReportSection {
+    let session = &data.session;
+    let scans_total = data.scans.len();
+    let passive = data
+        .scans
+        .iter()
+        .filter(|s| s.kind.as_str() == "passive")
+        .count();
+    let rescans = scans_total - passive;
+    let applied = data.fixes.iter().filter(|f| f.applied_at.is_some()).count();
+    let reverted = data.fixes.iter().filter(|f| f.state == "reverted").count();
+    let verified = data
+        .fixes
+        .iter()
+        .filter(|f| f.rescan_outcome.as_deref() == Some("verified"))
+        .count();
+    let status_distribution = FindingStatus::UI_ORDER
+        .iter()
+        .map(|s| format!("{}: {}", status_label(*s), counts.get(s.as_str()).copied().unwrap_or(0)))
+        .collect::<Vec<_>>()
+        .join(" · ");
+    let session_status = match session.status.as_str() {
+        "active" => "etkin",
+        "completed" => "tamamlandı",
+        "cancelled" => "iptal edildi",
+        "interrupted" => "kesildi",
+        other => other,
+    };
+    let session_item = ReportItem {
+        title: "Oturum".to_string(),
+        fields: vec![
+            field("Oturum", clean(&session.title)),
+            field("Çalışma klasörü", clean(&data.workspace.name)),
+            field("Çalışma klasörü yolu", clean(&data.workspace.path)),
+            field("Oturum kimliği", clean(&session.id)),
+            field("Başlangıç", clean(&session.started_at)),
+            field("Durum", session_status),
+            field("Uygulama sürümü", clean(&session.app_version)),
+            field("Rapor oluşturma zamanı", clean(generated_at)),
+        ],
+        body: None,
+    };
+    let counts_item = ReportItem {
+        title: "Tarama ve bulgular".to_string(),
+        fields: vec![
+            field(
+                "Tarama",
+                format!("{scans_total} ({passive} pasif, {rescans} yeniden tarama)"),
+            ),
+            field("Bulgu toplamı", data.findings.len().to_string()),
+            field("Durum dağılımı", status_distribution),
+            field("Karar sayısı", data.decisions.len().to_string()),
+            field("Uygulanan değişiklik", applied.to_string()),
+            field("Geri alınan değişiklik", reverted.to_string()),
+            field("Doğrulanan yeniden tarama", verified.to_string()),
+        ],
+        body: None,
+    };
+    let note_item = ReportItem {
+        title: "Not".to_string(),
+        fields: Vec::new(),
+        body: Some(REPORT_DISCLAIMER.to_string()),
+    };
+    ReportSection {
+        key: SECTION_SUMMARY.to_string(),
+        title: "Özet".to_string(),
+        items: vec![session_item, counts_item, note_item],
+        tables: Vec::new(),
+    }
+}
+
+fn kb_versions_section(data: &SessionReportData) -> Option<ReportSection> {
+    if data.scans.is_empty() && data.session.kb_snapshot_version.is_none() {
+        return None;
+    }
+    let mut tables = Vec::new();
+    let scan_rows: Vec<Vec<String>> = data
+        .scans
+        .iter()
+        .enumerate()
+        .map(|(i, scan)| {
+            vec![
+                format!("Tarama {} ({})", i + 1, scan_kind_label(scan.kind.as_str())),
+                scan_status_label(scan.status.as_str()).to_string(),
+                clean(&scan.started_at),
+                clean(&scan.kb_snapshot_version),
+                rule_versions_text(&scan.rule_pack_versions_json),
+            ]
+        })
+        .collect();
+    if let Some(t) = table(
+        "Tarama sürümleri",
+        &["Tarama", "Durum", "Başlangıç", "Bilgi tabanı sürümü", "Kural paketi sürümleri"],
+        scan_rows,
+    ) {
+        tables.push(t);
+    }
+    let session_versions = data
+        .session
+        .rule_pack_versions_json
+        .as_deref()
+        .map(rule_versions_text)
+        .unwrap_or_else(|| "—".to_string());
+    let session_item = ReportItem {
+        title: "Oturum sürümleri".to_string(),
+        fields: vec![
+            field(
+                "Bilgi tabanı sürümü",
+                opt_clean(data.session.kb_snapshot_version.as_deref(), "—"),
+            ),
+            field("Kural paketleri", session_versions),
+        ],
+        body: None,
+    };
+    let mut runs: Vec<&UpdateRunRow> = data.update_runs.iter().collect();
+    runs.sort_by(|a, b| a.started_at.cmp(&b.started_at).then_with(|| a.id.cmp(&b.id)));
+    let run_rows: Vec<Vec<String>> = runs
+        .iter()
+        .map(|r| {
+            let error = match (&r.error_code, &r.error_message) {
+                (Some(code), Some(msg)) => format!("{code}: {}", clean(msg)),
+                (Some(code), None) => code.clone(),
+                (None, Some(msg)) => clean(msg),
+                (None, None) => "—".to_string(),
+            };
+            vec![
+                update_kind_label(&r.kind).to_string(),
+                match r.trigger.as_str() {
+                    "auto" => "otomatik".to_string(),
+                    "manual" => "elle".to_string(),
+                    other => other.to_string(),
+                },
+                update_status_label(&r.status).to_string(),
+                clean(&r.started_at),
+                opt_clean(r.finished_at.as_deref(), "—"),
+                opt_clean(r.from_version.as_deref(), "—"),
+                opt_clean(r.to_version.as_deref(), "—"),
+                opt_clean(r.source.as_deref(), "—"),
+                error,
+            ]
+        })
+        .collect();
+    if let Some(t) = table(
+        "Bilgi tabanı güncellemeleri",
+        &["Tür", "Tetikleyici", "Durum", "Başlangıç", "Bitiş", "Önceki sürüm", "Yeni sürüm", "Kaynak", "Hata"],
+        run_rows,
+    ) {
+        tables.push(t);
+    }
+    Some(ReportSection {
+        key: SECTION_KB_VERSIONS.to_string(),
+        title: "Bilgi tabanı ve kural sürümleri".to_string(),
+        items: vec![session_item],
+        tables,
+    })
+}
+
+fn findings_section(data: &SessionReportData) -> Option<ReportSection> {
+    if data.findings.is_empty() && data.decisions.is_empty() {
+        return None;
+    }
+    let titles: BTreeMap<&str, &str> = data
+        .findings
+        .iter()
+        .map(|f| (f.id.as_str(), f.title.as_str()))
+        .collect();
+    let mut tables = Vec::new();
+    let finding_rows: Vec<Vec<String>> = data
+        .findings
+        .iter()
+        .map(|f| {
+            let mut status = status_label(f.status).to_string();
+            if let Some(note) = f.status_note.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                status.push_str(" — ");
+                status.push_str(&clean(note));
+            }
+            vec![
+                severity_label(f.severity).to_string(),
+                status,
+                clean(&f.title),
+                opt_clean(f.rule_id.as_deref(), "—"),
+                opt_clean(f.cwe_id.as_deref(), "—"),
+                origin_label(f.origin).to_string(),
+                location_text(f),
+                opt_clean(f.snippet_masked.as_deref(), "—"),
+            ]
+        })
+        .collect();
+    if let Some(t) = table(
+        "Bulgular",
+        &["Önem", "Durum", "Başlık", "Kural", "CWE", "Sınıf", "Konum", "Kanıt (maskeli)"],
+        finding_rows,
+    ) {
+        tables.push(t);
+    }
+    let decision_rows = decision_table_rows(data, &titles);
+    if let Some(t) = table(
+        "Kararlar",
+        &["Zaman", "Kim", "Bulgu", "Seçenek", "Kendi önerisi", "Sonuç", "Durum değişimi", "Not"],
+        decision_rows,
+    ) {
+        tables.push(t);
+    }
+    Some(ReportSection {
+        key: SECTION_FINDINGS.to_string(),
+        title: "Bulgular ve kararlar".to_string(),
+        items: Vec::new(),
+        tables,
+    })
+}
+
+fn decision_table_rows(data: &SessionReportData, titles: &BTreeMap<&str, &str>) -> Vec<Vec<String>> {
+    data.decisions
+        .iter()
+        .map(|d: &DecisionRow| {
+            let finding = match titles.get(d.finding_id.as_str()) {
+                Some(title) => clean(title),
+                None => clean(&d.finding_id),
+            };
+            vec![
+                clean(&d.decided_at),
+                clean(&d.decided_by),
+                finding,
+                option_label(&d.option).to_string(),
+                opt_clean(d.own_proposal_text.as_deref(), "—"),
+                outcome_label(d.outcome.as_deref()),
+                format!(
+                    "{} → {}",
+                    status_label(d.status_before),
+                    status_label(d.status_after)
+                ),
+                opt_clean(d.user_note.as_deref(), "—"),
+            ]
+        })
+        .collect()
+}
+
+fn approvals_section(data: &SessionReportData) -> Option<ReportSection> {
+    if data.fixes.is_empty() && data.approvals.is_empty() && data.ai_calls.is_empty() {
+        return None;
+    }
+    let titles: BTreeMap<&str, &str> = data
+        .findings
+        .iter()
+        .map(|f| (f.id.as_str(), f.title.as_str()))
+        .collect();
+    let approvals_by_id: BTreeMap<&str, &ApprovalRow> =
+        data.approvals.iter().map(|a| (a.id.as_str(), a)).collect();
+    let mut items: Vec<ReportItem> = Vec::new();
+    for fix in &data.fixes {
+        let (summary, own_text) = parse_fix_diff(&fix.diff_json);
+        let files = parse_fix_files(&fix.files_json);
+        let finding_label = fix
+            .finding_id
+            .as_deref()
+            .map(|id| match titles.get(id) {
+                Some(title) => clean(title),
+                None => clean(id),
+            })
+            .unwrap_or_else(|| "—".to_string());
+        let files_text = if files.is_empty() {
+            "—".to_string()
+        } else {
+            files
+                .iter()
+                .map(|f| {
+                    format!(
+                        "{} (+{} / -{}){}",
+                        clean(&f.path),
+                        f.added,
+                        f.removed,
+                        if f.is_test_file { " (test dosyası)" } else { "" }
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        let approval_text = match &fix.approval_id {
+            Some(id) => match approvals_by_id.get(id.as_str()) {
+                Some(a) => format!("{} ({})", approval_status_label(&a.status), clean(id)),
+                None => format!("— ({})", clean(id)),
+            },
+            None => "—".to_string(),
+        };
+        let mut fields = vec![
+            field("Bulgu", finding_label),
+            field("Kaynak", fix_origin_label(&fix.origin)),
+            field("Durum", fix_state_label(&fix.state)),
+            field("Özet", opt_clean(Some(summary.as_str()), "—")),
+            field("Dosyalar", files_text),
+            field("Guard", clean(&fix.guard_result)),
+            field(
+                "Test beklentisi değişikliği",
+                if fix.test_expectation_changed { "var" } else { "yok" },
+            ),
+            field("Onay", approval_text),
+            field("Geri dönüş noktası", opt_clean(fix.snapshot_id.as_deref(), "—")),
+            field("Oluşturma", clean(&fix.created_at)),
+            field("Uygulanma", opt_clean(fix.applied_at.as_deref(), "—")),
+            field("Geri alma", opt_clean(fix.reverted_at.as_deref(), "—")),
+        ];
+        if let Some(reason) = fix.invalidated_reason.as_deref() {
+            fields.push(field("Geçersizleşme nedeni", clean(reason)));
+        }
+        if let Some(text) = own_text.as_deref() {
+            fields.push(field("Kendi öneri metni", clean(text)));
+        }
+        let body = if files.iter().any(|f| !f.diff.trim().is_empty()) {
+            Some(
+                files
+                    .iter()
+                    .filter(|f| !f.diff.trim().is_empty())
+                    .map(|f| format!("Dosya: {}\n{}", clean(&f.path), clean(f.diff.trim_end())))
+                    .collect::<Vec<_>>()
+                    .join("\n\n"),
+            )
+        } else {
+            None
+        };
+        items.push(ReportItem {
+            title: format!(
+                "Düzeltme {} — {}",
+                clean(&fix.id),
+                fix_state_label(&fix.state)
+            ),
+            fields,
+            body,
+        });
+    }
+    let mut tables = Vec::new();
+    let approval_rows: Vec<Vec<String>> = data
+        .approvals
+        .iter()
+        .map(|a| {
+            let result_text = match a.result_json.as_deref().and_then(|raw| serde_json::from_str::<Value>(raw).ok()) {
+                Some(value) => {
+                    let mut parts = Vec::new();
+                    if let Some(outcome) = value.get("rescan_outcome").and_then(|v| v.as_str()) {
+                        parts.push(format!("yeniden tarama: {}", rescan_outcome_label(outcome)));
+                    }
+                    if let Some(status) = value.get("finding_status").and_then(|v| v.as_str()) {
+                        let label = status
+                            .parse::<FindingStatus>()
+                            .map(status_label)
+                            .unwrap_or(status);
+                        parts.push(format!("bulgu: {label}"));
+                    }
+                    if let Some(err) = value.get("error").and_then(|v| v.as_str()) {
+                        parts.push(format!("hata: {}", clean(err)));
+                    }
+                    if parts.is_empty() {
+                        "—".to_string()
+                    } else {
+                        parts.join("; ")
+                    }
+                }
+                None => "—".to_string(),
+            };
+            vec![
+                clean(&a.id),
+                approval_kind_label(&a.kind).to_string(),
+                format!("{} ({})", clean(&a.subject_id), clean(&a.subject_type)),
+                approval_status_label(&a.status).to_string(),
+                clean(&a.requested_at),
+                opt_clean(a.decided_at.as_deref(), "—"),
+                opt_clean(a.decided_by.as_deref(), "—"),
+                opt_clean(a.executed_at.as_deref(), "—"),
+                opt_clean(a.invalidated_reason.as_deref(), "—"),
+                result_text,
+            ]
+        })
+        .collect();
+    if let Some(t) = table(
+        "Onaylar",
+        &["Onay", "Tür", "Konu", "Durum", "İstenme", "Karar zamanı", "Karar veren", "Uygulanma", "Neden", "Sonuç"],
+        approval_rows,
+    ) {
+        tables.push(t);
+    }
+    let ai_rows: Vec<Vec<String>> = data
+        .ai_calls
+        .iter()
+        .map(|c: &AiCallRow| {
+            vec![
+                ai_purpose_label(&c.purpose).to_string(),
+                clean(&c.provider),
+                clean(&c.model),
+                ai_status_label(&c.status).to_string(),
+                opt_clean(c.decided_by.as_deref(), "—"),
+                clean(&c.created_at),
+                opt_clean(c.finished_at.as_deref(), "—"),
+                opt_clean(c.error_code.as_deref(), "—"),
+            ]
+        })
+        .collect();
+    if let Some(t) = table(
+        "AI çağrıları",
+        &["Amaç", "Sağlayıcı", "Model", "Durum", "Karar veren", "Oluşturma", "Bitiş", "Hata kodu"],
+        ai_rows,
+    ) {
+        tables.push(t);
+    }
+    Some(ReportSection {
+        key: SECTION_APPROVALS.to_string(),
+        title: "Onaylar ve değişiklikler".to_string(),
+        items,
+        tables,
+    })
+}
+
+fn rescans_section(data: &SessionReportData) -> Option<ReportSection> {
+    let has_rescan = data
+        .fixes
+        .iter()
+        .any(|f| f.rescan_scan_id.is_some() || f.rescan_outcome.is_some())
+        || data.scans.iter().any(|s| s.kind.as_str() == "rescan");
+    if !has_rescan {
+        return None;
+    }
+    let titles: BTreeMap<&str, &str> = data
+        .findings
+        .iter()
+        .map(|f| (f.id.as_str(), f.title.as_str()))
+        .collect();
+    let finding_status: BTreeMap<&str, FindingStatus> =
+        data.findings.iter().map(|f| (f.id.as_str(), f.status)).collect();
+    let scan_label: BTreeMap<&str, String> = data
+        .scans
+        .iter()
+        .enumerate()
+        .map(|(i, s)| {
+            (
+                s.id.as_str(),
+                format!("Tarama {} ({})", i + 1, scan_kind_label(s.kind.as_str())),
+            )
+        })
+        .collect();
+    let scans_by_id: BTreeMap<&str, &ScanRow> = data.scans.iter().map(|s| (s.id.as_str(), s)).collect();
+    let mut rows: Vec<Vec<String>> = Vec::new();
+    let mut referenced_scans: Vec<&str> = Vec::new();
+    for fix in &data.fixes {
+        if fix.rescan_scan_id.is_none() && fix.rescan_outcome.is_none() {
+            continue;
+        }
+        let (summary, _) = parse_fix_diff(&fix.diff_json);
+        let finding_label = fix
+            .finding_id
+            .as_deref()
+            .map(|id| match titles.get(id) {
+                Some(title) => clean(title),
+                None => clean(id),
+            })
+            .unwrap_or_else(|| "—".to_string());
+        let finding_state = fix
+            .finding_id
+            .as_deref()
+            .and_then(|id| finding_status.get(id))
+            .map(|s| status_label(*s).to_string())
+            .unwrap_or_else(|| "—".to_string());
+        let scan_text = match fix.rescan_scan_id.as_deref() {
+            Some(id) => {
+                referenced_scans.push(id);
+                scan_label.get(id).cloned().unwrap_or_else(|| clean(id))
+            }
+            None => "—".to_string(),
+        };
+        let time = fix
+            .rescan_scan_id
+            .as_deref()
+            .and_then(|id| scans_by_id.get(id))
+            .and_then(|s| s.finished_at.as_deref())
+            .map(clean)
+            .unwrap_or_else(|| "—".to_string());
+        rows.push(vec![
+            finding_label,
+            opt_clean(Some(summary.as_str()), &clean(&fix.id)),
+            fix_origin_label(&fix.origin).to_string(),
+            scan_text,
+            fix.rescan_outcome
+                .as_deref()
+                .map(rescan_outcome_label)
+                .unwrap_or("—")
+                .to_string(),
+            finding_state,
+            time,
+        ]);
+    }
+    for scan in &data.scans {
+        if scan.kind.as_str() != "rescan" || referenced_scans.contains(&scan.id.as_str()) {
+            continue;
+        }
+        rows.push(vec![
+            "—".to_string(),
+            "—".to_string(),
+            "—".to_string(),
+            scan_label.get(scan.id.as_str()).cloned().unwrap_or_else(|| clean(&scan.id)),
+            "—".to_string(),
+            "—".to_string(),
+            opt_clean(scan.finished_at.as_deref(), "—"),
+        ]);
+    }
+    let tables = table(
+        "Yeniden tarama doğrulamaları",
+        &["Bulgu", "Düzeltme", "Kaynak", "Yeniden tarama", "Doğrulama sonucu", "Güncel bulgu durumu", "Zaman"],
+        rows,
+    )
+    .into_iter()
+    .collect();
+    Some(ReportSection {
+        key: SECTION_RESCANS.to_string(),
+        title: "Yeniden tarama doğrulamaları".to_string(),
+        items: Vec::new(),
+        tables,
+    })
+}
+
+/// Builds the single report content model for one session.
+pub fn build_content(
+    data: &SessionReportData,
+    generated_at: &str,
+) -> Result<ReportContent, ReportError> {
+    let counts = findings_counts(&data.findings);
+    let mut sections: Vec<ReportSection> = Vec::new();
+    let mut included: Vec<String> = Vec::new();
+    let mut omitted: Vec<String> = Vec::new();
+
+    sections.push(summary_section(data, generated_at, &counts));
+    included.push(SECTION_SUMMARY.to_string());
+
+    let candidates: [(&str, Option<ReportSection>); 4] = [
+        (SECTION_KB_VERSIONS, kb_versions_section(data)),
+        (SECTION_FINDINGS, findings_section(data)),
+        (SECTION_APPROVALS, approvals_section(data)),
+        (SECTION_RESCANS, rescans_section(data)),
+    ];
+    for (key, section) in candidates {
+        match section {
+            Some(section) => {
+                included.push(key.to_string());
+                sections.push(section);
+            }
+            None => omitted.push(key.to_string()),
+        }
+    }
+    for (key, _) in FUTURE_SECTIONS {
+        omitted.push((*key).to_string());
+    }
+
+    let summary = ReportSummary {
+        findings_total: data.findings.len() as u32,
+        findings_by_status: counts,
+        decisions_total: data.decisions.len() as u32,
+        applied_changes: data.fixes.iter().filter(|f| f.applied_at.is_some()).count() as u32,
+        rescans_verified: data
+            .fixes
+            .iter()
+            .filter(|f| f.rescan_outcome.as_deref() == Some("verified"))
+            .count() as u32,
+        rescans_still_open: data
+            .fixes
+            .iter()
+            .filter(|f| f.rescan_outcome.as_deref() == Some("still_open"))
+            .count() as u32,
+        rescans_unverified: data
+            .fixes
+            .iter()
+            .filter(|f| f.rescan_outcome.as_deref() == Some("unverified"))
+            .count() as u32,
+        included_sections: included,
+        omitted_sections: omitted,
+    };
+    Ok(ReportContent {
+        session_id: clean(&data.session.id),
+        session_title: clean(&data.session.title),
+        workspace_name: clean(&data.workspace.name),
+        generated_at: clean(generated_at),
+        suggested_file_name: suggested_file_stem(generated_at, &data.workspace.name),
+        sections,
+        summary,
+    })
+}
+
+/// Formats available in this build: HTML and Markdown; PDF is not shipped.
+pub fn format_statuses() -> Vec<duyarga_contract::commands::ReportFormatStatus> {
+    use duyarga_contract::commands::ReportFormatStatus;
+    vec![
+        ReportFormatStatus {
+            format: ReportFormat::Pdf,
+            supported: false,
+            reason_code: Some("pdf_not_supported_in_build".to_string()),
+        },
+        ReportFormatStatus {
+            format: ReportFormat::Html,
+            supported: true,
+            reason_code: None,
+        },
+        ReportFormatStatus {
+            format: ReportFormat::Markdown,
+            supported: true,
+            reason_code: None,
+        },
+    ]
+}

@@ -8,6 +8,7 @@ members = [
   "crates/scan",
   "crates/ai",
   "crates/fix",
+  "crates/report",
   "crates/core",
   "crates/kbgen",
   "crates/app",

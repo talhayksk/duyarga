@@ -53,7 +53,17 @@ import type {
   FixPrepareAiResult,
   FixPrepareApplyParams,
   FixPrepareApplyResult,
+  FixPrepareUserDiffParams,
   FixUpdatedEvent,
+  ReportContent,
+  ReportExportResult,
+  ReportField,
+  ReportFormat,
+  ReportFormatStatus,
+  ReportPreviewResult,
+  ReportSection,
+  ReportsExportParams,
+  ReportsPreviewParams,
   IpcErrorPayload,
   IpcRequest,
   IpcResponse,
@@ -86,6 +96,21 @@ import type {
   WorkspaceSetActiveParams,
 } from '../contract';
 import { EVENTS, PRIVACY_TEXT_ID, PRIVACY_TEXT_VERSION } from '../contract';
+import {
+  buildReportFileStem,
+  fileNameFromPath,
+  REPORT_FORMATS,
+  reportFormatLabel,
+} from '../../domain/report';
+import { formatDateTime } from '../../domain/format';
+import {
+  FINDING_STATUS_LABELS,
+  FINDING_STATUS_ORDER,
+  SEVERITY_LABELS,
+  formatFindingLocation,
+} from '../../domain/labels';
+import { decisionOptionLabel } from '../../domain/decisions';
+import { FIX_STATE_LABELS, fixationOutcomeLabel } from '../adapters';
 import { SCAN_TOTAL_STEPS, type ScanStepKey } from '../../domain/scanProgress';
 import {
   compareFindings,
@@ -185,6 +210,8 @@ interface MockAiCall {
   not_sent: string[];
   created_at: string;
   decided_at: string | null;
+  /** Trimmed instruction for `mode:'own_proposal'` (#09); null for `solve`. */
+  instruction: string | null;
 }
 
 interface MockFix {
@@ -302,6 +329,24 @@ export class MockTransport {
   private rescanOutcomeQueue: RescanOutcome[] = [];
   private runningRescan: RunningRescan | null = null;
   private rescanTimer: ReturnType<typeof setInterval> | null = null;
+
+  /* Round 4 (#10) state: evidence report exports + simulated file system + format support. */
+  private reportExports: ReportExportResult[] = [];
+  private reportFiles = new Map<string, string>();
+  private reportSeq = 0;
+  /**
+   * Mirrors BE `duyarga_report::format_statuses()`: this build ships HTML and
+   * Markdown; PDF is reported unsupported with a reason code (a build with a
+   * platform print path can flip it via `setReportFormatSupport`).
+   */
+  private reportFormatSupport: Record<
+    ReportFormat,
+    { supported: boolean; reasonCode: string | null }
+  > = {
+    pdf: { supported: false, reasonCode: 'pdf_not_supported_in_build' },
+    html: { supported: true, reasonCode: null },
+    markdown: { supported: true, reasonCode: null },
+  };
 
   private readonly gates = new Map<string, Array<Promise<void>>>();
   private readonly failures = new Map<string, IpcErrorPayload[]>();
@@ -555,6 +600,17 @@ export class MockTransport {
     this.nextFixTestExpectationChange = value;
   }
 
+  /**
+   * Simulates the BE `reports.preview` format status (#10): e.g. PDF can be
+   * reported unsupported with a reason code, disabling the option in E-12.
+   */
+  setReportFormatSupport(format: ReportFormat, supported: boolean, reasonCode?: string): void {
+    this.reportFormatSupport[format] = {
+      supported,
+      reasonCode: supported ? null : (reasonCode ?? 'format_not_supported'),
+    };
+  }
+
   /** Emits one rescan progress frame; finishes the rescan after the last frame. */
   advanceRescan(): void {
     const rescan = this.runningRescan;
@@ -641,6 +697,8 @@ export class MockTransport {
     aiCalls: Array<{ ai_call_id: string; status: string; fix_id: string | null }>;
     fixes: FixDetail[];
     approvals: Array<{ approval_id: string; status: string; fix_id: string }>;
+    reportExports: ReportExportResult[];
+    reportFiles: string[];
   } {
     const findingsCounts: Record<string, number> = {};
     for (const [id, list] of this.sessions.entries()) findingsCounts[id] = list.length;
@@ -675,6 +733,8 @@ export class MockTransport {
         status: a.status,
         fix_id: a.subject_id,
       })),
+      reportExports: clone(this.reportExports),
+      reportFiles: [...this.reportFiles.keys()],
     };
   }
 
@@ -751,6 +811,12 @@ export class MockTransport {
         return this.rejectFix(params as unknown as FixIdParams);
       case 'fix.revert':
         return this.revertFix(params as unknown as FixIdParams);
+      case 'fix.prepareUserDiff':
+        return this.prepareUserDiff(params as unknown as FixPrepareUserDiffParams);
+      case 'reports.preview':
+        return this.reportsPreview(params as unknown as ReportsPreviewParams);
+      case 'reports.export':
+        return this.reportsExport(params as unknown as ReportsExportParams);
       case 'approvals.get':
         return this.getApproval(params as unknown as ApprovalsGetParams);
       case 'approvals.decide':
@@ -1166,7 +1232,7 @@ export class MockTransport {
     if (existing && this.sessions.has(existing)) return existing;
     const seq = this.sessionSeq;
     this.sessionSeq += 1;
-    const id = seq === 0 ? FIRST_SESSION_ID : `0193b7c4-8f2a-7c31-9a11-5e0d7b6c4a${20 + seq}`;
+    const id = seq === 0 ? FIRST_SESSION_ID : `0193b7c4-8f2a-7c31-9a11-5e0d7b6c4b${20 + seq}`;
     this.sessions.set(id, []);
     this.sessionGenerations.set(id, 0);
     this.workspaceSessions.set(ws.id, id);
@@ -1640,6 +1706,16 @@ export class MockTransport {
     const findingId = String(p.finding_id ?? '').trim();
     const mode = p.mode ?? 'solve';
     if (mode !== 'solve' && mode !== 'own_proposal') throw paramError('mode');
+    // BE #09: `instruction` is required (1..=4000 chars, trimmed) for `own_proposal`.
+    const instruction =
+      typeof p.instruction === 'string' && p.instruction.trim() !== '' ? p.instruction.trim() : null;
+    if (mode === 'own_proposal' && (instruction === null || instruction.length > 4000)) {
+      throw mockError(
+        'INVALID_PARAMS',
+        'instruction must be 1..=4000 characters for own_proposal',
+        { field: 'instruction' },
+      );
+    }
     const target = this.findFinding(findingId);
     if (!target) {
       throw mockError('FINDING_NOT_FOUND', `No finding with id ${findingId}`, {
@@ -1660,6 +1736,18 @@ export class MockTransport {
       });
     }
     const manifest = buildAiContextManifest(finding);
+    // #09: the typed instruction is part of the approved context manifest (E-13).
+    if (instruction !== null) {
+      manifest.items.unshift({
+        key: 'own_instruction',
+        label: 'Kullanıcının kendi önerisi',
+        kind: 'instruction',
+        bytes: utf8Length(instruction),
+        sha256: 'f'.repeat(64),
+        preview: instruction,
+        truncated: false,
+      });
+    }
     const contextBytes = manifest.items.reduce((sum, item) => sum + item.bytes, 0);
     const call: MockAiCall = {
       ai_call_id: `ai-call-${++this.aiCallSeq}`,
@@ -1675,6 +1763,7 @@ export class MockTransport {
       not_sent: manifest.not_sent,
       created_at: this.nowIso(),
       decided_at: null,
+      instruction,
     };
     this.aiCalls.push(call);
     return {
@@ -1712,6 +1801,10 @@ export class MockTransport {
     if (decision === 'deny') {
       call.status = 'denied';
       call.decided_at = this.nowIso();
+      if (call.instruction !== null) {
+        // Own-proposal deny records the typed text and the rejection in the finding history.
+        this.recordOwnProposalRejection(call.finding_id, call.instruction, null, null);
+      }
       this.emit(EVENTS.aiUpdated, {
         ai_call_id: call.ai_call_id,
         status: 'denied',
@@ -1747,12 +1840,20 @@ export class MockTransport {
       });
     }
     const fixId = `fix-${++this.fixSeq}`;
+    const ownInstruction = call.instruction;
     const detail = buildFixProposal(target.finding, {
       fixId,
       sessionId: target.sessionId,
       aiCallId: call.ai_call_id,
       createdAt: this.nowIso(),
       testExpectationChange: this.nextFixTestExpectationChange,
+      ...(ownInstruction
+        ? {
+            origin: 'ai_own_proposal' as const,
+            ownProposalText: ownInstruction,
+            summary: `Kendi öneriniz: ${ownInstruction}`,
+          }
+        : {}),
     });
     this.nextFixTestExpectationChange = false;
     this.fixes.push({ detail, findingId: target.finding.finding_id, sessionId: target.sessionId });
@@ -1946,6 +2047,14 @@ export class MockTransport {
       approval.decided_at = now;
       approval.decided_by = 'yerel kullanıcı';
       fix.detail.state = 'rejected';
+      if (fix.detail.origin !== 'ai_solve') {
+        this.recordOwnProposalRejection(
+          fix.findingId,
+          fix.detail.own_proposal_text ?? null,
+          fix.detail.fix_id,
+          approval.approval_id,
+        );
+      }
       this.emit(EVENTS.fixUpdated, {
         fix_id: fix.detail.fix_id,
         state: 'rejected',
@@ -2083,6 +2192,14 @@ export class MockTransport {
         approval.decided_at = now;
       }
     }
+    if (fix.detail.origin !== 'ai_solve') {
+      this.recordOwnProposalRejection(
+        fix.findingId,
+        fix.detail.own_proposal_text ?? null,
+        fix.detail.fix_id,
+        fix.detail.approval_id,
+      );
+    }
     this.emit(EVENTS.fixUpdated, {
       fix_id: id,
       state: 'rejected',
@@ -2115,13 +2232,14 @@ export class MockTransport {
       target.finding.updated_at = revertedAt;
       target.finding.decision_history.push({
         id: `fdec-${++this.decisionSeq}`,
-        option: 'solve',
+        option: decisionOptionForFix(fix?.detail.origin),
         status_before: statusBefore,
         status_after: 'open',
         user_note: null,
-        fix_id: fix.detail.fix_id,
-        approval_id: fix.detail.approval_id ?? undefined,
-        rescan_scan_id: fix.detail.rescan_scan_id ?? undefined,
+        ...(fix?.detail.own_proposal_text ? { own_proposal_text: fix.detail.own_proposal_text } : {}),
+        fix_id: fix?.detail.fix_id,
+        approval_id: fix?.detail.approval_id ?? undefined,
+        rescan_scan_id: fix?.detail.rescan_scan_id ?? undefined,
         outcome: 'reverted',
         is_bulk: false,
         decided_by: 'yerel kullanıcı',
@@ -2136,6 +2254,471 @@ export class MockTransport {
       ...(fix.detail.rescan_outcome ? { rescan_outcome: fix.detail.rescan_outcome } : {}),
     } satisfies FixUpdatedEvent);
     return fix.detail;
+  }
+
+  /* ---------------- Round 4: user diff (#09) and reports (#10) --------------- */
+
+  /**
+   * Own-proposal rejections (deny / fix.reject / approvals.decide reject) are
+   * recorded in `finding_decisions` (`option:'apply_own'`,
+   * `outcome:'not_applicable'`, typed instruction) like the BE core does.
+   * `ai_solve` rejections keep the #08 shape (no row).
+   */
+  private recordOwnProposalRejection(
+    findingId: string,
+    instruction: string | null,
+    fixId: string | null,
+    approvalId: string | null,
+  ): void {
+    const target = this.findFinding(findingId);
+    if (!target) return;
+    const now = this.nowIso();
+    const status = target.finding.status;
+    target.finding.decision_history.push({
+      id: `fdec-${++this.decisionSeq}`,
+      option: 'apply_own',
+      status_before: status,
+      status_after: status,
+      user_note: null,
+      ...(instruction ? { own_proposal_text: instruction } : {}),
+      ...(fixId ? { fix_id: fixId } : {}),
+      ...(approvalId ? { approval_id: approvalId } : {}),
+      outcome: 'not_applicable',
+      is_bulk: false,
+      decided_by: 'yerel kullanıcı',
+      decided_at: now,
+    });
+    this.emit(EVENTS.findingsUpdated, { session_id: target.sessionId } satisfies FindingsUpdatedEvent);
+  }
+
+  /**
+   * BE `fix.prepareUserDiff` (#09): no AI call; the user's own edited content
+   * becomes a `user_edited` fix proposal (guard runs on the diff). The caller
+   * still has to pass `fix.prepareApply` → E-20 → `approvals.decide` before
+   * anything is written.
+   */
+  private prepareUserDiff(p: FixPrepareUserDiffParams): FixDetail {
+    this.requireConsent();
+    const findingId = typeof p.finding_id === 'string' ? p.finding_id.trim() : '';
+    if (!findingId) throw paramError('finding_id');
+    const target = this.findFinding(findingId);
+    if (!target) {
+      throw mockError('FINDING_NOT_FOUND', `No finding with id ${findingId}`, {
+        finding_id: findingId,
+      });
+    }
+    const { finding, sessionId } = target;
+    if (finding.status !== 'open') {
+      throw mockError('FIX_NOT_APPLICABLE', 'The finding is not open; no user diff is prepared.', {
+        finding_id: findingId,
+        reason: 'finding_not_open',
+      });
+    }
+    if (!('file' in finding.location)) {
+      throw mockError('FIX_NOT_APPLICABLE', 'The finding has no editable file location.', {
+        finding_id: findingId,
+        reason: 'no_file',
+      });
+    }
+    const files = Array.isArray(p.files) ? p.files : [];
+    if (files.length !== 1) {
+      throw mockError('INVALID_PARAMS', 'exactly one edited file is expected', { field: 'files' });
+    }
+    const input = files[0]!;
+    const path = typeof input.path === 'string' ? input.path.trim() : '';
+    const allowedPath = finding.location.file;
+    if (
+      path === '' ||
+      path.includes('\\') ||
+      path.startsWith('/') ||
+      /^[A-Za-z]:/.test(path) ||
+      path.split('/').some((segment) => segment === '..' || segment === '.' || segment === '.git')
+    ) {
+      throw mockError('INVALID_PARAMS', 'path must be a workspace-relative path', {
+        field: 'files',
+        reason: 'path_not_allowed',
+      });
+    }
+    if (path !== allowedPath) {
+      throw mockError('INVALID_PARAMS', `only the finding's file (${allowedPath}) can be edited`, {
+        field: 'files',
+        reason: 'path_not_allowed',
+      });
+    }
+    const contentAfter = typeof input.content_after === 'string' ? input.content_after : null;
+    if (contentAfter === null) throw paramError('content_after');
+    if (contentAfter.length > 512 * 1024) {
+      throw mockError('INVALID_PARAMS', 'content_after is too large', {
+        field: 'content_after',
+      });
+    }
+    if (contentAfter.includes('\u0000')) {
+      throw mockError('FIX_GUARD_BLOCKED', 'binary content cannot be edited as text', {
+        finding_id: findingId,
+        path,
+        guard_result: 'blocked_binary',
+        reason: 'blocked_binary',
+      });
+    }
+    const before = finding.snippet_masked ?? '';
+    if (contentAfter === before) {
+      throw mockError('INVALID_PARAMS', 'no change in the edited content', {
+        field: 'content_after',
+        reason: 'unchanged',
+      });
+    }
+    const guard = classifyUserEditGuard(path, before, contentAfter);
+    if (guard.blocked) {
+      throw mockError('FIX_GUARD_BLOCKED', `The test guard blocked the edit (${guard.guardResult}).`, {
+        finding_id: findingId,
+        path,
+        guard_result: guard.guardResult,
+        reason: guard.guardResult,
+      });
+    }
+    const diff = lineDiff(before, contentAfter);
+    const now = this.nowIso();
+    const fixId = `fix-${++this.fixSeq}`;
+    const detail: FixDetail = {
+      fix_id: fixId,
+      session_id: sessionId,
+      finding_id: findingId,
+      ai_call_id: null,
+      approval_id: null,
+      origin: 'user_edited',
+      state: 'proposed',
+      summary: `Kullanıcı düzenlemesi: ${path}`,
+      files: [
+        {
+          path,
+          change_type: 'modify',
+          added: diff.added,
+          removed: diff.removed,
+          is_test_file: guard.touchesTests,
+          diff: diff.diff,
+        },
+      ],
+      summary_added: diff.added,
+      summary_removed: diff.removed,
+      guard_result: guard.guardResult,
+      touches_tests: guard.touchesTests,
+      test_expectation_changed: false,
+      base_manifest: [{ path, sha256: mockSha256(before) }],
+      snapshot_id: null,
+      rescan_scan_id: null,
+      rescan_outcome: null,
+      created_at: now,
+      applied_at: null,
+      reverted_at: null,
+      invalidated_reason: null,
+      own_proposal_text: null,
+    };
+    this.fixes.push({ detail, findingId, sessionId });
+    this.emit(EVENTS.fixUpdated, {
+      fix_id: fixId,
+      state: 'proposed',
+    } satisfies FixUpdatedEvent);
+    return detail;
+  }
+
+  private reportsPreview(p: ReportsPreviewParams): ReportPreviewResult {
+    this.requireConsent();
+    const sessionId = typeof p.session_id === 'string' ? p.session_id.trim() : '';
+    if (sessionId === '' || !this.sessions.has(sessionId)) {
+      throw mockError('SESSION_NOT_FOUND', `No session with id ${sessionId}`, {
+        session_id: sessionId,
+      });
+    }
+    const formats: ReportFormatStatus[] = REPORT_FORMATS.map((option) => {
+      const support = this.reportFormatSupport[option.id];
+      return {
+        format: option.id,
+        supported: support.supported,
+        ...(support.reasonCode ? { reason_code: support.reasonCode } : {}),
+      };
+    });
+    return { content: this.buildReportContent(sessionId), formats };
+  }
+
+  private reportsExport(p: ReportsExportParams): ReportExportResult {
+    this.requireConsent();
+    const sessionId = typeof p.session_id === 'string' ? p.session_id.trim() : '';
+    if (sessionId === '' || !this.sessions.has(sessionId)) {
+      throw mockError('SESSION_NOT_FOUND', `No session with id ${sessionId}`, {
+        session_id: sessionId,
+      });
+    }
+    const format = p.format;
+    if (format !== 'pdf' && format !== 'html' && format !== 'markdown') {
+      throw mockError('INVALID_PARAMS', 'format must be pdf, html or markdown', { field: 'format' });
+    }
+    const support = this.reportFormatSupport[format];
+    if (!support.supported) {
+      throw mockError('REPORT_FORMAT_UNSUPPORTED', `Report format ${format} is not supported.`, {
+        format,
+        supported_formats: REPORT_FORMATS.filter((o) => this.reportFormatSupport[o.id].supported).map(
+          (o) => o.id,
+        ),
+        reason: support.reasonCode,
+      });
+    }
+    const targetPath = typeof p.target_path === 'string' ? p.target_path.trim() : '';
+    const fileName = fileNameFromPath(targetPath);
+    if (
+      targetPath === '' ||
+      !/^([A-Za-z]:[\\/]|\/)/.test(targetPath) ||
+      /[\\/]$/.test(targetPath) ||
+      fileName === '' ||
+      fileName === '.' ||
+      fileName === '..' ||
+      /[<>:"|?*]/.test(fileName) ||
+      !/\.[A-Za-z0-9]+$/.test(fileName)
+    ) {
+      throw mockError('REPORT_TARGET_INVALID', 'target_path must be an absolute file path.', {
+        target_path: targetPath,
+      });
+    }
+    const key = targetPath.toLowerCase().replace(/\//g, '\\');
+    if (this.reportFiles.has(key) && p.overwrite !== true) {
+      throw mockError('REPORT_TARGET_EXISTS', 'The target file already exists.', {
+        target_path: targetPath,
+        file_name: fileName,
+      });
+    }
+    const content = this.buildReportContent(sessionId);
+    const rendered = renderMockReport(content, format);
+    const bytes = utf8Length(rendered);
+    this.reportFiles.set(key, rendered);
+    const result: ReportExportResult = {
+      report_id: `report-${++this.reportSeq}`,
+      session_id: sessionId,
+      format,
+      file_name: fileName,
+      target_path: targetPath,
+      bytes,
+      sha256: mockSha256(rendered),
+      created_at: this.nowIso(),
+    };
+    this.reportExports.push(result);
+    return result;
+  }
+
+  /** Builds the single report content model (`ReportContent`) from the session state. */
+  private buildReportContent(sessionId: string): ReportContent {
+    const findings = this.sessions.get(sessionId) ?? [];
+    const sessionScans = this.scans.filter((scan) => scan.session_id === sessionId);
+    const orderedAsc = [...sessionScans].sort((a, b) => (a.started_at < b.started_at ? -1 : 1));
+    const primaryScan =
+      sessionScans.find((scan) => scan.status === 'completed') ?? sessionScans[0] ?? null;
+    const workspace =
+      this.workspaces.find((w) => w.id === primaryScan?.workspace_id) ??
+      this.activeWorkspace() ??
+      null;
+    const workspaceName = workspace?.name ?? 'Proje';
+    const startedAt = orderedAsc[0]?.started_at ?? this.nowIso();
+    const sessionTitle = `${workspaceName} — ${formatDateTime(startedAt)}`;
+    const sessionFixes = this.fixes.filter((fix) => fix.sessionId === sessionId);
+    const rescanScans = orderedAsc.filter((scan) => scan.kind === 'rescan');
+
+    let decisionsTotal = 0;
+    for (const finding of findings) decisionsTotal += finding.decision_history.length;
+    const appliedChanges = sessionFixes.filter(
+      (fix) => fix.detail.state === 'applied' || fix.detail.state === 'reverted',
+    ).length;
+    let rescansVerified = 0;
+    let rescansStillOpen = 0;
+    let rescansUnverified = 0;
+    for (const fix of sessionFixes) {
+      if (fix.detail.rescan_outcome === 'verified') rescansVerified += 1;
+      else if (fix.detail.rescan_outcome === 'still_open') rescansStillOpen += 1;
+      else if (fix.detail.rescan_outcome === 'unverified') rescansUnverified += 1;
+    }
+
+    const sections: ReportSection[] = [];
+    const included: string[] = [];
+    const omitted: string[] = [];
+    const push = (section: ReportSection | null, key: string): void => {
+      if (section) {
+        sections.push(section);
+        included.push(key);
+      } else {
+        omitted.push(key);
+      }
+    };
+
+    // 1) summary (always present for an existing session)
+    const statusLine = FINDING_STATUS_ORDER.map(
+      (status) => `${FINDING_STATUS_LABELS[status]}: ${countStatus(findings, status)}`,
+    ).join(' • ');
+    push(
+      {
+        key: 'summary',
+        title: 'Özet',
+        items: [
+          {
+            title: 'Oturum özeti',
+            fields: [
+              field('Oturum', sessionTitle),
+              field('Çalışma alanı', workspaceName),
+              field('Bulgu sayısı', String(findings.length)),
+              field('Durum dağılımı', statusLine),
+              field('Karar sayısı', String(decisionsTotal)),
+              field('Uygulanan değişiklik', String(appliedChanges)),
+              field(
+                'Doğrulama sonuçları',
+                `${rescansVerified} doğrulandı, ${rescansStillOpen} hâlâ açık, ${rescansUnverified} doğrulanmadı`,
+              ),
+            ],
+          },
+        ],
+        tables: [],
+      },
+      'summary',
+    );
+
+    // 2) kb_versions (from the scan snapshot; session exists only through scans)
+    push(
+      primaryScan
+        ? {
+            key: 'kb_versions',
+            title: 'Bilgi tabanı ve kural sürümleri',
+            items: [
+              {
+                title: 'Tarama sürümleri',
+                fields: [
+                  field('Bilgi tabanı sürümü', primaryScan.kb_snapshot_version),
+                  field('Kural paketleri', packLine(primaryScan.rule_pack_versions)),
+                  field('Tarama', formatDateTime(primaryScan.started_at)),
+                ],
+              },
+            ],
+            tables: [],
+          }
+        : null,
+      'kb_versions',
+    );
+
+    // 3) findings_decisions (each finding: status + decision history)
+    push(
+      findings.length > 0
+        ? {
+            key: 'findings_decisions',
+            title: 'Bulgular ve kararlar',
+            items: findings.map((finding) => {
+              const fields: ReportField[] = [
+                field('Önem', SEVERITY_LABELS[finding.severity]),
+                field('Durum', FINDING_STATUS_LABELS[finding.status]),
+                field('Konum', formatFindingLocation(finding.location, 'full')),
+              ];
+              if (finding.cwe_id) fields.push(field('CWE', finding.cwe_id));
+              for (const decision of finding.decision_history) {
+                fields.push(field('Karar', reportDecisionLine(decision)));
+              }
+              return {
+                title: finding.title,
+                fields,
+                body: finding.snippet_masked ?? undefined,
+              };
+            }),
+            tables: [],
+          }
+        : null,
+      'findings_decisions',
+    );
+
+    // 4) approvals_changes (fixes with approval state, files and diff)
+    push(
+      sessionFixes.length > 0
+        ? {
+            key: 'approvals_changes',
+            title: 'Onaylar ve değişiklikler',
+            items: sessionFixes.map((fix) => {
+              const d = fix.detail;
+              const fields: ReportField[] = [
+                field('Durum', FIX_STATE_LABELS[d.state as keyof typeof FIX_STATE_LABELS] ?? d.state),
+                field('Kaynak', fixOriginLabel(d.origin)),
+                field(
+                  'Dosyalar',
+                  d.files.map((f) => `${f.path} (+${f.added} −${f.removed})`).join(', '),
+                ),
+              ];
+              if (d.own_proposal_text) fields.push(field('Talimat', d.own_proposal_text));
+              const approval = this.approvals.find((a) => a.subject_id === d.fix_id);
+              if (approval) fields.push(field('Onay', approvalStatusLabel(approval.status)));
+              return {
+                title: `Düzeltme: ${d.summary}`,
+                fields,
+                body: d.files.map((f) => f.diff).join('\n\n'),
+              };
+            }),
+            tables: [],
+          }
+        : null,
+      'approvals_changes',
+    );
+
+    // 5) rescans (automatic verification scans)
+    push(
+      rescanScans.length > 0
+        ? {
+            key: 'rescans',
+            title: 'Yeniden tarama doğrulamaları',
+            items: rescanScans.map((scan) => {
+              const fix = this.fixes.find((f) => f.detail.rescan_scan_id === scan.scan_id);
+              const outcome = fix?.detail.rescan_outcome ?? null;
+              return {
+                title: `Yeniden tarama: ${formatDateTime(scan.started_at)}`,
+                fields: [
+                  field('Tarih', formatDateTime(scan.finished_at ?? scan.started_at)),
+                  field(
+                    'Sonuç',
+                    outcome
+                      ? fixationOutcomeLabel(outcome as 'verified' | 'still_open' | 'unverified')
+                      : rescanStatusLabel(scan.status),
+                  ),
+                  field('Tarama durumu', rescanStatusLabel(scan.status)),
+                ],
+              };
+            }),
+            tables: [],
+          }
+        : null,
+      'rescans',
+    );
+
+    // Later module sections: no data in this build, so never rendered.
+    for (const key of [
+      'package_updates',
+      'active_test',
+      'test_results',
+      'git_ci',
+      'd_events',
+    ] as const) {
+      push(null, key);
+    }
+
+    const byStatus: Record<string, number> = {};
+    for (const status of FINDING_STATUS_ORDER) byStatus[status] = countStatus(findings, status);
+
+    return {
+      session_id: sessionId,
+      session_title: sessionTitle,
+      workspace_name: workspaceName,
+      generated_at: this.nowIso(),
+      suggested_file_name: buildReportFileStem(this.now(), workspaceName),
+      sections,
+      summary: {
+        findings_total: findings.length,
+        findings_by_status: byStatus,
+        decisions_total: decisionsTotal,
+        applied_changes: appliedChanges,
+        rescans_verified: rescansVerified,
+        rescans_still_open: rescansStillOpen,
+        rescans_unverified: rescansUnverified,
+        included_sections: included,
+        omitted_sections: omitted,
+      },
+    };
   }
 
   private clearRescanTimer(): void {
@@ -2171,10 +2754,11 @@ export class MockTransport {
       target.finding.updated_at = finishedAt;
       target.finding.decision_history.push({
         id: `fdec-${++this.decisionSeq}`,
-        option: 'solve',
+        option: decisionOptionForFix(fix?.detail.origin),
         status_before: statusBefore,
         status_after: target.finding.status,
         user_note: null,
+        ...(fix?.detail.own_proposal_text ? { own_proposal_text: fix.detail.own_proposal_text } : {}),
         fix_id: fix?.detail.fix_id ?? undefined,
         approval_id: fix?.detail.approval_id ?? undefined,
         rescan_scan_id: rescan.scan_id,
@@ -2231,6 +2815,260 @@ export class MockTransport {
     if (list.length === 0) this.gates.delete(method);
     await promise;
   }
+}
+
+/* ----------------------- Round 4 module-level helpers ---------------------- */
+
+function utf8Length(text: string): number {
+  return new TextEncoder().encode(text).length;
+}
+
+/** Deterministic 64-hex stand-in hash (mock only). */
+function mockSha256(text: string): string {
+  let hash = 0x811c9dc5;
+  let out = '';
+  for (let round = 0; round < 4; round += 1) {
+    for (let i = 0; i < text.length + round; i += 1) {
+      const code = text.charCodeAt(i % Math.max(text.length, 1)) + round + i;
+      hash ^= code & 0xff;
+      hash = Math.imul(hash, 0x01000193) >>> 0;
+    }
+    out += hash.toString(16).padStart(8, '0');
+  }
+  return out.repeat(2).slice(0, 64);
+}
+
+/** Decision history option for a fix row: `solve` (Çöz) vs `apply_own` (Kendi önerimi uygula). */
+function decisionOptionForFix(origin: string | undefined): 'solve' | 'apply_own' {
+  return origin === 'ai_solve' ? 'solve' : 'apply_own';
+}
+
+function field(label: string, value: string): ReportField {
+  return { label, value };
+}
+
+function packLine(versions: Record<string, string | undefined>): string {
+  const parts = Object.keys(versions)
+    .sort()
+    .map((id) => `${id} ${versions[id]}`);
+  return parts.length > 0 ? parts.join(', ') : 'bilinmiyor';
+}
+
+function countStatus(findings: readonly FindingDetail[], status: string): number {
+  return findings.filter((finding) => finding.status === status).length;
+}
+
+function reportDecisionLine(decision: FindingDetail['decision_history'][number]): string {
+  const parts = [formatDateTime(decision.decided_at), decision.decided_by, decisionOptionLabel(decision.option)];
+  if (decision.own_proposal_text) parts.push(`Talimat: ${decision.own_proposal_text}`);
+  if (decision.user_note) parts.push(`Not: ${decision.user_note}`);
+  const outcomeLabel =
+    decision.outcome === 'verified'
+      ? 'doğrulandı'
+      : decision.outcome === 'still_open'
+        ? 'hâlâ açık'
+        : decision.outcome === 'unverified'
+          ? 'düzeltildi (doğrulanmadı)'
+          : decision.outcome === 'reverted'
+            ? 'geri alındı'
+            : decision.outcome === 'applied'
+              ? 'uygulandı'
+              : null;
+  if (outcomeLabel) parts.push(outcomeLabel);
+  return parts.join(' • ');
+}
+
+function fixOriginLabel(origin: string): string {
+  const labels: Record<string, string> = {
+    ai_solve: "AI düzeltmesi (Çöz)",
+    ai_own_proposal: 'Kendi önerimi uygula (AI ile diff)',
+    user_edited: 'Kendi önerimi uygula (kullanıcı düzenlemesi)',
+    ai_test_fix: 'AI test düzeltmesi',
+    ai_update_fix: 'AI güncelleme düzeltmesi',
+  };
+  return labels[origin] ?? origin;
+}
+
+function approvalStatusLabel(status: string): string {
+  const labels: Record<string, string> = {
+    pending: 'onay bekliyor',
+    approved: 'onaylandı',
+    rejected: 'reddedildi',
+    invalidated: 'geçersiz',
+    executed: 'onaylandı ve uygulandı',
+    failed: 'başarısız',
+    cancelled: 'iptal edildi',
+  };
+  return labels[status] ?? status;
+}
+
+function rescanStatusLabel(status: string): string {
+  const labels: Record<string, string> = {
+    completed: 'tamamlandı',
+    failed: 'tamamlanamadı',
+    cancelled: 'iptal edildi',
+  };
+  return labels[status] ?? status;
+}
+
+function escapeHtml(text: string): string {
+  return text
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+/** Deterministic stand-in document text for a report export (mock only, never written to disk). */
+function renderMockReport(content: ReportContent, format: ReportFormat): string {
+  if (format === 'markdown') {
+    const lines: string[] = [
+      `# Kanıt raporu — ${content.session_title}`,
+      '',
+      `Oluşturulma: ${content.generated_at}`,
+      '',
+    ];
+    for (const section of content.sections) {
+      lines.push(`## ${section.title}`, '');
+      for (const item of section.items) {
+        lines.push(`### ${item.title}`, '');
+        for (const f of item.fields) lines.push(`- **${f.label}:** ${f.value}`);
+        if (item.body) lines.push('', '```', item.body, '```');
+        lines.push('');
+      }
+    }
+    return lines.join('\n');
+  }
+  const label = reportFormatLabel(format);
+  const sectionsHtml = content.sections
+    .map(
+      (section) =>
+        `<section><h2>${escapeHtml(section.title)}</h2>${section.items
+          .map(
+            (item) =>
+              `<article><h3>${escapeHtml(item.title)}</h3><dl>${item.fields
+                .map((f) => `<dt>${escapeHtml(f.label)}</dt><dd>${escapeHtml(f.value)}</dd>`)
+                .join('')}</dl></article>`,
+          )
+          .join('')}</section>`,
+    )
+    .join('');
+  return `<!doctype html><html lang="tr"><head><meta charset="utf-8"><title>Kanıt raporu — ${escapeHtml(
+    content.session_title,
+  )}</title></head><body><h1>Kanıt raporu — ${escapeHtml(content.session_title)} (${label})</h1>${sectionsHtml}</body></html>`;
+}
+
+const TEST_MARKER_RE = /\[Fact\]|\[Theory\]|\[Test\]|\bit\(|\btest\(|\bdescribe\(/g;
+const TEST_SKIP_RE = /\.skip\b|\bxit\(|\bxdescribe\(|\bit\.todo\(|\[Ignore\]|Skip\s*=|\btest\.skip\b/g;
+const TEST_ONLY_RE = /\.only\b|\bfit\(|\bfdescribe\(/g;
+
+function countMatches(text: string, re: RegExp): number {
+  const matches = text.match(re);
+  return matches ? matches.length : 0;
+}
+
+/** Heuristic test-file detection mirroring the BE guard patterns (architecture §6.4). */
+function isTestFileContent(path: string, before: string, after: string): boolean {
+  const lower = path.toLowerCase();
+  if (/\.(spec|test)\.(ts|tsx|js|jsx)$/.test(lower)) return true;
+  if (/(^|\/)(e2e|tests)\//.test(lower)) return true;
+  if (/(^|\/)[^/]*tests?\.cs$/.test(lower)) return true;
+  if (lower.endsWith('playwright.config.ts')) return true;
+  const text = `${before}\n${after}`;
+  return (
+    countMatches(text, TEST_MARKER_RE) > 0 ||
+    countMatches(text, TEST_SKIP_RE) > 0 ||
+    countMatches(text, TEST_ONLY_RE) > 0
+  );
+}
+
+interface UserEditGuard {
+  blocked: boolean;
+  guardResult:
+    | 'ok'
+    | 'expectation_requires_confirm'
+    | 'blocked_test_removal_or_skip'
+    | 'blocked_only_directive'
+    | 'blocked_binary';
+  touchesTests: boolean;
+}
+
+/** Deterministic mock of `wsops::guard` for user edits (#09). */
+function classifyUserEditGuard(path: string, before: string, after: string): UserEditGuard {
+  const touchesTests = isTestFileContent(path, before, after);
+  if (!touchesTests) return { blocked: false, guardResult: 'ok', touchesTests: false };
+  if (countMatches(after, TEST_ONLY_RE) > countMatches(before, TEST_ONLY_RE)) {
+    return { blocked: true, guardResult: 'blocked_only_directive', touchesTests: true };
+  }
+  if (countMatches(after, TEST_SKIP_RE) > countMatches(before, TEST_SKIP_RE)) {
+    return { blocked: true, guardResult: 'blocked_test_removal_or_skip', touchesTests: true };
+  }
+  if (countMatches(after, TEST_MARKER_RE) < countMatches(before, TEST_MARKER_RE)) {
+    return { blocked: true, guardResult: 'blocked_test_removal_or_skip', touchesTests: true };
+  }
+  const expectationRe = /Assert\.|expect\(|\[InlineData/;
+  const beforeExp = before.split(/\r?\n/).filter((line) => expectationRe.test(line));
+  const afterExp = after.split(/\r?\n/).filter((line) => expectationRe.test(line));
+  const changed =
+    beforeExp.some((line) => !afterExp.includes(line)) ||
+    afterExp.some((line) => !beforeExp.includes(line));
+  if (changed) {
+    return { blocked: false, guardResult: 'expectation_requires_confirm', touchesTests: true };
+  }
+  return { blocked: false, guardResult: 'ok', touchesTests: true };
+}
+
+/** Line-based LCS diff producing unified text lines (`+`/`-`/space markers), deterministic. */
+function lineDiff(before: string, after: string): { diff: string; added: number; removed: number } {
+  const a = before === '' ? [] : before.split(/\r?\n/);
+  const b = after === '' ? [] : after.split(/\r?\n/);
+  const limit = 400;
+  if (a.length > limit || b.length > limit) {
+    return {
+      diff: [...a.map((line) => `-${line}`), ...b.map((line) => `+${line}`)].join('\n'),
+      added: b.length,
+      removed: a.length,
+    };
+  }
+  const n = a.length;
+  const m = b.length;
+  const dp: number[][] = Array.from({ length: n + 1 }, () => new Array<number>(m + 1).fill(0));
+  for (let i = n - 1; i >= 0; i -= 1) {
+    for (let j = m - 1; j >= 0; j -= 1) {
+      dp[i]![j] = a[i] === b[j] ? dp[i + 1]![j + 1]! + 1 : Math.max(dp[i + 1]![j]!, dp[i]![j + 1]!);
+    }
+  }
+  const out: string[] = [];
+  let added = 0;
+  let removed = 0;
+  let i = 0;
+  let j = 0;
+  while (i < n && j < m) {
+    if (a[i] === b[j]) {
+      out.push(` ${a[i]}`);
+      i += 1;
+      j += 1;
+    } else if (dp[i + 1]![j]! >= dp[i]![j + 1]!) {
+      out.push(`-${a[i]}`);
+      removed += 1;
+      i += 1;
+    } else {
+      out.push(`+${b[j]}`);
+      added += 1;
+      j += 1;
+    }
+  }
+  while (i < n) {
+    out.push(`-${a[i]}`);
+    removed += 1;
+    i += 1;
+  }
+  while (j < m) {
+    out.push(`+${b[j]}`);
+    added += 1;
+    j += 1;
+  }
+  return { diff: out.join('\n'), added, removed };
 }
 
 class MockError extends Error {

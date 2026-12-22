@@ -165,4 +165,60 @@ describe('error code -> Turkish user message mapping (architecture §5.1, UX §8
       expect(userMessageForError({ code, message: 'diagnostic' }), code).not.toBe('diagnostic');
     }
   });
+
+  it('maps the round-4 report codes and the #09 guard variants to fixed Turkish copy', () => {
+    // #10 reports (crates/contract ErrorCode: REPORT_*).
+    expect(userMessageForError({ code: 'REPORT_FORMAT_UNSUPPORTED', message: 'x' })).toBe(
+      'Bu biçim bu sürümde dışa aktarılamıyor. Farklı bir biçim seçip yeniden deneyin.',
+    );
+    expect(userMessageForError({ code: 'REPORT_TARGET_INVALID', message: 'x' })).toBe(
+      'Rapor kaydedilemedi: kaydetme konumu geçersiz. Tam bir dosya yolu seçin.',
+    );
+    expect(userMessageForError({ code: 'REPORT_TARGET_EXISTS', message: 'x' })).toBe(
+      'Bu konumda aynı adlı bir dosya zaten var.',
+    );
+    expect(
+      userMessageForError({
+        code: 'REPORT_WRITE_FAILED',
+        message: 'x',
+        details: { reason: 'permission_denied' },
+      }),
+    ).toBe('Rapor kaydedilemedi: seçilen konuma yazma izni yok.');
+    expect(
+      userMessageForError({
+        code: 'REPORT_WRITE_FAILED',
+        message: 'x',
+        details: { reason: 'not_found' },
+      }),
+    ).toBe('Rapor kaydedilemedi: seçilen klasör bulunamadı.');
+    expect(
+      userMessageForError({
+        code: 'REPORT_WRITE_FAILED',
+        message: 'x',
+        details: { reason: 'disk_full' },
+      }),
+    ).toBe('Rapor kaydedilemedi: disk dolu. Yer açıp yeniden deneyin.');
+    expect(userMessageForError({ code: 'REPORT_WRITE_FAILED', message: 'x' })).toBe(
+      'Rapor kaydedilemedi. Farklı bir konum seçip yeniden deneyin.',
+    );
+
+    // #09 guard causes.
+    expect(userMessageForError({ code: 'FIX_GUARD_BLOCKED', message: 'x' })).toContain(
+      'Bu öneri testi siliyor veya atlıyor.',
+    );
+    expect(
+      userMessageForError({
+        code: 'FIX_GUARD_BLOCKED',
+        message: 'x',
+        details: { reason: 'blocked_only_directive' },
+      }),
+    ).toContain('.only');
+    expect(
+      userMessageForError({
+        code: 'FIX_GUARD_BLOCKED',
+        message: 'x',
+        details: { guard_result: 'blocked_binary' },
+      }),
+    ).toBe('Bu dosya ikili (binary) olduğu için metin olarak düzenlenemez.');
+  });
 });

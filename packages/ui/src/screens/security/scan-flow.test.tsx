@@ -159,15 +159,12 @@ describe('E-15 passive scan running', () => {
       ),
     ).toBeInTheDocument();
 
-    // Actions: interactive report + rescan enabled, evidence report disabled with visible reason.
+    // Actions: interactive report, rescan and the evidence report (#10) are enabled.
     expect(screen.getByRole('button', { name: 'İnteraktif raporu aç' })).toBeEnabled();
     expect(screen.getByRole('button', { name: 'Yeniden tara' })).toBeEnabled();
     const evidence = screen.getByRole('button', { name: 'Kanıt raporu' });
-    expect(evidence).toBeDisabled();
-    expect(evidence).toHaveAttribute('aria-describedby', 'evidence-report-reason');
-    expect(
-      screen.getByText('Kanıt raporu bu sürümde henüz hazır değil (yakında).'),
-    ).toBeInTheDocument();
+    expect(evidence).toBeEnabled();
+    expect(screen.queryByText('Kanıt raporu bu sürümde henüz hazır değil (yakında).')).not.toBeInTheDocument();
 
     // Not running any more; scan + session persisted BE-style.
     expect(screen.queryByTestId('running-indicator')).not.toBeInTheDocument();

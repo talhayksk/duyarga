@@ -6,7 +6,7 @@
 //! errors and responses only ever see the masked hint (`••••••••7kQ2`).
 
 use crate::engine::{new_id, now_utc, parse_params, to_value, Engine, LOCAL_USER};
-use crate::fix_cmd::finish_fix_ai_call;
+use crate::fix_cmd::{call_own_instruction, finish_fix_ai_call};
 use crate::mapping::{ai_connection_to_status, map_ai_error, map_store_error, map_write_error};
 use duyarga_ai::context::{
     build_item, compute_hash, render_context, verify_manifest, StoredContext, CONTEXT_SCHEMA,
@@ -17,10 +17,11 @@ use duyarga_ai::transport::{execute, AiHttpRequest};
 use duyarga_ai::{AiError, AiErrorKind};
 use duyarga_contract::commands::*;
 use duyarga_contract::error::{ApiError, ErrorCode};
-use duyarga_contract::event::{AiUpdatedEvent, Event};
+use duyarga_contract::event::{AiUpdatedEvent, Event, FindingsUpdatedEvent};
 use duyarga_contract::vocab::{AiCallDecision, AiProvider};
-use duyarga_store::repos::ai as ai_repo;
-use duyarga_store::rows::{AiCallRow, NewAiCallRow};
+use duyarga_store::db::immediate_transaction;
+use duyarga_store::repos::{ai as ai_repo, decisions, findings};
+use duyarga_store::rows::{AiCallRow, NewAiCallRow, NewDecisionRow};
 use serde_json::{json, Value};
 
 pub(crate) const KEY_VERIFY_PROMPT: &str = "Reply with the single word OK.";
@@ -342,6 +343,49 @@ impl Engine {
                     status: "denied".to_string(),
                     fix_id: None,
                 }));
+                // #09: a denied own-proposal conversion is recorded in the
+                // finding's decision history together with the user's text.
+                if call.purpose == "own_proposal_to_diff" {
+                    if let Some(finding_id) = call.linked_entity_id.as_deref() {
+                        let own_text = call_own_instruction(&call);
+                        let session_id = {
+                            let mut conn = self.db.conn();
+                            let mut session_id: Option<String> = None;
+                            let _ = immediate_transaction(&mut conn, |tx| {
+                                if let Some(finding) = findings::get(tx, finding_id)? {
+                                    session_id = Some(finding.session_id.clone());
+                                    decisions::insert(
+                                        tx,
+                                        &NewDecisionRow {
+                                            id: &new_id(),
+                                            finding_id: &finding.id,
+                                            session_id: &finding.session_id,
+                                            option: "apply_own",
+                                            status_before: finding.status,
+                                            status_after: finding.status,
+                                            user_note: None,
+                                            own_proposal_text: own_text.as_deref(),
+                                            ai_call_id: Some(&call.id),
+                                            fix_id: None,
+                                            approval_id: None,
+                                            rescan_scan_id: None,
+                                            outcome: Some("not_applicable"),
+                                            is_bulk: false,
+                                            decided_by: LOCAL_USER,
+                                            decided_at: &now,
+                                            client_request_id: None,
+                                        },
+                                    )?;
+                                }
+                                Ok(())
+                            });
+                            session_id
+                        };
+                        if let Some(session_id) = session_id {
+                            self.emit(Event::FindingsUpdated(FindingsUpdatedEvent { session_id }));
+                        }
+                    }
+                }
                 to_value(AiDecideResult {
                     ai_call_id: call.id,
                     status: "denied".to_string(),
@@ -421,7 +465,7 @@ impl Engine {
                             ai_repo::touch_last_used(&conn, &finished).map_err(map_write_error)?;
                         }
                         match call.purpose.as_str() {
-                            "finding_fix" => finish_fix_ai_call(
+                            "finding_fix" | "own_proposal_to_diff" => finish_fix_ai_call(
                                 self,
                                 &call,
                                 &connection,
