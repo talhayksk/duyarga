@@ -13,7 +13,7 @@
     {
       "bytes": 49152,
       "path": "kb.db",
-      "sha256": "b0e3b399b4608636da25d2dd48aa3873cad30911c870b6004b647cbc8b40b89a"
+      "sha256": "1742da73e78ed45ccde23b5a72c39e0167023faffe2c69e417af84776f08cd95"
     }
   ],
   "generated_by": "crates/kbgen (cargo run -p kbgen)",
