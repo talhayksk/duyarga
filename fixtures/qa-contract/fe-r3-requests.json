@@ -1,0 +1,179 @@
+{
+  "note": "Cross-layer contract fixture for round 3 (#06/#07/#08). Request shapes the UI sends for decisions, AI key/context approval, the approved AI fix flow (prepareAi -> ai.decide -> fix.prepareApply -> approvals.decide -> rescan -> revert), key removal, plus the boot/report queries around them. Placeholders: <SESSION_ID>, <SCAN_ID>, <FINDING_ID>, <AI_CALL_ID>, <FIX_ID>, <APPROVAL_ID>, <API_KEY>. Consumed by packages/ui/src/qa-r3.cross-layer.test.tsx (FE emits these shapes) and crates/core/tests/qa_r3_cross_layer.rs (real core accepts them and returns expectKeys).",
+  "steps": [
+    {
+      "step": "bootstrap",
+      "method": "app.bootstrap",
+      "params": {},
+      "expectKeys": ["app", "consent_required", "privacy_consent", "active_workspace", "kb", "ai", "d", "privacy_text_id", "privacy_text_version"]
+    },
+    {
+      "step": "settings-get",
+      "method": "settings.get",
+      "params": {},
+      "expectKeys": ["values"]
+    },
+    {
+      "step": "scan-list",
+      "method": "scan.list",
+      "params": { "limit": 50 },
+      "expectKeys": ["items", "next_cursor"]
+    },
+    {
+      "step": "findings-counts",
+      "method": "findings.counts",
+      "params": { "session_id": "<SESSION_ID>" },
+      "expectKeys": ["total", "by_status", "by_severity", "by_origin"]
+    },
+    {
+      "step": "findings-list",
+      "method": "findings.list",
+      "params": { "session_id": "<SESSION_ID>", "sort": "severity_rank:desc", "limit": 200 },
+      "expectKeys": ["items", "next_cursor", "total"]
+    },
+    {
+      "step": "scan-summary",
+      "method": "scan.summary",
+      "params": { "scan_id": "<SCAN_ID>" },
+      "expectKeys": ["scan_id", "session_id", "status", "findings_total", "kb_snapshot_version", "rule_pack_versions", "by_class", "by_severity"]
+    },
+    {
+      "step": "ai-providers-list",
+      "method": "ai.providers.list",
+      "params": {},
+      "expectKeys": ["providers"]
+    },
+    {
+      "step": "ai-key-status",
+      "method": "ai.keyStatus",
+      "params": {},
+      "expectKeys": ["connected", "provider", "display_name", "model", "base_url", "masked_hint", "connected_at", "last_used_at"]
+    },
+    {
+      "step": "ai-key-set",
+      "method": "ai.keySet",
+      "params": { "provider": "openai", "api_key": "<API_KEY>", "model": "gpt-4o-mini" },
+      "expectKeys": ["connected", "provider", "display_name", "model", "base_url", "masked_hint", "connected_at", "last_used_at"]
+    },
+    {
+      "step": "findings-decide-leave",
+      "method": "findings.decide",
+      "params": { "finding_ids": ["<FINDING_ID>"], "option": "leave" },
+      "expectKeys": ["items"]
+    },
+    {
+      "step": "findings-clear-decision",
+      "method": "findings.clearDecision",
+      "params": { "finding_id": "<FINDING_ID>" },
+      "expectKeys": ["finding_id", "status", "decision_history"]
+    },
+    {
+      "step": "findings-decide-accept-risk",
+      "method": "findings.decide",
+      "params": { "finding_ids": ["<FINDING_ID>"], "option": "accept_risk", "note": "QA notu" },
+      "expectKeys": ["items"]
+    },
+    {
+      "step": "findings-clear-decision-again",
+      "method": "findings.clearDecision",
+      "params": { "finding_id": "<FINDING_ID>" },
+      "expectKeys": ["finding_id", "status", "decision_history"]
+    },
+    {
+      "step": "fix-prepare-ai-1",
+      "method": "fix.prepareAi",
+      "params": { "finding_id": "<FINDING_ID>", "mode": "solve" },
+      "expectKeys": ["ai_call_id", "finding_id", "provider", "display_name", "model", "context_hash", "context_bytes", "status", "items", "not_sent"]
+    },
+    {
+      "step": "ai-decide-deny",
+      "method": "ai.decide",
+      "params": { "ai_call_id": "<AI_CALL_ID>", "decision": "deny" },
+      "expectKeys": ["ai_call_id", "status", "decision"]
+    },
+    {
+      "step": "fix-prepare-ai-2",
+      "method": "fix.prepareAi",
+      "params": { "finding_id": "<FINDING_ID>", "mode": "solve" },
+      "expectKeys": ["ai_call_id", "finding_id", "provider", "display_name", "model", "context_hash", "context_bytes", "status", "items", "not_sent"]
+    },
+    {
+      "step": "ai-decide-approve-1",
+      "method": "ai.decide",
+      "params": { "ai_call_id": "<AI_CALL_ID>", "decision": "approve" },
+      "expectKeys": ["ai_call_id", "status", "decision", "fix_id", "guard_result", "summary"]
+    },
+    {
+      "step": "fix-get-1",
+      "method": "fix.get",
+      "params": { "fix_id": "<FIX_ID>" },
+      "expectKeys": ["fix_id", "session_id", "finding_id", "ai_call_id", "approval_id", "origin", "state", "summary", "files", "summary_added", "summary_removed", "guard_result", "touches_tests", "test_expectation_changed", "base_manifest", "snapshot_id", "rescan_scan_id", "rescan_outcome", "created_at", "applied_at", "reverted_at", "invalidated_reason"]
+    },
+    {
+      "step": "fix-prepare-apply-1",
+      "method": "fix.prepareApply",
+      "params": { "fix_id": "<FIX_ID>" },
+      "expectKeys": ["approval_id", "fix_id", "payload_hash", "payload", "requires_confirmations"]
+    },
+    {
+      "step": "fix-reject",
+      "method": "fix.reject",
+      "params": { "fix_id": "<FIX_ID>" },
+      "expectKeys": ["fix_id", "state", "files", "guard_result", "rescan_outcome", "created_at"]
+    },
+    {
+      "step": "fix-prepare-ai-3",
+      "method": "fix.prepareAi",
+      "params": { "finding_id": "<FINDING_ID>", "mode": "solve" },
+      "expectKeys": ["ai_call_id", "finding_id", "provider", "display_name", "model", "context_hash", "context_bytes", "status", "items", "not_sent"]
+    },
+    {
+      "step": "ai-decide-approve-2",
+      "method": "ai.decide",
+      "params": { "ai_call_id": "<AI_CALL_ID>", "decision": "approve" },
+      "expectKeys": ["ai_call_id", "status", "decision", "fix_id", "guard_result", "summary"]
+    },
+    {
+      "step": "fix-get-2",
+      "method": "fix.get",
+      "params": { "fix_id": "<FIX_ID>" },
+      "expectKeys": ["fix_id", "state", "files", "summary_added", "summary_removed"]
+    },
+    {
+      "step": "fix-prepare-apply-2",
+      "method": "fix.prepareApply",
+      "params": { "fix_id": "<FIX_ID>" },
+      "expectKeys": ["approval_id", "fix_id", "payload_hash", "payload", "requires_confirmations"]
+    },
+    {
+      "step": "approvals-decide",
+      "method": "approvals.decide",
+      "params": { "approval_id": "<APPROVAL_ID>", "decision": "approve", "client_request_id": "approve-<APPROVAL_ID>" },
+      "expectKeys": ["approval"]
+    },
+    {
+      "step": "scan-get-rescan",
+      "method": "scan.get",
+      "params": { "scan_id": "<SCAN_ID>" },
+      "expectKeys": ["scan_id", "session_id", "status", "findings_total", "kb_snapshot_version", "rule_pack_versions"]
+    },
+    {
+      "step": "scan-cancel-rescan",
+      "method": "scan.cancel",
+      "params": { "scan_id": "<SCAN_ID>" },
+      "expectKeys": ["scan_id", "cancelled", "status"]
+    },
+    {
+      "step": "fix-revert",
+      "method": "fix.revert",
+      "params": { "fix_id": "<FIX_ID>" },
+      "expectKeys": ["fix_id", "state", "reverted_at", "finding_id"]
+    },
+    {
+      "step": "ai-key-remove",
+      "method": "ai.keyRemove",
+      "params": {},
+      "expectKeys": ["removed", "connected"]
+    }
+  ]
+}
