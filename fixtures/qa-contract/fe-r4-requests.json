@@ -1,7 +1,7 @@
 {
   "round": 4,
   "tickets": ["#09", "#10"],
-  "note": "FE request shapes for the round-4 commands; consumed by packages/ui/src/r4-cross-layer.test.tsx. Runtime ids are replaced by placeholders.",
+  "note": "FE request shapes for the round-4 commands. Consumed by packages/ui/src/r4-cross-layer.test.tsx (FE emits these) and crates/core/tests/qa_r4_cross_layer.rs (real core accepts them and returns expectKeys). Runtime ids are replaced by placeholders.",
   "steps": [
     {
       "step": "fix-prepare-user-diff",
@@ -14,7 +14,8 @@
             "content_after": "<CONTENT_AFTER>"
           }
         ]
-      }
+      },
+      "expectKeys": ["fix_id", "session_id", "finding_id", "ai_call_id", "approval_id", "origin", "state", "summary", "files", "summary_added", "summary_removed", "guard_result", "touches_tests", "test_expectation_changed", "base_manifest", "snapshot_id", "rescan_scan_id", "rescan_outcome", "created_at", "applied_at", "reverted_at", "invalidated_reason", "own_proposal_text"]
     },
     {
       "step": "fix-prepare-ai-own-proposal",
@@ -23,12 +24,14 @@
         "finding_id": "<FINDING_ID>",
         "mode": "own_proposal",
         "instruction": "<INSTRUCTION>"
-      }
+      },
+      "expectKeys": ["ai_call_id", "finding_id", "provider", "display_name", "model", "context_hash", "context_bytes", "status", "items", "not_sent"]
     },
     {
       "step": "reports-preview",
       "method": "reports.preview",
-      "params": { "session_id": "<SESSION_ID>" }
+      "params": { "session_id": "<SESSION_ID>" },
+      "expectKeys": ["content", "formats"]
     },
     {
       "step": "reports-export",
@@ -37,7 +40,8 @@
         "session_id": "<SESSION_ID>",
         "format": "html",
         "target_path": "C:\\Users\\kullanici\\Belgeler\\duyarga-kanit-raporu-2026-12-21-1405-siparisyonetimi.html"
-      }
+      },
+      "expectKeys": ["report_id", "session_id", "format", "file_name", "target_path", "bytes", "sha256", "created_at"]
     }
   ]
 }
