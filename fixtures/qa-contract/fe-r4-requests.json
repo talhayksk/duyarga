@@ -1,8 +1,14 @@
 {
   "round": 4,
   "tickets": ["#09", "#10"],
-  "note": "FE request shapes for the round-4 commands. Consumed by packages/ui/src/r4-cross-layer.test.tsx (FE emits these) and crates/core/tests/qa_r4_cross_layer.rs (real core accepts them and returns expectKeys). Runtime ids are replaced by placeholders.",
+  "note": "FE request shapes for the round-4 commands (including the QA-R4-01 fix: fix.getUserEditBase + the additive instruction on fix.prepareUserDiff). Consumed by packages/ui/src/r4-cross-layer.test.tsx (FE emits these) and crates/core/tests/qa_r4_cross_layer.rs (real core accepts them and returns expectKeys). Runtime ids are replaced by placeholders.",
   "steps": [
+    {
+      "step": "fix-get-user-edit-base",
+      "method": "fix.getUserEditBase",
+      "params": { "finding_id": "<FINDING_ID>" },
+      "expectKeys": ["finding_id", "file_path", "content", "sha256", "byte_len"]
+    },
     {
       "step": "fix-prepare-user-diff",
       "method": "fix.prepareUserDiff",
@@ -13,7 +19,8 @@
             "path": "src/Siparis.Api/Services/OrderImportService.cs",
             "content_after": "<CONTENT_AFTER>"
           }
-        ]
+        ],
+        "instruction": "<INSTRUCTION>"
       },
       "expectKeys": ["fix_id", "session_id", "finding_id", "ai_call_id", "approval_id", "origin", "state", "summary", "files", "summary_added", "summary_removed", "guard_result", "touches_tests", "test_expectation_changed", "base_manifest", "snapshot_id", "rescan_scan_id", "rescan_outcome", "created_at", "applied_at", "reverted_at", "invalidated_reason", "own_proposal_text"]
     },

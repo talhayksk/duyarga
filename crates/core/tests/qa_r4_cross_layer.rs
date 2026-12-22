@@ -63,7 +63,7 @@ fn fixed_full_file() -> String {
 fn core_accepts_every_round4_fe_request_shape_and_runs_the_report_and_own_proposal_flow() {
     let fixture: Value = serde_json::from_str(FIXTURE_JSON).expect("fixture is valid JSON");
     let steps = fixture["steps"].as_array().expect("steps array");
-    assert_eq!(steps.len(), 4);
+    assert_eq!(steps.len(), 5);
 
     let env = TestEnv::new("qa-r4-cross-layer", Some("sample-dotnet"));
     let (session_id, _scan_id) = setup_scanned(&env);
@@ -87,6 +87,7 @@ fn core_accepts_every_round4_fe_request_shape_and_runs_the_report_and_own_propos
     let mut seen: Vec<String> = Vec::new();
     let mut own_call_id = String::new();
     let mut user_fix_id = String::new();
+    let mut user_approval_id = String::new();
     let mut html_bytes: Vec<u8> = Vec::new();
     let mut preview_content = Value::Null;
 
@@ -125,19 +126,48 @@ fn core_accepts_every_round4_fe_request_shape_and_runs_the_report_and_own_propos
         }
 
         match name.as_str() {
+            "fix-get-user-edit-base" => {
+                // QA-R4-01 regression: the editor base is the real, unmasked, full file.
+                assert_eq!(result["finding_id"], finding_id.as_str());
+                assert_eq!(result["file_path"], SERVICE_FILE);
+                let original_text = fs::read_to_string(fixture_path("sample-dotnet").join(SERVICE_FILE)).unwrap();
+                assert_eq!(result["content"], original_text.as_str(), "full real file, not snippet_masked");
+                let original_bytes = fs::read(fixture_path("sample-dotnet").join(SERVICE_FILE)).unwrap();
+                assert_eq!(result["byte_len"].as_u64().unwrap() as usize, original_bytes.len());
+                assert_eq!(result["sha256"], sha256_hex(&original_bytes));
+                assert!(result["content"].as_str().unwrap().lines().count() >= 10, "multi-line full file");
+                let detail = ok(env.engine.call("findings.get", json!({ "finding_id": finding_id })));
+                assert!(
+                    result["content"].as_str().unwrap().lines().count()
+                        > detail["snippet_masked"].as_str().unwrap_or("").lines().count(),
+                    "base is much larger than the masked snippet"
+                );
+            }
             "fix-prepare-user-diff" => {
                 assert_eq!(result["finding_id"], finding_id.as_str());
                 assert_eq!(result["origin"], "user_edited");
                 assert_eq!(result["state"], "proposed");
                 assert!(result["ai_call_id"].is_null(), "AI-free user edit creates no AI call");
-                assert!(result["own_proposal_text"].is_null());
+                // QA-R4-01 / #09-1: the trimmed instruction is recorded on the fix.
+                assert_eq!(result["own_proposal_text"], INSTRUCTION);
                 let files = result["files"].as_array().unwrap();
                 assert_eq!(files.len(), 1);
                 assert_eq!(files[0]["path"], SERVICE_FILE);
                 assert_eq!(files[0]["is_test_file"], false);
-                assert!(files[0]["added"].as_u64().unwrap() >= 1);
-                assert!(files[0]["removed"].as_u64().unwrap() >= 1);
-                assert!(files[0]["diff"].as_str().unwrap().contains("--- a/"));
+                // Only the vulnerable two lines change; the rest of the file is context.
+                assert_eq!(result["summary_added"], 1);
+                assert_eq!(result["summary_removed"], 2);
+                assert_eq!(files[0]["added"], 1);
+                assert_eq!(files[0]["removed"], 2);
+                let diff = files[0]["diff"].as_str().unwrap();
+                assert!(diff.contains("--- a/"));
+                assert!(diff.starts_with("--- a/"), "unified diff starts with the old file header");
+                let removed_lines = diff.lines().filter(|l| l.starts_with('-') && !l.starts_with("---")).count();
+                let added_lines = diff.lines().filter(|l| l.starts_with('+') && !l.starts_with("+++")).count();
+                let context_lines = diff.lines().filter(|l| l.starts_with(' ')).count();
+                assert_eq!(removed_lines, 2, "only the two vulnerable lines are removed");
+                assert_eq!(added_lines, 1);
+                assert!(context_lines >= 4, "the rest of the file stays as diff context ({context_lines})");
                 assert_eq!(result["guard_result"], "ok");
                 assert_eq!(result["touches_tests"], false);
                 assert_eq!(
@@ -146,6 +176,14 @@ fn core_accepts_every_round4_fe_request_shape_and_runs_the_report_and_own_propos
                     "prepareUserDiff never writes the file"
                 );
                 user_fix_id = result["fix_id"].as_str().unwrap().to_string();
+
+                // The approval payload (E-20) carries the instruction as well.
+                let prepared = ok(env.engine.call("fix.prepareApply", json!({ "fix_id": user_fix_id })));
+                assert_eq!(prepared["payload"]["own_proposal_text"], INSTRUCTION);
+                assert_eq!(prepared["payload"]["kind"], "fix_apply");
+                assert_eq!(prepared["payload_hash"].as_str().unwrap().len(), 64);
+                assert_eq!(prepared["requires_confirmations"], json!([]));
+                user_approval_id = prepared["approval_id"].as_str().unwrap().to_string();
             }
             "fix-prepare-ai-own-proposal" => {
                 assert_eq!(result["finding_id"], finding_id.as_str());
@@ -210,7 +248,16 @@ fn core_accepts_every_round4_fe_request_shape_and_runs_the_report_and_own_propos
         }
         seen.push(name);
     }
-    assert_eq!(seen, vec!["fix-prepare-user-diff", "fix-prepare-ai-own-proposal", "reports-preview", "reports-export"]);
+    assert_eq!(
+        seen,
+        vec![
+            "fix-get-user-edit-base",
+            "fix-prepare-user-diff",
+            "fix-prepare-ai-own-proposal",
+            "reports-preview",
+            "reports-export"
+        ]
+    );
 
     // The exported HTML is self-contained, escaped HTML that matches the preview model.
     let html = String::from_utf8(html_bytes.clone()).unwrap();
@@ -229,18 +276,24 @@ fn core_accepts_every_round4_fe_request_shape_and_runs_the_report_and_own_propos
         assert!(!html.contains(absent), "omitted section `{absent}` must not appear in the HTML");
     }
     assert!(html.contains("Bu rapor cihazınızda oluşturuldu"));
+    // The user's instruction is visible in the report while the fix is proposed.
+    assert!(html.contains(INSTRUCTION), "the user instruction appears in the exported report");
 
     // ---- Extra round-4 flow on the same session ---------------------------
     // 1) The user-edited fix can be rejected (recorded as apply_own / not_applicable, no AI text).
     let rejected = ok(env.engine.call("fix.reject", json!({ "fix_id": user_fix_id })));
     assert_eq!(rejected["state"], "rejected");
     assert_eq!(fs::read(env.workspace.join(SERVICE_FILE)).unwrap(), original_service);
+    let invalidated = ok(env.engine.call("approvals.get", json!({ "approval_id": user_approval_id })));
+    assert_eq!(invalidated["status"], "invalidated");
+    assert_eq!(invalidated["invalidated_reason"], "fix_rejected");
     let detail = ok(env.engine.call("findings.get", json!({ "finding_id": finding_id })));
     let last = detail["decision_history"].as_array().unwrap().last().unwrap().clone();
     assert_eq!(last["option"], "apply_own");
     assert_eq!(last["outcome"], "not_applicable");
     assert_eq!(last["fix_id"], user_fix_id.as_str());
-    assert!(last["own_proposal_text"].is_null(), "user-edited path has no instruction field on the BE");
+    // QA-R4-01 hotfix: the AI-free instruction is now recorded in the decision history too.
+    assert_eq!(last["own_proposal_text"], INSTRUCTION);
 
     // 2) The pending own-proposal AI call is approved -> ai proposal fix -> rejected.
     env.transport.push_text(
