@@ -543,6 +543,7 @@ impl Engine {
             "ai.keyRemove" => self.cmd_ai_key_remove(),
             "ai.decide" => self.cmd_ai_decide(params),
             "fix.prepareAi" => self.cmd_fix_prepare_ai(params),
+            "fix.getUserEditBase" => self.cmd_fix_get_user_edit_base(params),
             "fix.composeUserEdit" => self.cmd_fix_compose_user_edit(params),
             "fix.prepareUserDiff" => self.cmd_fix_prepare_user_diff(params),
             "fix.get" => self.cmd_fix_get(params),

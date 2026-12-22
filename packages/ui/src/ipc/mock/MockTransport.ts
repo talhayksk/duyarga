@@ -54,6 +54,8 @@ import type {
   FixPrepareApplyParams,
   FixPrepareApplyResult,
   FixPrepareUserDiffParams,
+  FixUserEditBaseParams,
+  UserEditBase,
   FixUpdatedEvent,
   ReportContent,
   ReportExportResult,
@@ -127,6 +129,7 @@ import {
   SAMPLE_FINDING_DETAILS,
   SCAN_DURATION_MS,
   KB_UPDATED_VERSION,
+  MOCK_WORKSPACE_FILES,
   appInfo,
   buildAiContextManifest,
   buildApprovalPayload,
@@ -218,6 +221,10 @@ interface MockFix {
   detail: FixDetail;
   findingId: string;
   sessionId: string;
+  /** Mock workspace file state of a `user_edited` whole-file fix (#09, QA-R4-01). */
+  filePath?: string;
+  fileBefore?: string;
+  fileAfter?: string;
 }
 
 type MockApprovalStatus =
@@ -329,6 +336,9 @@ export class MockTransport {
   private rescanOutcomeQueue: RescanOutcome[] = [];
   private runningRescan: RunningRescan | null = null;
   private rescanTimer: ReturnType<typeof setInterval> | null = null;
+
+  /* Round 4 (#09) state: mock workspace file overrides (whole-file user edits). */
+  private fileOverrides = new Map<string, string>();
 
   /* Round 4 (#10) state: evidence report exports + simulated file system + format support. */
   private reportExports: ReportExportResult[] = [];
@@ -636,6 +646,17 @@ export class MockTransport {
     return null;
   }
 
+  /** Current content of a mock workspace file (tests: apply/revert whole-file checks). */
+  getMockFile(path: string): string | null {
+    if (this.fileOverrides.has(path)) return this.fileOverrides.get(path)!;
+    return MOCK_WORKSPACE_FILES[path] ?? null;
+  }
+
+  /** Initial mock workspace file text for a path (same as MOCK_WORKSPACE_FILES). */
+  private currentFileContent(path: string): string | null {
+    return this.getMockFile(path);
+  }
+
   /** Seeds a prior completed scan/session (tests and preview deep links). */
   seedCompletedScan(
     args: { workspacePath?: string; findingSet?: 'default' | 'none' } = {},
@@ -813,6 +834,8 @@ export class MockTransport {
         return this.revertFix(params as unknown as FixIdParams);
       case 'fix.prepareUserDiff':
         return this.prepareUserDiff(params as unknown as FixPrepareUserDiffParams);
+      case 'fix.getUserEditBase':
+        return this.getUserEditBase(params as unknown as FixUserEditBaseParams);
       case 'reports.preview':
         return this.reportsPreview(params as unknown as ReportsPreviewParams);
       case 'reports.export':
@@ -2140,6 +2163,10 @@ export class MockTransport {
     fix.detail.applied_at = now;
     fix.detail.rescan_scan_id = rescanScanId;
     fix.detail.approval_id = approval.approval_id;
+    // Whole-file user edit (#09): apply replaces the mock workspace file content.
+    if (fix.filePath !== undefined && fix.fileAfter !== undefined) {
+      this.fileOverrides.set(fix.filePath, fix.fileAfter);
+    }
     approval.result = {
       fix_id: fix.detail.fix_id,
       snapshot_id: snapshotId,
@@ -2222,6 +2249,10 @@ export class MockTransport {
     const revertedAt = this.nowIso();
     fix.detail.state = 'reverted';
     fix.detail.reverted_at = revertedAt;
+    // Whole-file user edit (#09): revert restores the byte-identical mock file.
+    if (fix.filePath !== undefined && fix.fileBefore !== undefined) {
+      this.fileOverrides.set(fix.filePath, fix.fileBefore);
+    }
     const target = this.findFinding(fix.findingId);
     if (target) {
       const statusBefore = target.finding.status;
@@ -2292,15 +2323,97 @@ export class MockTransport {
   }
 
   /**
+   * BE `fix.getUserEditBase` (#09, QA-R4-01): complete, unmasked current text
+   * of the finding's file for the no-AI editor. Read-only: no rows, no events.
+   */
+  private getUserEditBase(p: FixUserEditBaseParams): UserEditBase {
+    this.requireConsent();
+    const raw = p as unknown as Record<string, unknown>;
+    if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) throw paramError('params');
+    for (const key of Object.keys(raw)) {
+      if (key !== 'finding_id') {
+        throw mockError('INVALID_PARAMS', `unknown field: ${key}`, { field: key });
+      }
+    }
+    const findingId = typeof p.finding_id === 'string' ? p.finding_id.trim() : '';
+    if (!findingId) throw paramError('finding_id');
+    const target = this.findFinding(findingId);
+    if (!target) {
+      throw mockError('FINDING_NOT_FOUND', `No finding with id ${findingId}`, {
+        finding_id: findingId,
+      });
+    }
+    const { finding } = target;
+    if (!('file' in finding.location)) {
+      throw mockError('FIX_NO_FILE_LOCATION', 'The finding has no file location to edit.', {
+        finding_id: findingId,
+      });
+    }
+    const filePath = finding.location.file;
+    const content = this.currentFileContent(filePath);
+    if (content === null) {
+      throw mockError('FIX_FILE_UNREADABLE', `The file of finding ${findingId} cannot be read.`, {
+        finding_id: findingId,
+        file_path: filePath,
+        reason: 'not_found',
+      });
+    }
+    if (content.includes('\u0000')) {
+      throw mockError('FIX_UNSUPPORTED_FILE', `The file of finding ${findingId} is binary.`, {
+        finding_id: findingId,
+        file_path: filePath,
+        reason: 'binary',
+      });
+    }
+    const byteLen = utf8Length(content);
+    if (byteLen > 256 * 1024) {
+      throw mockError('FIX_FILE_TOO_LARGE', `The file of finding ${findingId} exceeds 256 KiB.`, {
+        finding_id: findingId,
+        file_path: filePath,
+        max_bytes: 256 * 1024,
+      });
+    }
+    return {
+      finding_id: findingId,
+      file_path: filePath,
+      content,
+      sha256: mockSha256(content),
+      byte_len: byteLen,
+    };
+  }
+
+  /**
    * BE `fix.prepareUserDiff` (#09): no AI call; the user's own edited content
-   * becomes a `user_edited` fix proposal (guard runs on the diff). The caller
+   * (the complete new file text) becomes a `user_edited` fix proposal, diffed
+   * against the real mock workspace file (never the masked snippet). An
+   * optional `instruction` (trimmed 1..=4000) is stored as `own_proposal_text`
+   * and carried into the approval payload and decision history. The caller
    * still has to pass `fix.prepareApply` → E-20 → `approvals.decide` before
    * anything is written.
    */
   private prepareUserDiff(p: FixPrepareUserDiffParams): FixDetail {
     this.requireConsent();
+    const raw = p as unknown as Record<string, unknown>;
+    for (const key of Object.keys(raw)) {
+      if (key !== 'finding_id' && key !== 'files' && key !== 'instruction') {
+        throw mockError('INVALID_PARAMS', `unknown field: ${key}`, { field: key });
+      }
+    }
     const findingId = typeof p.finding_id === 'string' ? p.finding_id.trim() : '';
     if (!findingId) throw paramError('finding_id');
+    let instruction: string | null = null;
+    if (p.instruction !== undefined && p.instruction !== null) {
+      if (typeof p.instruction !== 'string') {
+        throw mockError('INVALID_PARAMS', 'instruction must be a string', { field: 'instruction' });
+      }
+      const trimmed = p.instruction.trim();
+      if (trimmed === '' || Array.from(trimmed).length > 4000) {
+        throw mockError('INVALID_PARAMS', 'instruction must be 1..=4000 characters', {
+          field: 'instruction',
+        });
+      }
+      instruction = trimmed;
+    }
     const target = this.findFinding(findingId);
     if (!target) {
       throw mockError('FINDING_NOT_FOUND', `No finding with id ${findingId}`, {
@@ -2327,6 +2440,8 @@ export class MockTransport {
     const input = files[0]!;
     const path = typeof input.path === 'string' ? input.path.trim() : '';
     const allowedPath = finding.location.file;
+    const fileParamError = (reason: string, message: string) =>
+      mockError('INVALID_PARAMS', message, { field: 'files', index: 0, reason, path });
     if (
       path === '' ||
       path.includes('\\') ||
@@ -2334,44 +2449,50 @@ export class MockTransport {
       /^[A-Za-z]:/.test(path) ||
       path.split('/').some((segment) => segment === '..' || segment === '.' || segment === '.git')
     ) {
-      throw mockError('INVALID_PARAMS', 'path must be a workspace-relative path', {
-        field: 'files',
-        reason: 'path_not_allowed',
-      });
+      throw fileParamError('invalid_path', 'path must be a workspace-relative path');
+    }
+    if (typeof input === 'object' && input !== null) {
+      for (const key of Object.keys(input as Record<string, unknown>)) {
+        if (key !== 'path' && key !== 'content_after') {
+          throw mockError('INVALID_PARAMS', `unknown field: ${key}`, { field: 'files' });
+        }
+      }
     }
     if (path !== allowedPath) {
-      throw mockError('INVALID_PARAMS', `only the finding's file (${allowedPath}) can be edited`, {
-        field: 'files',
-        reason: 'path_not_allowed',
-      });
+      throw fileParamError(
+        'path_not_allowed',
+        `only the finding's file (${allowedPath}) can be edited`,
+      );
     }
     const contentAfter = typeof input.content_after === 'string' ? input.content_after : null;
     if (contentAfter === null) throw paramError('content_after');
-    if (contentAfter.length > 512 * 1024) {
-      throw mockError('INVALID_PARAMS', 'content_after is too large', {
-        field: 'content_after',
-      });
+    if (contentAfter.length > 1024 * 1024) {
+      throw fileParamError('too_large', 'content_after exceeds the 1 MiB edit limit');
     }
     if (contentAfter.includes('\u0000')) {
-      throw mockError('FIX_GUARD_BLOCKED', 'binary content cannot be edited as text', {
-        finding_id: findingId,
-        path,
-        guard_result: 'blocked_binary',
-        reason: 'blocked_binary',
-      });
+      throw fileParamError('not_text', 'content_after is binary');
     }
-    const before = finding.snippet_masked ?? '';
+    const before = this.currentFileContent(allowedPath);
+    if (before === null) {
+      throw fileParamError('not_found', `file ${allowedPath} is not editable`);
+    }
     if (contentAfter === before) {
-      throw mockError('INVALID_PARAMS', 'no change in the edited content', {
-        field: 'content_after',
-        reason: 'unchanged',
-      });
+      throw fileParamError(
+        'no_change',
+        `new content of ${allowedPath} does not differ from the current file`,
+      );
     }
-    const guard = classifyUserEditGuard(path, before, contentAfter);
+    if (before === '') {
+      throw fileParamError(
+        'empty_file',
+        `file ${allowedPath} is empty and cannot be edited as a whole-file replacement`,
+      );
+    }
+    const guard = classifyUserEditGuard(allowedPath, before, contentAfter);
     if (guard.blocked) {
       throw mockError('FIX_GUARD_BLOCKED', `The test guard blocked the edit (${guard.guardResult}).`, {
         finding_id: findingId,
-        path,
+        path: allowedPath,
         guard_result: guard.guardResult,
         reason: guard.guardResult,
       });
@@ -2387,10 +2508,10 @@ export class MockTransport {
       approval_id: null,
       origin: 'user_edited',
       state: 'proposed',
-      summary: `Kullanıcı düzenlemesi: ${path}`,
+      summary: `Kullanıcı düzenlemesi: ${allowedPath}`,
       files: [
         {
-          path,
+          path: allowedPath,
           change_type: 'modify',
           added: diff.added,
           removed: diff.removed,
@@ -2403,7 +2524,7 @@ export class MockTransport {
       guard_result: guard.guardResult,
       touches_tests: guard.touchesTests,
       test_expectation_changed: false,
-      base_manifest: [{ path, sha256: mockSha256(before) }],
+      base_manifest: [{ path: allowedPath, sha256: mockSha256(before) }],
       snapshot_id: null,
       rescan_scan_id: null,
       rescan_outcome: null,
@@ -2411,9 +2532,16 @@ export class MockTransport {
       applied_at: null,
       reverted_at: null,
       invalidated_reason: null,
-      own_proposal_text: null,
+      own_proposal_text: instruction,
     };
-    this.fixes.push({ detail, findingId, sessionId });
+    this.fixes.push({
+      detail,
+      findingId,
+      sessionId,
+      filePath: allowedPath,
+      fileBefore: before,
+      fileAfter: contentAfter,
+    });
     this.emit(EVENTS.fixUpdated, {
       fix_id: fixId,
       state: 'proposed',

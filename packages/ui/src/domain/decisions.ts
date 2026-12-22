@@ -65,8 +65,14 @@ export function ownInstructionLine(instruction: string): string {
 
 export const OWN_EDITOR_TITLE = 'Düzeltmeyi kendiniz düzenleyin';
 export const OWN_EDITOR_FILE_LABEL = 'Dosya';
+export const OWN_EDITOR_LOADING = 'Dosya yükleniyor…';
 export const OWN_EDITOR_BEFORE_LABEL = 'Önceki içerik (mevcut)';
 export const OWN_EDITOR_AFTER_LABEL = 'Sonraki içerik (düzenlenecek)';
+
+/** File meta line of the editor base (`byte_len` from `fix.getUserEditBase`). */
+export function ownEditorFileMeta(byteLen: number, lineCount: number): string {
+  return `${byteLen} bayt • ${lineCount} satır`;
+}
 export const OWN_EDITOR_HINT =
   'Kaydettiğinizde onay ekranı açılır; siz onaylamadan hiçbir dosya değişmez.';
 export const OWN_EDITOR_SUBMIT = 'Onaya geç';

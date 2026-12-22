@@ -221,4 +221,54 @@ describe('error code -> Turkish user message mapping (architecture §5.1, UX §8
       }),
     ).toBe('Bu dosya ikili (binary) olduğu için metin olarak düzenlenemez.');
   });
+
+  it('maps the round-4 editor-base codes (QA-R4-01) to fixed Turkish copy', () => {
+    expect(userMessageForError({ code: 'FIX_NO_FILE_LOCATION', message: 'x' })).toBe(
+      'Bu bulgu bir dosya konumuna bağlı değil; düzenlenecek dosya yok.',
+    );
+    expect(
+      userMessageForError({
+        code: 'FIX_FILE_UNREADABLE',
+        message: 'x',
+        details: { reason: 'not_found' },
+      }),
+    ).toBe('Dosya çalışma alanında bulunamadı.');
+    expect(
+      userMessageForError({
+        code: 'FIX_FILE_UNREADABLE',
+        message: 'x',
+        details: { reason: 'not_a_file' },
+      }),
+    ).toBe('Dosya çalışma alanında bulunamadı.');
+    expect(
+      userMessageForError({
+        code: 'FIX_FILE_UNREADABLE',
+        message: 'x',
+        details: { reason: 'invalid_path' },
+      }),
+    ).toBe('Dosya yolu geçersiz veya çalışma alanının dışında.');
+    expect(
+      userMessageForError({
+        code: 'FIX_FILE_UNREADABLE',
+        message: 'x',
+        details: { reason: 'outside_workspace' },
+      }),
+    ).toBe('Dosya yolu geçersiz veya çalışma alanının dışında.');
+    expect(
+      userMessageForError({
+        code: 'FIX_FILE_UNREADABLE',
+        message: 'x',
+        details: { reason: 'workspace_missing' },
+      }),
+    ).toBe('Çalışma klasörü bulunamadı.');
+    expect(
+      userMessageForError({ code: 'FIX_FILE_UNREADABLE', message: 'x', details: { reason: 'unreadable' } }),
+    ).toBe('Dosya okunamadı; erişim iznini veya dosyanın durumunu kontrol edip yeniden deneyin.');
+    expect(userMessageForError({ code: 'FIX_UNSUPPORTED_FILE', message: 'x' })).toBe(
+      'Bu dosya ikili (binary) veya geçersiz kodlamada olduğu için metin olarak düzenlenemez.',
+    );
+    expect(userMessageForError({ code: 'FIX_FILE_TOO_LARGE', message: 'x' })).toBe(
+      'Dosya çok büyük; bu düzenleyicide en fazla 256 KB dosya düzenlenebilir.',
+    );
+  });
 });

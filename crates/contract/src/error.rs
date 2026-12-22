@@ -119,6 +119,14 @@ pub enum ErrorCode {
     ReportTargetExists,
     /// Writing the exported report file failed (permissions, disk, ...).
     ReportWriteFailed,
+    /// The finding has no file location, so there is no editable base content for it.
+    FixNoFileLocation,
+    /// The finding's file cannot be read as workspace text (missing, not a file, invalid path or outside the workspace).
+    FixFileUnreadable,
+    /// The finding's file is binary (NUL bytes) or not valid UTF-8.
+    FixUnsupportedFile,
+    /// The finding's file exceeds the 256 KiB user-edit base limit.
+    FixFileTooLarge,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
@@ -231,6 +239,10 @@ impl ErrorCode {
             ReportTargetInvalid => "REPORT_TARGET_INVALID",
             ReportTargetExists => "REPORT_TARGET_EXISTS",
             ReportWriteFailed => "REPORT_WRITE_FAILED",
+            FixNoFileLocation => "FIX_NO_FILE_LOCATION",
+            FixFileUnreadable => "FIX_FILE_UNREADABLE",
+            FixUnsupportedFile => "FIX_UNSUPPORTED_FILE",
+            FixFileTooLarge => "FIX_FILE_TOO_LARGE",
         }
     }
 }

@@ -4,4 +4,8 @@ import type { FixUserFileInput } from "./FixUserFileInput";
 /**
  * `fix.prepareUserDiff` params: the user's own edit of allowed workspace files (no AI call).
  */
-export type FixPrepareUserDiffParams = { finding_id: string, files: Array<FixUserFileInput>, };
+export type FixPrepareUserDiffParams = { finding_id: string, files: Array<FixUserFileInput>, 
+/**
+ * Optional free-text user instruction (1..=4000 chars, trimmed); stored as the fix's own-proposal text (#09).
+ */
+instruction?: string, };

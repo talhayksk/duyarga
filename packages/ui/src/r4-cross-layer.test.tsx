@@ -31,6 +31,7 @@ import {
   OWN_PROPOSAL_TITLE,
 } from './domain/decisions';
 import { REPORT_SCREEN_TITLE } from './domain/report';
+import { MOCK_WORKSPACE_FILES } from './ipc/mock/fixtures';
 import { createMock, seedReady, setRoute } from './test/renderApp';
 import fixture from '../../../fixtures/qa-contract/fe-r4-requests.json';
 
@@ -44,6 +45,8 @@ const STEPS = fixture.steps as Step[];
 const ROUND4_METHODS = new Set(STEPS.map((step) => step.method));
 const CRITICAL = 'Güvenli olmayan deserialization (BinaryFormatter)';
 const CRITICAL_SNIPPET = 'var obj = new BinaryFormatter().Deserialize(stream);';
+const CRITICAL_SOURCE =
+  MOCK_WORKSPACE_FILES['src/Siparis.Api/Services/OrderImportService.cs']!;
 const INSTRUCTION =
   'BinaryFormatter yerine System.Text.Json kullan ve içe aktarılan türleri beyaz listeye al.';
 const CONTENT_AFTER = 'var siparis = await JsonSerializer.DeserializeAsync<Siparis>(stream);';
@@ -79,6 +82,11 @@ function canonical(request: { method: string; params: Record<string, unknown> })
     if (typeof params[key] === 'string') params[key] = PLACEHOLDER_BY_KEY[key];
   }
   if (typeof params.instruction === 'string') params.instruction = '<INSTRUCTION>';
+  // Round-4 fix (QA-R4-01): `fix.prepareUserDiff` gained an optional `instruction`
+  // (#09). The shared QA fixture predates that additive field and stays untouched
+  // for the Rust replay, so the instruction is dropped from the shape comparison
+  // here and asserted explicitly below.
+  if (request.method === 'fix.prepareUserDiff') delete params.instruction;
   if (Array.isArray(params.files)) {
     params.files = (params.files as Array<Record<string, unknown>>).map((file) => ({
       ...file,
@@ -111,7 +119,8 @@ describe('round 4 request shapes match the cross-layer fixture (#09/#10)', () =>
     await user.click(within(own).getByRole('button', { name: OWN_PROPOSAL_SUBMIT_EDIT }));
     const editor = await screen.findByRole('dialog', { name: OWN_EDITOR_TITLE });
     const after = within(editor).getByLabelText(OWN_EDITOR_AFTER_LABEL);
-    await waitFor(() => expect(after).toHaveValue(CRITICAL_SNIPPET));
+    await waitFor(() => expect(after).toHaveValue(CRITICAL_SOURCE));
+    expect(CRITICAL_SOURCE).not.toBe(CRITICAL_SNIPPET);
     fireEvent.change(after, { target: { value: CONTENT_AFTER } });
     await user.click(within(editor).getByRole('button', { name: OWN_EDITOR_SUBMIT }));
     const approval = await screen.findByRole('dialog', { name: FIX_APPROVAL_TITLE });
@@ -142,6 +151,10 @@ describe('round 4 request shapes match the cross-layer fixture (#09/#10)', () =>
     await screen.findByRole('heading', { level: 2, name: 'Özet' });
     await user.click(screen.getByRole('button', { name: 'Dışa aktar' }));
     await screen.findByTestId('report-saved');
+
+    // The trimmed E-19 instruction is sent with the user diff (#09).
+    const userDiffRequest = recording.requests.find((r) => r.method === 'fix.prepareUserDiff');
+    expect(userDiffRequest?.params.instruction).toBe(INSTRUCTION);
 
     const expected = new Set(STEPS.map((step) => canonical({ method: step.method, params: step.params })));
     const observed = new Set(

@@ -26,7 +26,7 @@ use duyarga_store::rows::{
     AiCallRow, AiConnectionRow, FindingRow, FixRow, NewApprovalRow, NewDecisionRow, NewFixRow,
 };
 use duyarga_wsops::snapshot::{restore_snapshot, verify_files, VerifyPhase};
-use duyarga_wsops::{file_sha256, normalize_rel_path, read_text};
+use duyarga_wsops::{file_sha256, normalize_rel_path, read_text, sha256_hex, WsError, WsErrorKind};
 use serde_json::{json, Value};
 use std::path::Path;
 
@@ -36,6 +36,8 @@ pub(crate) const OWN_PROPOSAL_INSTRUCTION: &str = "Sen Duyarga'nın güvenlik d�
 
 pub(crate) const MAX_INSTRUCTION_CHARS: usize = 4000;
 pub(crate) const MAX_USER_FILES: usize = 32;
+/// Size limit of the read-only editor base (`fix.getUserEditBase`): 256 KiB.
+pub(crate) const MAX_USER_EDIT_BASE_BYTES: u64 = 256 * 1024;
 
 pub(crate) const WHOLE_FILE_LIMIT: usize = 64 * 1024;
 pub(crate) const WINDOW_RADIUS: usize = 20;
@@ -67,6 +69,57 @@ pub(crate) fn call_own_instruction(call: &AiCallRow) -> Option<String> {
         .into_iter()
         .find(|i| i.key == "own_instruction")
         .map(|i| i.content)
+}
+
+/// Validates a free-text user instruction (#09): trimmed, 1..=4000 characters.
+fn validate_instruction(raw: &str) -> Result<String, ApiError> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err(ApiError::param(
+            "instruction",
+            "instruction must not be empty",
+        ));
+    }
+    if trimmed.chars().count() > MAX_INSTRUCTION_CHARS {
+        return Err(ApiError::param(
+            "instruction",
+            "instruction must be at most 4000 characters",
+        ));
+    }
+    Ok(trimmed.to_string())
+}
+
+/// Maps a `wsops` read failure of the editor-base file to a typed error.
+fn map_user_edit_base_error(finding_id: &str, file_path: &str, e: WsError) -> ApiError {
+    match e.kind {
+        WsErrorKind::NotText => ApiError::with_details(
+            ErrorCode::FixUnsupportedFile,
+            format!("The file of finding {finding_id} is binary or not valid UTF-8: {}", e.message),
+            json!({ "finding_id": finding_id, "file_path": file_path, "reason": "binary_or_not_utf8" }),
+        ),
+        WsErrorKind::TooLarge => ApiError::with_details(
+            ErrorCode::FixFileTooLarge,
+            format!(
+                "The file of finding {finding_id} exceeds the {MAX_USER_EDIT_BASE_BYTES} byte limit: {}",
+                e.message
+            ),
+            json!({ "finding_id": finding_id, "file_path": file_path, "max_bytes": MAX_USER_EDIT_BASE_BYTES }),
+        ),
+        other => {
+            let reason = match other {
+                WsErrorKind::InvalidPath => "invalid_path",
+                WsErrorKind::OutsideWorkspace => "outside_workspace",
+                WsErrorKind::NotFound => "not_found",
+                WsErrorKind::NotAFile => "not_a_file",
+                _ => "unreadable",
+            };
+            ApiError::with_details(
+                ErrorCode::FixFileUnreadable,
+                format!("The file of finding {finding_id} cannot be read: {}", e.message),
+                json!({ "finding_id": finding_id, "file_path": file_path, "reason": reason }),
+            )
+        }
+    }
 }
 
 fn fix_not_applicable(finding_id: &str, reason: &str) -> ApiError {
@@ -413,20 +466,7 @@ impl Engine {
                         "instruction is required for mode 'own_proposal'",
                     )
                 })?;
-                let trimmed = raw.trim();
-                if trimmed.is_empty() {
-                    return Err(ApiError::param(
-                        "instruction",
-                        "instruction must not be empty",
-                    ));
-                }
-                if trimmed.chars().count() > MAX_INSTRUCTION_CHARS {
-                    return Err(ApiError::param(
-                        "instruction",
-                        "instruction must be at most 4000 characters",
-                    ));
-                }
-                ("own_proposal_to_diff", Some(trimmed.to_string()))
+                ("own_proposal_to_diff", Some(validate_instruction(raw)?))
             }
         };
         let client_request_id = normalize_client_request_id(p.client_request_id.as_deref())?;
@@ -775,7 +815,7 @@ impl Engine {
         } else {
             Vec::new()
         };
-        let payload = json!({
+        let mut payload = json!({
             "kind": "fix_apply",
             "fix_id": fix.id,
             "session_id": fix.session_id,
@@ -796,6 +836,11 @@ impl Engine {
             "base_manifest": base_manifest,
             "reversibility": "Geri alınabilir: uygulamadan önce geri dönüş noktası oluşturulur; tek işlemle geri alabilirsiniz.",
         });
+        // #09: carry the user's own-proposal instruction into the approval/E-20 payload
+        // when present (additive; omitted for fixes without own-proposal text).
+        if let Some(text) = fix_own_proposal_text(&fix) {
+            payload["own_proposal_text"] = json!(text);
+        }
         let payload_json = serde_json::to_string(&payload).map_err(|e| ApiError::internal(e.to_string()))?;
         let payload_hash = hash_canonical(&payload).map_err(|e| ApiError::internal(e.to_string()))?;
         let confirmations = p
@@ -1029,12 +1074,74 @@ impl Engine {
         })
     }
 
+    /// `fix.getUserEditBase` (#09, QA-R4-01): read-only helper returning the
+    /// complete, unmasked current text of the finding's file so the no-AI
+    /// editor starts from the real file instead of the masked snippet. Nothing
+    /// is written or snapshotted; allowed for any decision status of the finding.
+    pub(crate) fn cmd_fix_get_user_edit_base(&self, params: Value) -> Result<Value, ApiError> {
+        self.require_privacy_consent()?;
+        let p: FixUserEditBaseParams = parse_params(params)?;
+        let finding_id = p.finding_id.trim();
+        if finding_id.is_empty() {
+            return Err(ApiError::param("finding_id", "finding_id must not be empty"));
+        }
+        let finding = {
+            let conn = self.db.conn();
+            findings::get(&conn, finding_id).map_err(map_store_error)?
+        }
+        .ok_or_else(|| crate::engine::finding_not_found(finding_id))?;
+        let file_path = finding
+            .file_path
+            .as_deref()
+            .map(str::trim)
+            .filter(|path| !path.is_empty())
+            .map(str::to_string)
+            .ok_or_else(|| {
+                ApiError::with_details(
+                    ErrorCode::FixNoFileLocation,
+                    format!("Finding {finding_id} has no file location to edit."),
+                    json!({ "finding_id": finding_id }),
+                )
+            })?;
+        let workspace = {
+            let conn = self.db.conn();
+            workspaces::get(&conn, &finding.workspace_id).map_err(map_store_error)?
+        };
+        let Some(workspace) = workspace else {
+            return Err(ApiError::with_details(
+                ErrorCode::FixFileUnreadable,
+                format!("The workspace of finding {finding_id} is missing."),
+                json!({ "finding_id": finding_id, "file_path": file_path, "reason": "workspace_missing" }),
+            ));
+        };
+        let root = Path::new(&workspace.path);
+        let content = read_text(root, &file_path, MAX_USER_EDIT_BASE_BYTES)
+            .map_err(|e| map_user_edit_base_error(finding_id, &file_path, e))?;
+        if content.as_bytes().contains(&0) {
+            return Err(ApiError::with_details(
+                ErrorCode::FixUnsupportedFile,
+                format!("The file of finding {finding_id} is binary (contains NUL bytes)."),
+                json!({ "finding_id": finding_id, "file_path": file_path, "reason": "binary" }),
+            ));
+        }
+        let sha256 = sha256_hex(content.as_bytes());
+        let byte_len = content.len() as u64;
+        to_value(UserEditBase {
+            finding_id: finding.id.clone(),
+            file_path,
+            content,
+            sha256,
+            byte_len,
+        })
+    }
+
     /// `fix.prepareUserDiff` (#09): the user's own edited file contents become
     /// a `proposed` fix (`origin='user_edited'`, no `ai_call`) with diff, base
     /// manifest and the `wsops` test-guard decision. Nothing is written to the
     /// workspace; the change still goes through `fix.prepareApply` →
     /// `approvals.decide`. Blocked test edits return `FIX_GUARD_BLOCKED` and
-    /// create no fix (all-or-nothing).
+    /// create no fix (all-or-nothing). An optional `instruction` is stored as
+    /// the fix's own-proposal text and carried into the decision history.
     pub(crate) fn cmd_fix_prepare_user_diff(&self, params: Value) -> Result<Value, ApiError> {
         self.require_privacy_consent()?;
         let p: FixPrepareUserDiffParams = parse_params(params)?;
@@ -1042,6 +1149,10 @@ impl Engine {
         if finding_id.is_empty() {
             return Err(ApiError::param("finding_id", "finding_id must not be empty"));
         }
+        let instruction = match p.instruction.as_deref() {
+            Some(raw) => Some(validate_instruction(raw)?),
+            None => None,
+        };
         if p.files.is_empty() {
             return Err(ApiError::param("files", "files must not be empty"));
         }
@@ -1170,12 +1281,16 @@ impl Engine {
             .map_err(|e| ApiError::internal(e.to_string()))?;
         let files_json = serde_json::to_string(&patch.file_items())
             .map_err(|e| ApiError::internal(e.to_string()))?;
-        let diff_json = serde_json::to_string(&json!({
+        let mut diff_value = json!({
             "schema": "duyarga.fixdiff/v1",
             "summary": patch.summary,
             "edits": patch.edits.iter().map(|e| json!({"path": e.path, "find": e.find, "replace": e.replace})).collect::<Vec<_>>(),
-        }))
-        .map_err(|e| ApiError::internal(e.to_string()))?;
+        });
+        if let Some(text) = &instruction {
+            diff_value["own_proposal_text"] = json!(text);
+        }
+        let diff_json = serde_json::to_string(&diff_value)
+            .map_err(|e| ApiError::internal(e.to_string()))?;
         let fix_id = new_id();
         let now = now_utc();
         {

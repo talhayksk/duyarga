@@ -33,12 +33,15 @@ import {
   REPORT_TRUST_NOTE,
   reportSavedMessage,
 } from '../../domain/report';
-import { FIRST_SESSION_ID } from '../../ipc/mock/fixtures';
+import { FIRST_SESSION_ID, MOCK_WORKSPACE_FILES } from '../../ipc/mock/fixtures';
 
 const CRITICAL_ID = '0193b7c4-9a01-7d52-b7c3-2f1e0a9d8c44';
 const SECRET_ID = '0193b7c4-9a02-7d52-8e10-71c2a4b6d909';
 const CRITICAL_FILE = 'src/Siparis.Api/Services/OrderImportService.cs';
+const CRITICAL_SNIPPET = 'var obj = new BinaryFormatter().Deserialize(stream);';
 const EDIT_AFTER = 'var siparis = await JsonSerializer.DeserializeAsync<Siparis>(stream);';
+// `fix.prepareUserDiff` replaces the whole file: one token changed in the full text (+1 −1).
+const FULL_EDIT_AFTER = MOCK_WORKSPACE_FILES[CRITICAL_FILE]!.replace(CRITICAL_SNIPPET, EDIT_AFTER);
 const EXPECTED_STEM = 'duyarga-kanit-raporu-2026-12-21-1405-siparisyonetimi';
 const DEFAULT_HTML_PATH = `C:\\Users\\kullanici\\Belgeler\\${EXPECTED_STEM}.html`;
 const DEFAULT_PDF_PATH = `C:\\Users\\kullanici\\Belgeler\\${EXPECTED_STEM}.pdf`;
@@ -58,7 +61,7 @@ async function seedVerifiedUserFix(mock: ReturnType<typeof createMock>): Promise
   const prepared = await mock.call({
     id: 'seed-prepare-user-diff',
     method: 'fix.prepareUserDiff',
-    params: { finding_id: CRITICAL_ID, files: [{ path: CRITICAL_FILE, content_after: EDIT_AFTER }] },
+    params: { finding_id: CRITICAL_ID, files: [{ path: CRITICAL_FILE, content_after: FULL_EDIT_AFTER }] },
   });
   if ('error' in prepared) throw new Error('prepareUserDiff failed');
   const fixId = (prepared.result as { fix_id: string }).fix_id;

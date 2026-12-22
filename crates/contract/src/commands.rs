@@ -876,6 +876,34 @@ pub struct FixUserFileInput {
 pub struct FixPrepareUserDiffParams {
     pub finding_id: String,
     pub files: Vec<FixUserFileInput>,
+    /// Optional free-text user instruction (1..=4000 chars, trimmed); stored as the fix's own-proposal text (#09).
+    #[serde(default)]
+    #[ts(optional)]
+    pub instruction: Option<String>,
+}
+
+/// `fix.getUserEditBase` params: the complete, unmasked current content of the finding's file (#09).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+#[serde(deny_unknown_fields)]
+pub struct FixUserEditBaseParams {
+    pub finding_id: String,
+}
+
+/// Result of `fix.getUserEditBase`: read-only base content of the finding's file for the no-AI editor (#09).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct UserEditBase {
+    pub finding_id: String,
+    /// Workspace-relative path of the finding's file (`/` separators).
+    pub file_path: String,
+    /// Complete, unmasked UTF-8 text equal to the file on disk.
+    pub content: String,
+    /// Lowercase hex SHA-256 of the raw file bytes.
+    pub sha256: String,
+    /// Raw byte length of the file on disk.
+    #[ts(type = "number")]
+    pub byte_len: u64,
 }
 
 /// One editable file returned by `fix.composeUserEdit` (#09): current base and proposed content.

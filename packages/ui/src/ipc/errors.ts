@@ -103,6 +103,15 @@ const MESSAGES: Record<string, string> = {
     'Rapor kaydedilemedi: kaydetme konumu geçersiz. Tam bir dosya yolu seçin.',
   REPORT_TARGET_EXISTS: 'Bu konumda aynı adlı bir dosya zaten var.',
   REPORT_WRITE_FAILED: 'Rapor kaydedilemedi. Farklı bir konum seçip yeniden deneyin.',
+  /* --- round-4 fix (QA-R4-01) editor-base codes from crates/contract ErrorCode --- */
+  FIX_NO_FILE_LOCATION:
+    'Bu bulgu bir dosya konumuna bağlı değil; düzenlenecek dosya yok.',
+  FIX_FILE_UNREADABLE:
+    'Dosya okunamadı; erişim iznini veya dosyanın durumunu kontrol edip yeniden deneyin.',
+  FIX_UNSUPPORTED_FILE:
+    'Bu dosya ikili (binary) veya geçersiz kodlamada olduğu için metin olarak düzenlenemez.',
+  FIX_FILE_TOO_LARGE:
+    'Dosya çok büyük; bu düzenleyicide en fazla 256 KB dosya düzenlenebilir.',
 };
 
 const FALLBACK = 'Beklenmeyen bir hata oluştu. Yeniden deneyin.';
@@ -147,6 +156,19 @@ export function userMessageForError(error: ErrorLike): string {
       return 'Bu dosya ikili (binary) olduğu için metin olarak düzenlenemez.';
     }
     return MESSAGES.FIX_GUARD_BLOCKED as string;
+  }
+
+  // #09: the editor base could not be read; select calm copy by BE details.reason.
+  if (code === 'FIX_FILE_UNREADABLE') {
+    const reason = readDetail(error.details, 'reason');
+    if (reason === 'not_found' || reason === 'not_a_file') {
+      return 'Dosya çalışma alanında bulunamadı.';
+    }
+    if (reason === 'invalid_path' || reason === 'outside_workspace') {
+      return 'Dosya yolu geçersiz veya çalışma alanının dışında.';
+    }
+    if (reason === 'workspace_missing') return 'Çalışma klasörü bulunamadı.';
+    return MESSAGES.FIX_FILE_UNREADABLE as string;
   }
 
   // #10: report write failures are mapped by reason (UX G4 error copy).

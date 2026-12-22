@@ -1,17 +1,21 @@
 /**
  * B-03 — user diff editor (#09, no-AI path): "Düzeltmeyi kendim
- * düzenleyeceğim". Shows the finding's file (picker among the finding's file),
- * a read-only "before" textarea (current finding context) and an editable
- * "after" textarea starting from the current content.
+ * düzenleyeceğim". On open calls `fix.getUserEditBase({finding_id})` and shows
+ * the complete, unmasked current file text (read-only "before") plus an
+ * editable copy ("after") of the whole file. The finding's masked snippet
+ * (`snippet_masked`) is never used as the editor base (QA-R4-01): BE
+ * `fix.prepareUserDiff` treats `content_after` as the complete new file text.
  *
  * [Onaya geç] calls `fix.prepareUserDiff({finding_id, files:[{path,
- * content_after}]})` (via the parent) and continues to the shared E-20
- * approval; guard/path errors stay inline so the edit can be fixed. Leaving
- * with unsaved changes asks for confirmation ("Değişiklikler kaybolacak").
+ * content_after}], instruction?})` (via the parent) and continues to the
+ * shared E-20 approval; guard/path errors stay inline so the edit can be
+ * fixed. Leaving with unsaved changes asks for confirmation.
  */
 import { useEffect, useState } from 'react';
+import { useIpc } from '../../app/ipcContext';
 import { useFindingDetail } from '../../app/queries';
-import { errorMessage } from '../../ipc/adapters';
+import type { UserEditBase } from '../../ipc/contract';
+import { errorCode, ownEditErrorMessage } from '../../ipc/adapters';
 import {
   OWN_EDITOR_AFTER_LABEL,
   OWN_EDITOR_BEFORE_LABEL,
@@ -22,12 +26,13 @@ import {
   OWN_EDITOR_LEAVE_CONFIRM,
   OWN_EDITOR_LEAVE_STAY,
   OWN_EDITOR_LEAVE_TITLE,
-  OWN_EDITOR_NO_FILE,
+  OWN_EDITOR_LOADING,
   OWN_EDITOR_SAVING,
   OWN_EDITOR_SUBMIT,
   OWN_EDITOR_TITLE,
   OWN_EDITOR_UNCHANGED_ERROR,
   OWN_PROPOSAL_EYEBROW,
+  ownEditorFileMeta,
   ownInstructionLine,
 } from '../../domain/decisions';
 import { Button } from '../../components/Button';
@@ -47,26 +52,43 @@ export interface OwnDiffEditorProps {
 }
 
 export function OwnDiffEditor({ findingId, instruction, onCancel, onSave }: OwnDiffEditorProps) {
+  const { client } = useIpc();
   const detail = useFindingDetail(findingId);
   const finding = detail.data;
-  const location = finding?.location ?? null;
-  const hasFile = location !== null && 'file' in location;
-  const filePath = location !== null && 'file' in location ? location.file : '';
-  const beforeText = hasFile && finding ? (finding.snippet_masked ?? '') : '';
 
+  const [base, setBase] = useState<UserEditBase | null>(null);
+  const [baseLoading, setBaseLoading] = useState(true);
+  const [baseError, setBaseError] = useState<unknown>(null);
+  const [reloadKey, setReloadKey] = useState(0);
   const [after, setAfter] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [confirmLeave, setConfirmLeave] = useState(false);
 
-  // Start the editable content from the current (finding-context) content once loaded.
+  // Load the real, complete, unmasked file text for the finding (read-only).
   useEffect(() => {
-    if (finding !== undefined && after === null) {
-      setAfter(beforeText);
-    }
-  }, [finding, after, beforeText]);
+    let cancelled = false;
+    setBaseLoading(true);
+    setBaseError(null);
+    client
+      .request('fix.getUserEditBase', { finding_id: findingId })
+      .then((result) => {
+        if (cancelled) return;
+        setBase(result);
+        setAfter(result.content);
+        setBaseLoading(false);
+      })
+      .catch((loadError: unknown) => {
+        if (cancelled) return;
+        setBaseError(loadError);
+        setBaseLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [client, findingId, reloadKey]);
 
-  if (detail.isPending) {
+  if (baseLoading) {
     return (
       <ModalDialog
         title={OWN_EDITOR_TITLE}
@@ -78,33 +100,14 @@ export function OwnDiffEditor({ findingId, instruction, onCancel, onSave }: OwnD
           </Button>
         }
       >
-        <p role="status">Bulgu yükleniyor…</p>
+        <p role="status">{OWN_EDITOR_LOADING}</p>
       </ModalDialog>
     );
   }
 
-  if (detail.isError) {
-    return (
-      <ModalDialog
-        title={OWN_EDITOR_TITLE}
-        eyebrow={OWN_PROPOSAL_EYEBROW}
-        onClose={onCancel}
-        footer={
-          <Button variant="secondary" onClick={onCancel}>
-            Vazgeç
-          </Button>
-        }
-      >
-        <ErrorBox
-          message={errorMessage(detail.error)}
-          actionLabel="Yeniden dene"
-          onAction={() => void detail.refetch()}
-        />
-      </ModalDialog>
-    );
-  }
-
-  if (!hasFile) {
+  if (baseError !== null || base === null) {
+    const code = errorCode(baseError);
+    const canRetry = code !== 'FIX_NO_FILE_LOCATION' && code !== 'FINDING_NOT_FOUND';
     return (
       <ModalDialog
         title={OWN_EDITOR_TITLE}
@@ -117,10 +120,21 @@ export function OwnDiffEditor({ findingId, instruction, onCancel, onSave }: OwnD
         }
       >
         {instruction ? <p className={styles.small}>{ownInstructionLine(instruction)}</p> : null}
-        <p>{OWN_EDITOR_NO_FILE}</p>
+        <ErrorBox
+          message={ownEditErrorMessage(baseError)}
+          {...(canRetry
+            ? { actionLabel: 'Yeniden dene', onAction: () => setReloadKey((value) => value + 1) }
+            : {})}
+        />
       </ModalDialog>
     );
   }
+
+  const loadedBase = base;
+  const beforeText = loadedBase.content;
+  const filePath = loadedBase.file_path;
+  const afterValue = after ?? beforeText;
+  const lineCount = beforeText === '' ? 0 : beforeText.split('\n').length;
 
   function requestClose() {
     if (saving) return;
@@ -153,7 +167,6 @@ export function OwnDiffEditor({ findingId, instruction, onCancel, onSave }: OwnD
     );
   }
 
-  const afterValue = after ?? beforeText;
   const describedBy = ['own-edit-hint', error ? 'own-edit-error' : null]
     .filter(Boolean)
     .join(' ');
@@ -214,6 +227,7 @@ export function OwnDiffEditor({ findingId, instruction, onCancel, onSave }: OwnD
         >
           <option value={filePath}>{filePath}</option>
         </select>
+        <p className={styles.small}>{ownEditorFileMeta(loadedBase.byte_len, lineCount)}</p>
       </div>
 
       <div className={comp.field}>
@@ -223,7 +237,7 @@ export function OwnDiffEditor({ findingId, instruction, onCancel, onSave }: OwnD
         <textarea
           id="own-edit-before"
           className={cx(comp.input, styles.codeTextarea)}
-          rows={5}
+          rows={10}
           value={beforeText}
           readOnly
           spellCheck={false}
@@ -237,7 +251,7 @@ export function OwnDiffEditor({ findingId, instruction, onCancel, onSave }: OwnD
         <textarea
           id="own-edit-after"
           className={cx(comp.input, styles.codeTextarea)}
-          rows={9}
+          rows={12}
           value={afterValue}
           onChange={(event) => {
             setAfter(event.target.value);

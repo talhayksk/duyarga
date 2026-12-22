@@ -221,10 +221,12 @@ async function startAiFixFlow(
 }
 
 /**
- * #09 no-AI path (B-03 diff editor): `fix.prepareUserDiff({finding_id, files})`
- * creates a `user_edited` fix proposal; then `fix.get` + `fix.prepareApply`
- * open the same E-20 approval as the AI flow. Guard/path errors are returned
- * so the editor can show them inline and stay open.
+ * #09 no-AI path (B-03 diff editor): `fix.prepareUserDiff({finding_id, files,
+ * instruction?})` creates a `user_edited` fix proposal from the complete new
+ * file text; then `fix.get` + `fix.prepareApply` open the same E-20 approval
+ * as the AI flow. The trimmed E-19 instruction is sent when present (stored as
+ * the fix's own-proposal text and carried into history/approval). Guard/path
+ * errors are returned so the editor can show them inline and stay open.
  */
 export async function startUserDiffFlow(
   client: IpcClient,
@@ -235,10 +237,12 @@ export async function startUserDiffFlow(
 ): Promise<{ ok: true } | { ok: false; message: string }> {
   resetFixFlowStore();
   const generation = flowGeneration;
+  const trimmedInstruction = instruction?.trim() ?? '';
   try {
     const raw = await client.request('fix.prepareUserDiff', {
       finding_id: findingId,
       files: [{ path: file.path, content_after: file.content_after }],
+      ...(trimmedInstruction !== '' ? { instruction: trimmedInstruction } : {}),
     });
     const view = toFixProposalView(raw);
     if (!view) {

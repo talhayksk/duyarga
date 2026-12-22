@@ -75,6 +75,8 @@ import {
   type FixPrepareApplyParams,
   type FixPrepareApplyResult,
   type FixPrepareUserDiffParams,
+  type FixUserEditBaseParams,
+  type UserEditBase,
   type ReportExportResult,
   type ReportPreviewResult,
   type ReportsExportParams,
@@ -189,6 +191,7 @@ export interface MethodMap {
   'fix.reject': { params: FixIdParams; result: FixDetail };
   'fix.revert': { params: FixIdParams; result: FixDetail };
   'fix.prepareUserDiff': { params: FixPrepareUserDiffParams; result: FixDetail };
+  'fix.getUserEditBase': { params: FixUserEditBaseParams; result: UserEditBase };
   'reports.preview': { params: ReportsPreviewParams; result: ReportPreviewResult };
   'reports.export': { params: ReportsExportParams; result: ReportExportResult };
   'approvals.get': { params: ApprovalsGetParams; result: Approval };

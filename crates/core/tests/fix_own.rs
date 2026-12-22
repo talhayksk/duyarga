@@ -638,3 +638,186 @@ fn compose_user_edit_works_for_ai_solve_fixes() {
     let conn = db.conn();
     assert_eq!(fixes_repo::get(&conn, &fix_id).unwrap().unwrap().state, "proposed");
 }
+
+#[test]
+fn user_diff_instruction_is_stored_in_fix_payload_history_and_report() {
+    let env = TestEnv::new("user-diff-instruction", Some("sample-dotnet"));
+    let (session_id, _) = setup_scanned(&env);
+    let f1 = finding_by_rule(&env.engine, &session_id, "DUY-NET-001")["finding_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let original = original_service();
+    let new_content = original.replace(SERVICE_FIND, SERVICE_REPLACE);
+    let raw = "  BinaryFormatter yerine System.Text.Json kullan  ";
+    let trimmed = raw.trim();
+
+    // The no-AI user edit carries an optional instruction; it is trimmed and stored.
+    let fix = ok(env.engine.call(
+        "fix.prepareUserDiff",
+        json!({
+            "finding_id": f1,
+            "files": [{ "path": SERVICE_FILE, "content_after": new_content }],
+            "instruction": raw,
+        }),
+    ));
+    let fix_id = fix["fix_id"].as_str().unwrap().to_string();
+    assert_eq!(fix["origin"], "user_edited");
+    assert_eq!(fix["state"], "proposed");
+    assert_eq!(fix["own_proposal_text"], trimmed);
+    assert!(fix["ai_call_id"].is_null());
+    let diff: Value = serde_json::from_str(&env.fix(&fix_id).diff_json).unwrap();
+    assert_eq!(diff["own_proposal_text"], trimmed, "stored in fixes.diff_json.own_proposal_text");
+    assert_eq!(
+        fs::read_to_string(env.workspace.join(SERVICE_FILE)).unwrap(),
+        original,
+        "nothing written before approval"
+    );
+
+    // composeUserEdit stays read-only.
+    let compose = ok(env.engine.call("fix.composeUserEdit", json!({ "fix_id": fix_id })));
+    assert_eq!(compose["files"][0]["before"], original);
+    assert_eq!(compose["files"][0]["after"], new_content);
+
+    // prepareApply payload / E-20 data carries the instruction (additive, hashed).
+    let prepared = ok(env.engine.call("fix.prepareApply", json!({ "fix_id": fix_id })));
+    let approval_id = prepared["approval_id"].as_str().unwrap().to_string();
+    assert_eq!(prepared["payload"]["own_proposal_text"], trimmed);
+    let approval = env.approval(&approval_id);
+    let payload: Value = serde_json::from_str(&approval.payload_json).unwrap();
+    assert_eq!(payload["own_proposal_text"], trimmed);
+
+    // Approve → apply → rescan verified: the history row carries the instruction.
+    let applied = ok(env.engine.call(
+        "approvals.decide",
+        json!({ "approval_id": approval_id, "decision": "approve" }),
+    ));
+    assert_eq!(applied["approval"]["status"], "executed");
+    assert_eq!(applied["approval"]["result"]["rescan_outcome"], "verified");
+    assert_eq!(fs::read_to_string(env.workspace.join(SERVICE_FILE)).unwrap(), new_content);
+    let detail = ok(env.engine.call("findings.get", json!({ "finding_id": f1 })));
+    let history = detail["decision_history"].as_array().unwrap();
+    let last = history.last().unwrap();
+    assert_eq!(last["option"], "apply_own");
+    assert_eq!(last["outcome"], "verified");
+    assert_eq!(last["own_proposal_text"], trimmed);
+    assert_eq!(last["fix_id"], fix_id.as_str());
+    assert_eq!(last["approval_id"], approval_id.as_str());
+    assert_eq!(last["decided_by"], "yerel kullanıcı");
+
+    // The report shows the instruction in the decision table and the approvals item.
+    let preview = ok(env.engine.call("reports.preview", json!({ "session_id": session_id })));
+    let sections = preview["content"]["sections"].as_array().unwrap();
+    let fd = sections
+        .iter()
+        .find(|s| s["key"] == "findings_decisions")
+        .expect("findings_decisions section");
+    let decisions = fd["tables"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["title"] == "Kararlar")
+        .expect("Kararlar table");
+    let row = decisions["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r[4] == trimmed)
+        .unwrap_or_else(|| panic!("decision table row with the instruction: {decisions:?}"));
+    assert_eq!(row[3], "Kendi önerimi uygula");
+    assert_eq!(row[5], "doğrulandı");
+    let ac = sections
+        .iter()
+        .find(|s| s["key"] == "approvals_changes")
+        .expect("approvals_changes section");
+    let own_field = ac["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|i| i["fields"].as_array().unwrap().iter())
+        .find(|f| f["label"] == "Kendi öneri metni")
+        .expect("own proposal text field in the approvals item");
+    assert_eq!(own_field["value"], trimmed);
+
+    // Revert keeps the instruction in the history.
+    let reverted = ok(env.engine.call("fix.revert", json!({ "fix_id": fix_id })));
+    assert_eq!(reverted["state"], "reverted");
+    let detail = ok(env.engine.call("findings.get", json!({ "finding_id": f1 })));
+    let history = detail["decision_history"].as_array().unwrap();
+    let last = history.last().unwrap();
+    assert_eq!(last["option"], "apply_own");
+    assert_eq!(last["outcome"], "reverted");
+    assert_eq!(last["own_proposal_text"], trimmed);
+    assert_eq!(history.len(), 2);
+}
+
+#[test]
+fn user_diff_instruction_validation_boundaries_and_reject_history() {
+    let env = TestEnv::new("user-diff-instruction-edges", Some("sample-dotnet"));
+    let (session_id, _) = setup_scanned(&env);
+    let f1 = finding_by_rule(&env.engine, &session_id, "DUY-NET-001")["finding_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let original = original_service();
+    let new_content = original.replace(SERVICE_FIND, SERVICE_REPLACE);
+
+    // Empty, whitespace-only and 4001-char instructions are rejected as params.
+    for bad in [json!(""), json!("   \n\t "), json!("a".repeat(4001))] {
+        let e = err(env.engine.call(
+            "fix.prepareUserDiff",
+            json!({
+                "finding_id": f1,
+                "files": [{ "path": SERVICE_FILE, "content_after": new_content }],
+                "instruction": bad,
+            }),
+        ));
+        assert_eq!(e.code, ErrorCode::InvalidParams, "{e:?}");
+        assert_eq!(e.details.as_ref().unwrap()["field"], "instruction");
+    }
+    assert_eq!(count_rows(&env, "fixes"), 0, "no fix row for an invalid instruction");
+
+    // Boundary: 4000 chars after trim is accepted; rejecting the fix records the text.
+    let long = format!("  {}  ", "a".repeat(4000));
+    let fix = ok(env.engine.call(
+        "fix.prepareUserDiff",
+        json!({
+            "finding_id": f1,
+            "files": [{ "path": SERVICE_FILE, "content_after": new_content }],
+            "instruction": long,
+        }),
+    ));
+    let fix_id = fix["fix_id"].as_str().unwrap().to_string();
+    assert_eq!(fix["own_proposal_text"].as_str().unwrap().chars().count(), 4000);
+    let rejected = ok(env.engine.call("fix.reject", json!({ "fix_id": fix_id })));
+    assert_eq!(rejected["state"], "rejected");
+    let detail = ok(env.engine.call("findings.get", json!({ "finding_id": f1 })));
+    let history = detail["decision_history"].as_array().unwrap();
+    assert_eq!(history.len(), 1);
+    assert_eq!(history[0]["option"], "apply_own");
+    assert_eq!(history[0]["outcome"], "not_applicable");
+    assert_eq!(history[0]["own_proposal_text"].as_str().unwrap().chars().count(), 4000);
+
+    // Absent instruction keeps the previous behaviour (no own-proposal text anywhere).
+    let fix2 = user_diff(&env, &f1, json!([{ "path": SERVICE_FILE, "content_after": new_content }]));
+    let fix2_id = fix2["fix_id"].as_str().unwrap().to_string();
+    assert!(fix2["own_proposal_text"].is_null());
+    let prepared = ok(env.engine.call("fix.prepareApply", json!({ "fix_id": fix2_id })));
+    assert!(
+        prepared["payload"].get("own_proposal_text").is_none(),
+        "absent instruction adds no payload field"
+    );
+    let approval_id = prepared["approval_id"].as_str().unwrap().to_string();
+    let rejected2 = ok(env.engine.call(
+        "approvals.decide",
+        json!({ "approval_id": approval_id, "decision": "reject" }),
+    ));
+    assert_eq!(rejected2["approval"]["status"], "rejected");
+    let detail = ok(env.engine.call("findings.get", json!({ "finding_id": f1 })));
+    let history = detail["decision_history"].as_array().unwrap();
+    let last = history.last().unwrap();
+    assert_eq!(last["option"], "apply_own");
+    assert_eq!(last["outcome"], "not_applicable");
+    assert!(last["own_proposal_text"].is_null());
+    assert_eq!(fs::read_to_string(env.workspace.join(SERVICE_FILE)).unwrap(), original);
+}

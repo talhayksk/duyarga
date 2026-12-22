@@ -29,11 +29,13 @@ import {
   OWN_EDITOR_LEAVE_CONFIRM,
   OWN_EDITOR_LEAVE_STAY,
   OWN_EDITOR_LEAVE_TITLE,
+  OWN_EDITOR_LOADING,
   OWN_EDITOR_NO_FILE,
   OWN_EDITOR_SUBMIT,
   OWN_EDITOR_TITLE,
   OWN_EDITOR_EMPTY_ERROR,
   OWN_EDITOR_UNCHANGED_ERROR,
+  ownEditorFileMeta,
   OWN_PROPOSAL_CANCEL,
   OWN_PROPOSAL_EMPTY_ERROR,
   OWN_PROPOSAL_LABEL,
@@ -48,6 +50,7 @@ import {
   OWN_PROPOSAL_TOO_LONG_ERROR,
   ownInstructionLine,
 } from '../../domain/decisions';
+import { MOCK_WORKSPACE_FILES } from '../../ipc/mock/fixtures';
 
 const CRITICAL = 'Güvenli olmayan deserialization (BinaryFormatter)';
 const CRITICAL_ID = '0193b7c4-9a01-7d52-b7c3-2f1e0a9d8c44';
@@ -55,6 +58,15 @@ const CRITICAL_FILE = 'src/Siparis.Api/Services/OrderImportService.cs';
 const CRITICAL_SNIPPET = 'var obj = new BinaryFormatter().Deserialize(stream);';
 const INSTRUCTION = "BinaryFormatter yerine System.Text.Json kullan ve içe aktarılan türleri beyaz listeye al.";
 const EDIT_AFTER = 'var siparis = await JsonSerializer.DeserializeAsync<Siparis>(stream);';
+
+// Full mock workspace file for the finding (never the masked snippet, QA-R4-01).
+const CRITICAL_FULL = MOCK_WORKSPACE_FILES[CRITICAL_FILE]!;
+const CRITICAL_LINES = CRITICAL_FULL.split('\n');
+const CRITICAL_VULN_LINE = CRITICAL_LINES.find((line) => line.includes(CRITICAL_SNIPPET))!;
+const CRITICAL_EDITED_LINE = CRITICAL_VULN_LINE.replace(CRITICAL_SNIPPET, EDIT_AFTER).trim();
+const CRITICAL_VULN_TEXT = CRITICAL_VULN_LINE.trim();
+const CRITICAL_EDITED = CRITICAL_FULL.replace(CRITICAL_SNIPPET, EDIT_AFTER);
+const CRITICAL_BYTES = new TextEncoder().encode(CRITICAL_FULL).length;
 
 type User = ReturnType<typeof renderApp>['user'];
 
@@ -302,7 +314,7 @@ describe('#09 AI path — instruction → E-13 → E-20 → E-21 and history', (
   });
 });
 
-describe('#09 no-AI path — B-03 diff editor → fix.prepareUserDiff → E-20', () => {
+describe('#09 no-AI path — B-03 whole-file editor → fix.prepareUserDiff → E-20 → E-21', () => {
   async function openEditor(user: User): Promise<HTMLElement> {
     const dialog = await openOwnDialog(user);
     await user.type(within(dialog).getByLabelText(OWN_PROPOSAL_LABEL), INSTRUCTION);
@@ -310,21 +322,34 @@ describe('#09 no-AI path — B-03 diff editor → fix.prepareUserDiff → E-20',
     return screen.findByRole('dialog', { name: OWN_EDITOR_TITLE });
   }
 
-  it('loads the finding file, before/after textareas, validates, and continues to E-20 with the instruction preserved', async () => {
+  it('loads the complete real file via fix.getUserEditBase (never the masked snippet), validates, and applies/reverts a one-token edit as +1 −1', async () => {
     const { mock, user } = await openReport();
-    const editor = await openEditor(user);
+    const dialog = await openOwnDialog(user);
+    // Instruction with surrounding spaces → trimmed before it is sent/stored.
+    fireEvent.change(within(dialog).getByLabelText(OWN_PROPOSAL_LABEL), {
+      target: { value: `  ${INSTRUCTION}  ` },
+    });
+    await user.click(within(dialog).getByRole('button', { name: OWN_PROPOSAL_SUBMIT_EDIT }));
+    const editor = await screen.findByRole('dialog', { name: OWN_EDITOR_TITLE });
 
     expect(editor).toHaveAttribute('aria-modal', 'true');
     expect(within(editor).getByText(ownInstructionLine(INSTRUCTION))).toBeInTheDocument();
     const fileSelect = within(editor).getByLabelText(OWN_EDITOR_FILE_LABEL);
     expect(fileSelect).toHaveValue(CRITICAL_FILE);
     expect(within(fileSelect).getAllByRole('option')).toHaveLength(1);
+    expect(
+      within(editor).getByText(ownEditorFileMeta(CRITICAL_BYTES, CRITICAL_LINES.length)),
+    ).toBeInTheDocument();
 
     const before = within(editor).getByLabelText(OWN_EDITOR_BEFORE_LABEL);
-    expect(before).toHaveValue(CRITICAL_SNIPPET);
-    expect(before).toHaveAttribute('readonly');
     const after = within(editor).getByLabelText(OWN_EDITOR_AFTER_LABEL);
-    await waitFor(() => expect(after).toHaveValue(CRITICAL_SNIPPET));
+    await waitFor(() => expect(before).toHaveValue(CRITICAL_FULL));
+    // Regression guard (QA-R4-01): the base is the full file, not the 46-char snippet.
+    expect(CRITICAL_FULL).not.toBe(CRITICAL_SNIPPET);
+    expect(CRITICAL_LINES.length).toBeGreaterThan(10);
+    expect(CRITICAL_FULL).toContain(CRITICAL_SNIPPET);
+    expect(before).toHaveAttribute('readonly');
+    await waitFor(() => expect(after).toHaveValue(CRITICAL_FULL));
 
     // Unchanged content → inline error, no fix created.
     await user.click(within(editor).getByRole('button', { name: OWN_EDITOR_SUBMIT }));
@@ -332,6 +357,7 @@ describe('#09 no-AI path — B-03 diff editor → fix.prepareUserDiff → E-20',
     expect(unchanged).toHaveAttribute('role', 'alert');
     expect(after).toHaveAttribute('aria-invalid', 'true');
     expect(mock.getState().fixes).toHaveLength(0);
+    expect(mock.getState().aiCalls).toHaveLength(0);
 
     // Empty content → inline error.
     fireEvent.change(after, { target: { value: '   ' } });
@@ -339,15 +365,24 @@ describe('#09 no-AI path — B-03 diff editor → fix.prepareUserDiff → E-20',
     expect(await within(editor).findByText(OWN_EDITOR_EMPTY_ERROR)).toBeInTheDocument();
     expect(mock.getState().fixes).toHaveLength(0);
 
-    // Valid edit → fix.prepareUserDiff → shared E-20 approval; no AI call at all.
-    fireEvent.change(after, { target: { value: EDIT_AFTER } });
+    // One token edit of the whole file → fix.prepareUserDiff → shared E-20 approval.
+    fireEvent.change(after, { target: { value: CRITICAL_EDITED } });
     await user.click(within(editor).getByRole('button', { name: OWN_EDITOR_SUBMIT }));
 
     const approval = await screen.findByRole('dialog', { name: FIX_APPROVAL_TITLE });
     expect(within(approval).getByText(ownInstructionLine(INSTRUCTION))).toBeInTheDocument();
-    expect(within(approval).getAllByText(/1 dosya değişecek: src\/Siparis\.Api\/Services\/OrderImportService\.cs/).length).toBeGreaterThan(0);
-    expect(within(approval).getAllByText(/\+\d+ −\d+/).length).toBeGreaterThan(0);
-    expect(within(approval).getAllByText(/JsonSerializer\.DeserializeAsync/).length).toBeGreaterThan(0);
+    expect(
+      within(approval).getAllByText(/1 dosya değişecek: src\/Siparis\.Api\/Services\/OrderImportService\.cs/).length,
+    ).toBeGreaterThan(0);
+    // A single-token edit is +1 −1, not the old full-file wipe (+1 −14).
+    expect(within(approval).getAllByText(/\+1 −1/).length).toBeGreaterThan(0);
+    const diffViewer = within(approval).getByTestId('diff-viewer');
+    expect(diffViewer.querySelectorAll('tr[data-kind="del"]')).toHaveLength(1);
+    expect(diffViewer.querySelectorAll('tr[data-kind="add"]')).toHaveLength(1);
+    expect(within(approval).getByText(CRITICAL_EDITED_LINE)).toBeInTheDocument();
+    expect(within(approval).getByText(CRITICAL_VULN_TEXT)).toBeInTheDocument();
+    // Context lines from the rest of the file stay in the diff (file not wiped).
+    expect(within(approval).getAllByText('namespace Siparis.Api.Services;').length).toBeGreaterThan(0);
 
     expect(mock.getState().aiCalls).toHaveLength(0);
     const fixes = mock.getState().fixes;
@@ -355,35 +390,62 @@ describe('#09 no-AI path — B-03 diff editor → fix.prepareUserDiff → E-20',
     expect(fixes[0]!.origin).toBe('user_edited');
     expect(fixes[0]!.state).toBe('proposed');
     expect(fixes[0]!.files[0]!.path).toBe(CRITICAL_FILE);
+    expect(fixes[0]!.files[0]!.added).toBe(1);
+    expect(fixes[0]!.files[0]!.removed).toBe(1);
+    expect(fixes[0]!.summary_added).toBe(1);
+    expect(fixes[0]!.summary_removed).toBe(1);
+    // The trimmed E-19 instruction is stored as the fix's own-proposal text.
+    expect(fixes[0]!.own_proposal_text).toBe(INSTRUCTION);
+    expect(fixes[0]!.base_manifest[0]!.path).toBe(CRITICAL_FILE);
+    expect(fixes[0]!.base_manifest[0]!.sha256).toMatch(/^[0-9a-f]{64}$/);
+    // Nothing is written before approval; the mock workspace file is unchanged.
     expect(mock.getFindingStatus(CRITICAL_ID)).toBe('open');
+    expect(mock.getMockFile(CRITICAL_FILE)).toBe(CRITICAL_FULL);
 
-    // Apply → rescan → verified; history option is "Kendi önerimi uygula" (apply_own).
+    // Apply → rescan → verified; history option is "Kendi önerimi uygula" + instruction.
     await user.click(within(approval).getByRole('button', { name: FIX_APPROVE }));
     await screen.findByRole('dialog', { name: 'Düzeltme uygulanıyor' });
     await advanceRescanToResult(mock);
     await screen.findByRole('heading', { level: 3, name: /^Doğrulandı — yeniden tarama/ });
+    expect(within(screen.getByRole('dialog')).getByText(ownInstructionLine(INSTRUCTION))).toBeInTheDocument();
     expect(mock.getFindingStatus(CRITICAL_ID)).toBe('verified');
     const saved = mock.getState().fixes[0]!;
     expect(saved.state).toBe('applied');
     expect(saved.rescan_outcome).toBe('verified');
     expect(saved.snapshot_id).not.toBeNull();
+    // The whole file is kept; only the edited token changed.
+    expect(mock.getMockFile(CRITICAL_FILE)).toBe(CRITICAL_EDITED);
+    expect(mock.getMockFile(CRITICAL_FILE)!.split('\n')).toHaveLength(CRITICAL_LINES.length);
+    expect(mock.getMockFile(CRITICAL_FILE)).toContain('namespace Siparis.Api.Services;');
     const history = await findingHistoryLine(mock, CRITICAL_ID);
-    expect(history.at(-1)).toBe('apply_own||verified');
+    expect(history.at(-1)).toBe(`apply_own|${INSTRUCTION}|verified`);
 
-    // Revert works exactly like #08.
+    // Revert restores the byte-identical original file; instruction stays in history.
     await user.click(screen.getByRole('button', { name: 'Geri al' }));
     await screen.findByText(E21_REVERTED_MESSAGE);
     expect(mock.getFindingStatus(CRITICAL_ID)).toBe('open');
+    expect(mock.getMockFile(CRITICAL_FILE)).toBe(CRITICAL_FULL);
+    const historyAfterRevert = await findingHistoryLine(mock, CRITICAL_ID);
+    expect(historyAfterRevert.at(-1)).toBe(`apply_own|${INSTRUCTION}|reverted`);
+
     await user.click(screen.getByRole('button', { name: 'Rapora dön' }));
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+
+    // E-18 drawer renders the instruction from the decision history.
+    await user.click(within(card()).getByRole('button', { name: CRITICAL }));
+    const drawer = await screen.findByRole('dialog', { name: CRITICAL });
+    const historyHeading = within(drawer).getByRole('heading', { level: 3, name: 'Karar geçmişi' });
+    const historySection = historyHeading.closest('section')!;
+    expect(historySection.textContent).toContain('Kendi önerimi uygula');
+    expect(historySection.textContent).toContain(`Talimat: ${INSTRUCTION}`);
   });
 
-  it('[Vazgeç] on E-20 rejects the user diff without changing the workspace', async () => {
+  it('[Vazgeç] on E-20 rejects the user diff without changing the workspace and records the instruction', async () => {
     const { mock, user } = await openReport();
     const editor = await openEditor(user);
     const after = within(editor).getByLabelText(OWN_EDITOR_AFTER_LABEL);
-    await waitFor(() => expect(after).toHaveValue(CRITICAL_SNIPPET));
-    fireEvent.change(after, { target: { value: EDIT_AFTER } });
+    await waitFor(() => expect(after).toHaveValue(CRITICAL_FULL));
+    fireEvent.change(after, { target: { value: CRITICAL_EDITED } });
     await user.click(within(editor).getByRole('button', { name: OWN_EDITOR_SUBMIT }));
 
     const approval = await screen.findByRole('dialog', { name: FIX_APPROVAL_TITLE });
@@ -391,14 +453,17 @@ describe('#09 no-AI path — B-03 diff editor → fix.prepareUserDiff → E-20',
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
     expect(mock.getState().fixes[0]!.state).toBe('rejected');
     expect(mock.getFindingStatus(CRITICAL_ID)).toBe('open');
+    expect(mock.getMockFile(CRITICAL_FILE)).toBe(CRITICAL_FULL);
     expect(screen.getByTestId('app-announcer')).toHaveTextContent('Düzeltme reddedildi');
+    const history = await findingHistoryLine(mock, CRITICAL_ID);
+    expect(history.at(-1)).toBe(`apply_own|${INSTRUCTION}|not_applicable`);
   });
 
   it('maps test guard errors (skip / .only) inline, keeps the editor open, and allows fixing the content', async () => {
     const { mock, user } = await openReport();
     const editor = await openEditor(user);
     const after = within(editor).getByLabelText(OWN_EDITOR_AFTER_LABEL);
-    await waitFor(() => expect(after).toHaveValue(CRITICAL_SNIPPET));
+    await waitFor(() => expect(after).toHaveValue(CRITICAL_FULL));
 
     // Adding a skipped test → FIX_GUARD_BLOCKED (test removal/skip).
     fireEvent.change(after, { target: { value: "it.skip('OrderImport', () => {});" } });
@@ -422,17 +487,18 @@ describe('#09 no-AI path — B-03 diff editor → fix.prepareUserDiff → E-20',
     expect(mock.getState().fixes).toHaveLength(0);
 
     // Fixing the content clears the error and reaches E-20.
-    fireEvent.change(after, { target: { value: EDIT_AFTER } });
+    fireEvent.change(after, { target: { value: CRITICAL_EDITED } });
     await user.click(within(editor).getByRole('button', { name: OWN_EDITOR_SUBMIT }));
     expect(await screen.findByRole('dialog', { name: FIX_APPROVAL_TITLE })).toBeInTheDocument();
     expect(mock.getState().fixes).toHaveLength(1);
+    expect(mock.getState().fixes[0]!.own_proposal_text).toBe(INSTRUCTION);
   });
 
   it('requires the test-expectation confirmation on E-20 when the edit changes an expectation', async () => {
     const { mock, user } = await openReport();
     const editor = await openEditor(user);
     const after = within(editor).getByLabelText(OWN_EDITOR_AFTER_LABEL);
-    await waitFor(() => expect(after).toHaveValue(CRITICAL_SNIPPET));
+    await waitFor(() => expect(after).toHaveValue(CRITICAL_FULL));
     fireEvent.change(after, {
       target: { value: "it('siparis', () => { Assert.Equal(1, siparis.Items.Count); });" },
     });
@@ -452,11 +518,11 @@ describe('#09 no-AI path — B-03 diff editor → fix.prepareUserDiff → E-20',
   });
 
   it('asks "Değişiklikler kaybolacak" before leaving the editor with unsaved changes', async () => {
-    const { user } = await openReport();
+    const { mock, user } = await openReport();
     const editor = await openEditor(user);
     const after = within(editor).getByLabelText(OWN_EDITOR_AFTER_LABEL);
-    await waitFor(() => expect(after).toHaveValue(CRITICAL_SNIPPET));
-    fireEvent.change(after, { target: { value: EDIT_AFTER } });
+    await waitFor(() => expect(after).toHaveValue(CRITICAL_FULL));
+    fireEvent.change(after, { target: { value: CRITICAL_EDITED } });
 
     // Esc with unsaved changes → confirmation instead of closing.
     await user.keyboard('{Escape}');
@@ -466,13 +532,15 @@ describe('#09 no-AI path — B-03 diff editor → fix.prepareUserDiff → E-20',
 
     // Back in the editor with the typed content preserved.
     const editorAgain = await screen.findByRole('dialog', { name: OWN_EDITOR_TITLE });
-    expect(within(editorAgain).getByLabelText(OWN_EDITOR_AFTER_LABEL)).toHaveValue(EDIT_AFTER);
+    expect(within(editorAgain).getByLabelText(OWN_EDITOR_AFTER_LABEL)).toHaveValue(CRITICAL_EDITED);
 
     // [Vazgeç] → confirm → discard closes everything without any fix.
     await user.click(within(editorAgain).getByRole('button', { name: 'Vazgeç' }));
     const confirm2 = await screen.findByRole('dialog', { name: OWN_EDITOR_LEAVE_TITLE });
     await user.click(within(confirm2).getByRole('button', { name: OWN_EDITOR_LEAVE_CONFIRM }));
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    expect(mock.getState().fixes).toHaveLength(0);
+    expect(mock.getMockFile(CRITICAL_FILE)).toBe(CRITICAL_FULL);
   });
 
   it('shows the no-file message for a dependency finding without a file location', async () => {
@@ -485,5 +553,136 @@ describe('#09 no-AI path — B-03 diff editor → fix.prepareUserDiff → E-20',
     const editor = await screen.findByRole('dialog', { name: OWN_EDITOR_TITLE });
     expect(await within(editor).findByText(OWN_EDITOR_NO_FILE)).toBeInTheDocument();
     expect(within(editor).getByRole('button', { name: 'Vazgeç' })).toBeInTheDocument();
+    expect(within(editor).queryByRole('button', { name: 'Yeniden dene' })).not.toBeInTheDocument();
   });
+});
+
+describe('#09 editor base (fix.getUserEditBase) — loading, typed errors and retry', () => {
+  it('shows a loading state while fix.getUserEditBase is in flight and loads the full file when it resolves', async () => {
+    const { mock, user } = await openReport();
+    const dialog = await openOwnDialog(user);
+    await user.type(within(dialog).getByLabelText(OWN_PROPOSAL_LABEL), INSTRUCTION);
+    const release = mock.hold('fix.getUserEditBase');
+    await user.click(within(dialog).getByRole('button', { name: OWN_PROPOSAL_SUBMIT_EDIT }));
+    const editor = await screen.findByRole('dialog', { name: OWN_EDITOR_TITLE });
+    expect(within(editor).getByRole('status')).toHaveTextContent(OWN_EDITOR_LOADING);
+    expect(within(editor).getByRole('button', { name: 'Vazgeç' })).toBeInTheDocument();
+    expect(within(editor).queryByLabelText(OWN_EDITOR_AFTER_LABEL)).not.toBeInTheDocument();
+
+    await act(async () => {
+      release();
+    });
+    const after = await within(editor).findByLabelText(OWN_EDITOR_AFTER_LABEL);
+    expect(after).toHaveValue(CRITICAL_FULL);
+    expect(within(editor).getByLabelText(OWN_EDITOR_BEFORE_LABEL)).toHaveValue(CRITICAL_FULL);
+
+    // Direct shape check: the base command returns the real full file + metadata.
+    const response = await mock.call({
+      id: 'base',
+      method: 'fix.getUserEditBase',
+      params: { finding_id: CRITICAL_ID },
+    });
+    expect('result' in response).toBe(true);
+    if ('result' in response) {
+      const base = response.result as {
+        finding_id: string;
+        file_path: string;
+        content: string;
+        sha256: string;
+        byte_len: number;
+      };
+      expect(base.finding_id).toBe(CRITICAL_ID);
+      expect(base.file_path).toBe(CRITICAL_FILE);
+      expect(base.content).toBe(CRITICAL_FULL);
+      expect(base.content).not.toBe(CRITICAL_SNIPPET);
+      expect(base.sha256).toMatch(/^[0-9a-f]{64}$/);
+      expect(base.byte_len).toBe(CRITICAL_BYTES);
+    }
+  });
+
+  it('keeps the masked snippet out of the editor for a secret finding (unmasked base file)', async () => {
+    const { mock } = await openReport();
+    const secretId = '0193b7c4-9a02-7d52-8e10-71c2a4b6d909';
+    const response = await mock.call({
+      id: 'base-secret',
+      method: 'fix.getUserEditBase',
+      params: { finding_id: secretId },
+    });
+    expect('result' in response).toBe(true);
+    if ('result' in response) {
+      const base = response.result as { file_path: string; content: string };
+      expect(base.file_path).toBe('src/Siparis.Api/appsettings.json');
+      expect(base.content).toContain('AKIAZ7Q2M4X9T8K3L5P6');
+      expect(base.content).not.toContain('••••');
+    }
+  });
+
+  const ERROR_CASES = [
+    {
+      name: 'missing file (FIX_FILE_UNREADABLE not_found)',
+      code: 'FIX_FILE_UNREADABLE',
+      details: { reason: 'not_found', file_path: CRITICAL_FILE },
+      expected: 'Dosya çalışma alanında bulunamadı.',
+      retry: true,
+    },
+    {
+      name: 'path outside the workspace (FIX_FILE_UNREADABLE)',
+      code: 'FIX_FILE_UNREADABLE',
+      details: { reason: 'outside_workspace', file_path: CRITICAL_FILE },
+      expected: 'Dosya yolu geçersiz veya çalışma alanının dışında.',
+      retry: true,
+    },
+    {
+      name: 'binary file (FIX_UNSUPPORTED_FILE)',
+      code: 'FIX_UNSUPPORTED_FILE',
+      details: { reason: 'binary', file_path: CRITICAL_FILE },
+      expected: 'Bu dosya ikili (binary) veya geçersiz kodlamada olduğu için metin olarak düzenlenemez.',
+      retry: true,
+    },
+    {
+      name: 'file too large (FIX_FILE_TOO_LARGE)',
+      code: 'FIX_FILE_TOO_LARGE',
+      details: { max_bytes: 262144, file_path: CRITICAL_FILE },
+      expected: 'Dosya çok büyük; bu düzenleyicide en fazla 256 KB dosya düzenlenebilir.',
+      retry: true,
+    },
+    {
+      name: 'unknown finding (FINDING_NOT_FOUND)',
+      code: 'FINDING_NOT_FOUND',
+      details: { finding_id: CRITICAL_ID },
+      expected: 'Bulgu bulunamadı.',
+      retry: false,
+    },
+  ] as const;
+
+  for (const testCase of ERROR_CASES) {
+    it(`shows calm Turkish copy and [Vazgeç] when the editor base fails: ${testCase.name}`, async () => {
+      const { mock, user } = await openReport();
+      mock.failNext('fix.getUserEditBase', {
+        code: testCase.code,
+        message: 'English diagnostic must never be rendered',
+        details: testCase.details,
+      });
+      const dialog = await openOwnDialog(user);
+      await user.type(within(dialog).getByLabelText(OWN_PROPOSAL_LABEL), INSTRUCTION);
+      await user.click(within(dialog).getByRole('button', { name: OWN_PROPOSAL_SUBMIT_EDIT }));
+      const editor = await screen.findByRole('dialog', { name: OWN_EDITOR_TITLE });
+      const alert = await within(editor).findByRole('alert');
+      expect(alert).toHaveTextContent(testCase.expected);
+      expect(alert).not.toHaveTextContent('English diagnostic');
+      expect(within(editor).getByRole('button', { name: 'Vazgeç' })).toBeInTheDocument();
+      expect(mock.getState().fixes).toHaveLength(0);
+      expect(mock.getState().aiCalls).toHaveLength(0);
+
+      if (testCase.retry) {
+        await user.click(within(editor).getByRole('button', { name: 'Yeniden dene' }));
+        const after = await within(editor).findByLabelText(OWN_EDITOR_AFTER_LABEL);
+        expect(after).toHaveValue(CRITICAL_FULL);
+      } else {
+        expect(within(editor).queryByRole('button', { name: 'Yeniden dene' })).not.toBeInTheDocument();
+        await user.click(within(editor).getByRole('button', { name: 'Vazgeç' }));
+        await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+      }
+    });
+  }
 });

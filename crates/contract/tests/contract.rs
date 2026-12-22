@@ -759,3 +759,52 @@ fn round_four_report_format_and_dtos_round_trip() {
     let back: ComposeUserEditResult = serde_json::from_value(serde_json::to_value(&compose).unwrap()).unwrap();
     assert_eq!(back, compose);
 }
+
+#[test]
+fn round_four_fix_user_edit_base_and_instruction_contract() {
+    // QA-R4-01 fix: new error codes use stable wire names.
+    let cases = [
+        (ErrorCode::FixNoFileLocation, "FIX_NO_FILE_LOCATION"),
+        (ErrorCode::FixFileUnreadable, "FIX_FILE_UNREADABLE"),
+        (ErrorCode::FixUnsupportedFile, "FIX_UNSUPPORTED_FILE"),
+        (ErrorCode::FixFileTooLarge, "FIX_FILE_TOO_LARGE"),
+    ];
+    for (code, wire) in cases {
+        assert_eq!(serde_json::to_value(code).unwrap(), json!(wire));
+        assert_eq!(code.code_str(), wire);
+        let parsed: ErrorCode = serde_json::from_value(json!(wire)).unwrap();
+        assert_eq!(parsed, code);
+    }
+
+    // `fix.getUserEditBase` params + result DTO.
+    let params: FixUserEditBaseParams =
+        serde_json::from_value(json!({ "finding_id": "f1" })).unwrap();
+    assert_eq!(params.finding_id, "f1");
+    assert!(serde_json::from_value::<FixUserEditBaseParams>(json!({ "finding_id": "f1", "x": 1 })).is_err());
+    let base = UserEditBase {
+        finding_id: "f1".into(),
+        file_path: "src/File.cs".into(),
+        content: "class A {}\n".into(),
+        sha256: "a".repeat(64),
+        byte_len: 11,
+    };
+    let wire = serde_json::to_value(&base).unwrap();
+    assert_eq!(wire["byte_len"], json!(11));
+    let back: UserEditBase = serde_json::from_value(wire).unwrap();
+    assert_eq!(back, base);
+
+    // `fix.prepareUserDiff` optional instruction: absent stays omitted, present is accepted.
+    let absent: FixPrepareUserDiffParams = serde_json::from_value(json!({
+        "finding_id": "f1",
+        "files": [{ "path": "src/File.cs", "content_after": "new" }]
+    }))
+    .unwrap();
+    assert_eq!(absent.instruction, None);
+    let present: FixPrepareUserDiffParams = serde_json::from_value(json!({
+        "finding_id": "f1",
+        "files": [{ "path": "src/File.cs", "content_after": "new" }],
+        "instruction": "System.Text.Json kullan"
+    }))
+    .unwrap();
+    assert_eq!(present.instruction.as_deref(), Some("System.Text.Json kullan"));
+}
