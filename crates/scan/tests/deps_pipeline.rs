@@ -350,8 +350,8 @@ fn pipeline_sample_dotnet_produces_all_three_finding_classes() {
     assert_eq!(out.files_total, 6);
     assert_eq!(out.files_scanned, 6);
     assert_eq!(out.kb_version, "2026.12.21");
-    assert_eq!(out.rule_pack_versions.get("dotnet_csharp").map(String::as_str), Some("2026.12.1"));
-    assert_eq!(out.rule_pack_versions.get("angular_ts").map(String::as_str), Some("2026.12.1"));
+    assert_eq!(out.rule_pack_versions.get("dotnet_csharp").map(String::as_str), Some("2026.12.2"));
+    assert_eq!(out.rule_pack_versions.get("angular_ts").map(String::as_str), Some("2026.12.2"));
     assert!(out.skipped_rules.is_empty());
 
     // progress: six ordered steps
@@ -389,7 +389,7 @@ fn pipeline_sample_dotnet_produces_all_three_finding_classes() {
     assert_eq!(deser[0].origin, Origin::Code);
     assert_eq!(deser[0].severity, Severity::Critical);
     assert_eq!(deser[0].cwe_id.as_deref(), Some("CWE-502"));
-    assert_eq!(deser[0].rule_pack_version.as_deref(), Some("2026.12.1"));
+    assert_eq!(deser[0].rule_pack_version.as_deref(), Some("2026.12.2"));
     assert_eq!(
         deser[0].location,
         Location::File {

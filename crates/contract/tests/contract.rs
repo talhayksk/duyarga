@@ -92,6 +92,11 @@ fn error_codes_serialize_as_stable_upper_snake_strings() {
         (ErrorCode::SettingUnknown, "SETTING_UNKNOWN"),
         (ErrorCode::KbUnavailable, "KB_UNAVAILABLE"),
         (ErrorCode::RulePackBadFormat, "RULE_PACK_BAD_FORMAT"),
+        (ErrorCode::KbNetwork, "KB_NETWORK"),
+        (ErrorCode::KbHttpStatus, "KB_HTTP_STATUS"),
+        (ErrorCode::KbBadFormat, "KB_BAD_FORMAT"),
+        (ErrorCode::RulePackNetwork, "RULE_PACK_NETWORK"),
+        (ErrorCode::RulePackBadSignature, "RULE_PACK_BAD_SIGNATURE"),
         (ErrorCode::Offline, "OFFLINE"),
         (ErrorCode::Unsupported, "UNSUPPORTED"),
     ];
@@ -301,6 +306,95 @@ fn params_reject_unknown_fields() {
     assert!(serde_json::from_value::<ScanIdParams>(bad).is_err());
     let ok = json!({ "scan_id": "x" });
     assert_eq!(serde_json::from_value::<ScanIdParams>(ok).unwrap().scan_id, "x");
+}
+
+#[test]
+fn kb_updated_event_carries_state_and_optional_error_code() {
+    let with_error = Event::KbUpdated(KbUpdatedEvent {
+        state: "error".into(),
+        active_version: "2026.12.21".into(),
+        error_code: Some("KB_NETWORK".into()),
+    });
+    assert_eq!(with_error.name(), "evt.kb.updated");
+    assert_eq!(
+        with_error.payload(),
+        json!({ "state": "error", "active_version": "2026.12.21", "error_code": "KB_NETWORK" })
+    );
+    let ok = Event::KbUpdated(KbUpdatedEvent {
+        state: "up_to_date".into(),
+        active_version: "2026.12.22".into(),
+        error_code: None,
+    });
+    assert_eq!(
+        ok.payload(),
+        json!({ "state": "up_to_date", "active_version": "2026.12.22" }),
+        "error_code is omitted when absent"
+    );
+    assert_eq!(
+        ok.to_json()["name"],
+        "evt.kb.updated"
+    );
+}
+
+#[test]
+fn kb_status_and_update_dtos_round_trip() {
+    let status = KbStatus {
+        active_version: "2026.12.22".into(),
+        built_at: "2026-12-22T09:30:00.000Z".into(),
+        origin: "downloaded".into(),
+        signature_status: "unsigned_https".into(),
+        source_label: "OSV/GHSA (NuGet, npm) + CISA KEV + FIRST EPSS — indirilen anlık görüntü".into(),
+        ecosystems: vec!["NuGet".into(), "npm".into()],
+        counts: KbCounts { advisories: 3, kev: 1, epss: 2 },
+        rule_packs: vec![],
+        state: "up_to_date".into(),
+        update_available: false,
+        last_checked_at: Some("2026-12-22T09:30:00.000Z".into()),
+        last_success_at: Some("2026-12-22T09:30:00.000Z".into()),
+        last_error_code: None,
+    };
+    let v = serde_json::to_value(&status).unwrap();
+    assert_eq!(v["state"], "up_to_date");
+    assert_eq!(v["update_available"], false);
+    assert!(v["last_error_code"].is_null());
+    let back: KbStatus = serde_json::from_value(v).unwrap();
+    assert_eq!(back, status);
+
+    let run = UpdateRunItem {
+        id: "run-1".into(),
+        kind: "kb".into(),
+        trigger: "manual".into(),
+        started_at: "2026-12-22T09:28:00.000Z".into(),
+        finished_at: Some("2026-12-22T09:30:00.000Z".into()),
+        status: "succeeded".into(),
+        from_version: Some("2026.12.21".into()),
+        to_version: Some("2026.12.22".into()),
+        source: Some("osv+kev+epss".into()),
+        bytes_in: 4096,
+        error_code: None,
+        error_message: None,
+    };
+    let v = serde_json::to_value(&run).unwrap();
+    assert_eq!(v["trigger"], "manual");
+    assert_eq!(v["bytes_in"], 4096);
+    let back: UpdateRunItem = serde_json::from_value(v).unwrap();
+    assert_eq!(back, run);
+
+    let check = KbCheckResult {
+        checked_at: "2026-12-22T09:31:00.000Z".into(),
+        active_version: "2026.12.22".into(),
+        available_version: Some("2026.12.22".into()),
+        kb_update_available: false,
+        rules_update_available: true,
+        newer_rule_packs: vec!["dotnet_csharp".into()],
+    };
+    let back: KbCheckResult = serde_json::from_value(serde_json::to_value(&check).unwrap()).unwrap();
+    assert_eq!(back, check);
+
+    let history: KbHistoryParams = serde_json::from_value(json!({})).unwrap();
+    assert_eq!(history.limit, None);
+    assert_eq!(serde_json::from_value::<KbHistoryParams>(json!({ "limit": 5 })).unwrap().limit, Some(5));
+    assert!(serde_json::from_value::<KbHistoryParams>(json!({ "limit": 5, "x": 1 })).is_err());
 }
 
 #[test]

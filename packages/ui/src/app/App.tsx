@@ -7,6 +7,8 @@ import { createIpcBundle, MockTransport } from '../ipc';
 import { IpcClient } from '../ipc/client';
 import { browserNativeBridge, type NativeBridge } from '../ipc/native';
 import { resetAppStore, useAppStore } from '../state/appStore';
+import { resetKbStore, useKbStore } from '../state/kbStore';
+import { toKbUpdatedEvent } from '../ipc/adapters';
 import { IpcContext, useIpc, type IpcContextValue } from './ipcContext';
 import { errorMessage, useShellData } from './queries';
 import { ErrorBox } from '../components/Feedback';
@@ -15,7 +17,9 @@ import { WorkspaceSelectScreen } from '../screens/onboarding/WorkspaceSelectScre
 import { ProjectDetectionScreen } from '../screens/onboarding/ProjectDetectionScreen';
 import { AppShell } from '../screens/shell/AppShell';
 import { DashboardScreen } from '../screens/dashboard/DashboardScreen';
+import { SettingsLayout } from '../screens/settings/SettingsLayout';
 import { SettingsPrivacyScreen } from '../screens/settings/SettingsPrivacyScreen';
+import { SettingsKbScreen } from '../screens/settings/SettingsKbScreen';
 import { SecurityScreen } from '../screens/security/SecurityScreen';
 import { ScanRunningScreen } from '../screens/security/ScanRunningScreen';
 import { ScanSummaryScreen } from '../screens/security/ScanSummaryScreen';
@@ -47,10 +51,20 @@ function EventBridge() {
       void queryClient.invalidateQueries({ queryKey: ['finding-counts'] });
       void queryClient.invalidateQueries({ queryKey: ['finding'] });
     });
+    // `evt.kb.updated {state, active_version, error_code?}` (ticket #05): updates the
+    // runtime KB state (banner/card/status bar) and refreshes the KB queries.
+    const offKb = client.on(EVENTS.kbUpdated, (payload) => {
+      const event = toKbUpdatedEvent(payload);
+      if (event) useKbStore.getState().applyEvent(event);
+      void queryClient.invalidateQueries({ queryKey: ['shell'] });
+      void queryClient.invalidateQueries({ queryKey: ['kb-status'] });
+      void queryClient.invalidateQueries({ queryKey: ['kb-history'] });
+    });
     return () => {
       offProgress();
       offUpdated();
       offFindings();
+      offKb();
     };
   }, [client, queryClient]);
 
@@ -130,7 +144,12 @@ function AppRoutes() {
           <Route path="/security/running" element={<ScanRunningScreen shell={shell} />} />
           <Route path="/security/summary" element={<ScanSummaryScreen shell={shell} />} />
           <Route path="/security/report" element={<FindingReportScreen shell={shell} />} />
-          <Route path="/settings/privacy" element={<SettingsPrivacyScreen shell={shell} />} />
+          <Route path="/settings" element={<SettingsLayout />}>
+            <Route index element={<Navigate to="/settings/privacy" replace />} />
+            <Route path="privacy" element={<SettingsPrivacyScreen shell={shell} />} />
+            <Route path="kb" element={<SettingsKbScreen shell={shell} />} />
+            <Route path="*" element={<Navigate to="/settings/privacy" replace />} />
+          </Route>
           <Route path="*" element={<Navigate to="/" replace />} />
         </Route>
       )}
@@ -153,6 +172,7 @@ export interface AppProps {
 export function App({ transport, native }: AppProps = {}) {
   const [bundle] = useState<IpcContextValue>(() => {
     resetAppStore();
+    resetKbStore();
     if (transport) {
       return {
         client: new IpcClient(transport),

@@ -28,23 +28,39 @@ pub struct FindingsUpdatedEvent {
     pub session_id: String,
 }
 
+/// `evt.kb.updated`: knowledge-base / rule-pack state changed (invalidation
+/// event; the UI refetches `kb.status` and `kb.history`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct KbUpdatedEvent {
+    /// `up_to_date` | `update_available` | `updating` | `error` | `offline`
+    pub state: String,
+    pub active_version: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub error_code: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum Event {
     ScanProgress(ScanProgressEvent),
     ScanUpdated(ScanUpdatedEvent),
     FindingsUpdated(FindingsUpdatedEvent),
+    KbUpdated(KbUpdatedEvent),
 }
 
 impl Event {
     pub const SCAN_PROGRESS: &'static str = "evt.scan.progress";
     pub const SCAN_UPDATED: &'static str = "evt.scan.updated";
     pub const FINDINGS_UPDATED: &'static str = "evt.findings.updated";
+    pub const KB_UPDATED: &'static str = "evt.kb.updated";
 
     pub fn name(&self) -> &'static str {
         match self {
             Event::ScanProgress(_) => Self::SCAN_PROGRESS,
             Event::ScanUpdated(_) => Self::SCAN_UPDATED,
             Event::FindingsUpdated(_) => Self::FINDINGS_UPDATED,
+            Event::KbUpdated(_) => Self::KB_UPDATED,
         }
     }
 
@@ -53,6 +69,7 @@ impl Event {
             Event::ScanProgress(e) => serde_json::to_value(e).unwrap_or(Value::Null),
             Event::ScanUpdated(e) => serde_json::to_value(e).unwrap_or(Value::Null),
             Event::FindingsUpdated(e) => serde_json::to_value(e).unwrap_or(Value::Null),
+            Event::KbUpdated(e) => serde_json::to_value(e).unwrap_or(Value::Null),
         }
     }
 

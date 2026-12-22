@@ -22,10 +22,7 @@ export function SettingsPrivacyScreen({ shell }: { shell: ShellData }) {
 
   return (
     <div className={styles.page}>
-      <div className={styles.stackSm}>
-        <p className={styles.eyebrow}>Ayarlar</p>
-        <ScreenTitle>Gizlilik</ScreenTitle>
-      </div>
+      <ScreenTitle>Gizlilik</ScreenTitle>
 
       <section className={styles.card} aria-labelledby="consent-record-title">
         <h2 id="consent-record-title" className={styles.cardTitle}>

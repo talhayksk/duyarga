@@ -10,7 +10,7 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Mutex;
 
-pub const KB_SCHEMA_VERSION: i64 = 1;
+pub const KB_SCHEMA_VERSION: i64 = 2;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct KbCounts {
@@ -163,7 +163,8 @@ impl Kb {
                 "SELECT a.osv_id, a.ecosystem, a.package, a.affected_ranges_json, a.aliases_json, a.cve_ids_json,
                         a.cwe_ids_json, a.severity, a.severity_source, a.cvss_score, a.cvss_vector,
                         a.fixed_versions_json, a.summary, a.published, a.withdrawn, a.source_url
-                 FROM pkg_index i JOIN advisory a ON a.osv_id = i.osv_id
+                 FROM pkg_index i JOIN advisory a
+                   ON a.osv_id = i.osv_id AND a.ecosystem = i.ecosystem AND a.package = i.package
                  WHERE i.ecosystem = ?1 AND i.package = ?2 COLLATE NOCASE
                    AND (a.withdrawn IS NULL OR a.withdrawn = '')
                  ORDER BY a.osv_id ASC",

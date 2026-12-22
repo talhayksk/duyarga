@@ -234,6 +234,7 @@ impl RulePackRow {
             rule_count: self.rule_count,
             sha256: self.sha256.clone(),
             signature_status: self.signature_status.clone(),
+            signer_key_id: self.signer_key_id.clone(),
             state: self.state.clone(),
             installed_at: self.installed_at.clone(),
             activated_at: self.activated_at.clone(),
@@ -310,6 +311,59 @@ pub struct ScanSummaryData {
     pub skipped_rules: Vec<String>,
     #[serde(default)]
     pub secret_scan_skipped_files: u32,
+}
+
+// ---------------------------------------------------------------------------
+// update_runs (knowledge-base / rule-pack updater, ticket #05)
+// ---------------------------------------------------------------------------
+
+pub const UPDATE_RUN_COLUMNS: &str = "id, kind, \"trigger\", started_at, finished_at, status, from_version, to_version, source, bytes_in, error_code, error_message";
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct UpdateRunRow {
+    pub id: String,
+    /// `kb` | `rule_pack` | `version_metadata` | `app`
+    pub kind: String,
+    /// `auto` | `manual`
+    pub trigger: String,
+    pub started_at: String,
+    pub finished_at: Option<String>,
+    /// `running` | `succeeded` | `failed` | `no_update` | `offline`
+    pub status: String,
+    pub from_version: Option<String>,
+    pub to_version: Option<String>,
+    pub source: Option<String>,
+    pub bytes_in: i64,
+    pub error_code: Option<String>,
+    pub error_message: Option<String>,
+}
+
+impl UpdateRunRow {
+    pub fn from_row(row: &Row<'_>) -> rusqlite::Result<Self> {
+        Ok(Self {
+            id: row.get("id")?,
+            kind: row.get("kind")?,
+            trigger: row.get("trigger")?,
+            started_at: row.get("started_at")?,
+            finished_at: row.get("finished_at")?,
+            status: row.get("status")?,
+            from_version: row.get("from_version")?,
+            to_version: row.get("to_version")?,
+            source: row.get("source")?,
+            bytes_in: row.get("bytes_in")?,
+            error_code: row.get("error_code")?,
+            error_message: row.get("error_message")?,
+        })
+    }
+}
+
+/// Input for `insert_update_run`; starts in status `running`.
+pub struct NewUpdateRun<'a> {
+    pub id: &'a str,
+    pub kind: &'a str,
+    pub trigger: &'a str,
+    pub started_at: &'a str,
+    pub from_version: Option<&'a str>,
 }
 
 // ---------------------------------------------------------------------------

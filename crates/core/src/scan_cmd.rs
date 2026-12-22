@@ -131,8 +131,11 @@ impl Engine {
         duyarga_scan::walk::normalize_root(Path::new(&workspace.path)).map_err(map_scan_error)?;
 
         let now = now_utc();
-        let rule_pack_versions: BTreeMap<String, String> = self
-            .rules
+        // Snapshot the active rule engine and KB once so a concurrent KB update
+        // cannot mix versions inside a single scan.
+        let rules = self.rules_snapshot();
+        let kb = self.kb_snapshot();
+        let rule_pack_versions: BTreeMap<String, String> = rules
             .packs
             .iter()
             .map(|(pack_id, version, _)| (pack_id.clone(), version.clone()))
@@ -189,7 +192,7 @@ impl Engine {
                                 title: &title,
                                 started_at: &now,
                                 app_version: &self.app_version,
-                                kb_snapshot_version: Some(self.kb.version()),
+                                kb_snapshot_version: Some(kb.version()),
                                 rule_pack_versions_json: Some(&rule_pack_versions_json),
                             },
                         )
@@ -208,7 +211,7 @@ impl Engine {
                     trigger: ScanTrigger::User,
                     parents_json: None,
                     started_at: &now,
-                    kb_snapshot_version: self.kb.version(),
+                    kb_snapshot_version: kb.version(),
                     rule_pack_versions_json: &rule_pack_versions_json,
                 },
             )
@@ -241,8 +244,8 @@ impl Engine {
         };
         let outcome = run_passive(PassiveScanInput {
             root: Path::new(&workspace.path),
-            engine: &self.rules,
-            kb: &self.kb,
+            engine: &rules,
+            kb: &kb,
             cancel: &flag,
             on_progress: &mut on_progress,
         });

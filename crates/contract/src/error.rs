@@ -53,6 +53,16 @@ pub enum ErrorCode {
     KbUnavailable,
     /// A rule pack violates the `duyarga.rulepack/v1` format.
     RulePackBadFormat,
+    /// The knowledge-base feeds could not be reached (network / timeout).
+    KbNetwork,
+    /// A knowledge-base feed returned an unexpected HTTP status.
+    KbHttpStatus,
+    /// A knowledge-base feed (OSV zip, KEV JSON, EPSS JSON) was malformed or exceeded limits.
+    KbBadFormat,
+    /// The rule-pack channel could not be reached.
+    RulePackNetwork,
+    /// A rule pack or its manifest failed Ed25519 signature / hash verification.
+    RulePackBadSignature,
     /// The operation needs network access, which is unavailable.
     Offline,
     /// The operation is recognised but not supported by this build.
@@ -136,6 +146,11 @@ impl ErrorCode {
             SettingUnknown => "SETTING_UNKNOWN",
             KbUnavailable => "KB_UNAVAILABLE",
             RulePackBadFormat => "RULE_PACK_BAD_FORMAT",
+            KbNetwork => "KB_NETWORK",
+            KbHttpStatus => "KB_HTTP_STATUS",
+            KbBadFormat => "KB_BAD_FORMAT",
+            RulePackNetwork => "RULE_PACK_NETWORK",
+            RulePackBadSignature => "RULE_PACK_BAD_SIGNATURE",
             Offline => "OFFLINE",
             Unsupported => "UNSUPPORTED",
         }

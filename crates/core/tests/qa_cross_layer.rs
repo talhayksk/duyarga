@@ -151,8 +151,8 @@ fn core_accepts_every_fe_request_shape_and_returns_the_expected_fields() {
                 assert_eq!(result["status"], "completed");
                 assert_eq!(result["findings_total"], 6, "sample-dotnet yields the 6 documented findings");
                 assert_eq!(result["kb_snapshot_version"], "2026.12.21");
-                assert_eq!(result["rule_pack_versions"]["dotnet_csharp"], "2026.12.1");
-                assert_eq!(result["rule_pack_versions"]["angular_ts"], "2026.12.1");
+                assert_eq!(result["rule_pack_versions"]["dotnet_csharp"], "2026.12.2");
+                assert_eq!(result["rule_pack_versions"]["angular_ts"], "2026.12.2");
                 assert!(result["duration_ms"].is_u64());
                 assert_eq!(result["files_total"], 6);
                 assert_eq!(result["files_scanned"], 6);

@@ -98,7 +98,7 @@ describe('E-15 passive scan running', () => {
     await startScanFromSecurity(user);
 
     expect(
-      screen.getByText('Bilgi tabanı 2026.12.21 • Kural paketi .NET 2026.12.1, Angular 2026.12.1'),
+      screen.getByText('Bilgi tabanı 2026.12.21 • Kural paketi .NET 2026.12.2, Angular 2026.12.2'),
     ).toBeInTheDocument();
     expect(
       screen.getByText('Çevrimdışı: son kayıtlı bilgi tabanı (2026.12.21) kullanılıyor'),
@@ -150,7 +150,7 @@ describe('E-15 passive scan running', () => {
       .closest('section')!;
     expect(
       within(versionsSection).getByText(
-        'Bilgi tabanı 2026.12.21 (21.12.2026) • Kural paketi .NET 2026.12.1, Angular 2026.12.1',
+        'Bilgi tabanı 2026.12.21 (21.12.2026) • Kural paketi .NET 2026.12.2, Angular 2026.12.2',
       ),
     ).toBeInTheDocument();
     expect(
@@ -179,8 +179,8 @@ describe('E-15 passive scan running', () => {
     expect(state.scans[0]!.unsupported_files).toBe(3);
     expect(state.scans[0]!.kb_snapshot_version).toBe('2026.12.21');
     expect(state.scans[0]!.rule_pack_versions).toEqual({
-      angular_ts: '2026.12.1',
-      dotnet_csharp: '2026.12.1',
+      angular_ts: '2026.12.2',
+      dotnet_csharp: '2026.12.2',
     });
     expect(state.sessionIds).toEqual([FIRST_SESSION_ID]);
     expect(state.findingsCounts[FIRST_SESSION_ID]).toBe(6);

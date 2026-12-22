@@ -33,6 +33,22 @@ export const KB_BUILT_AT = '2026-12-21T15:00:00.000Z';
 export const KB_SOURCE_LABEL = 'OSV/GHSA (NuGet, npm) + FIRST EPSS - gömülü başlangıç';
 export const SCAN_DURATION_MS = 72_000; // 1 dk 12 sn
 
+/* Values of the embedded seed rule packs (mirrors kb/seed/rules after #03/#04). */
+export const SEED_DOTNET_PACK_VERSION = '2026.12.2';
+export const SEED_ANGULAR_PACK_VERSION = '2026.12.2';
+export const SEED_DOTNET_RULE_COUNT = 14;
+export const SEED_ANGULAR_RULE_COUNT = 5;
+
+/* Downloaded snapshot that a successful `kb.updateNow` switches to (preview/tests). */
+export const KB_UPDATED_VERSION = '2026.12.22';
+export const KB_UPDATED_BUILT_AT = '2026-12-22T06:00:00.000Z';
+export const KB_UPDATED_SOURCE_LABEL = 'OSV/GHSA (NuGet, npm) + FIRST EPSS - indirilen anlık görüntü';
+export const UPDATED_RULE_PACK_VERSION = '2026.12.3';
+export const UPDATED_DOTNET_RULE_COUNT = 15;
+export const UPDATED_ANGULAR_RULE_COUNT = 6;
+/** Trusted rule-pack key id embedded in the core (signing.rs DEFAULT_RULE_KEY_ID). */
+export const DEFAULT_RULE_KEY_ID = 'duyarga-rules-dev-2026';
+
 /** Defaults mirror crates/core/src/settings.rs. */
 export const DEFAULT_SETTINGS: Record<string, unknown> = {
   auto_update_kb: true,
@@ -63,22 +79,24 @@ export function kbStatus(): KbStatus {
   const rulePacks: RulePackStatus[] = [
     {
       pack_id: 'angular_ts',
-      version: '2026.12.1',
+      version: SEED_ANGULAR_PACK_VERSION,
       language: 'typescript',
-      rule_count: 3,
+      rule_count: SEED_ANGULAR_RULE_COUNT,
       sha256: '2'.repeat(64),
       signature_status: 'bundled_seed',
+      signer_key_id: null,
       state: 'active',
       installed_at: installedAt,
       activated_at: installedAt,
     },
     {
       pack_id: 'dotnet_csharp',
-      version: '2026.12.1',
+      version: SEED_DOTNET_PACK_VERSION,
       language: 'csharp',
-      rule_count: 12,
+      rule_count: SEED_DOTNET_RULE_COUNT,
       sha256: '1'.repeat(64),
       signature_status: 'bundled_seed',
+      signer_key_id: null,
       state: 'active',
       installed_at: installedAt,
       activated_at: installedAt,
@@ -91,16 +109,87 @@ export function kbStatus(): KbStatus {
     signature_status: 'bundled_seed',
     source_label: KB_SOURCE_LABEL,
     ecosystems: ['NuGet', 'npm'],
-    counts: { advisories: 6, kev: 2, epss: 6 },
+    counts: { advisories: 2, kev: 0, epss: 1 },
     rule_packs: rulePacks,
+    state: 'up_to_date',
+    update_available: false,
+    last_checked_at: null,
+    last_success_at: KB_BUILT_AT,
+    last_error_code: null,
   };
+}
+
+/** KbStatus after a successful download + verification (origin downloaded, new KB + rule packs). */
+export function updatedKbStatus(activatedAt: string): KbStatus {
+  const rulePacks: RulePackStatus[] = [
+    {
+      pack_id: 'angular_ts',
+      version: UPDATED_RULE_PACK_VERSION,
+      language: 'typescript',
+      rule_count: UPDATED_ANGULAR_RULE_COUNT,
+      sha256: '6'.repeat(64),
+      signature_status: 'verified',
+      signer_key_id: DEFAULT_RULE_KEY_ID,
+      state: 'active',
+      installed_at: activatedAt,
+      activated_at: activatedAt,
+    },
+    {
+      pack_id: 'dotnet_csharp',
+      version: UPDATED_RULE_PACK_VERSION,
+      language: 'csharp',
+      rule_count: UPDATED_DOTNET_RULE_COUNT,
+      sha256: '5'.repeat(64),
+      signature_status: 'verified',
+      signer_key_id: DEFAULT_RULE_KEY_ID,
+      state: 'active',
+      installed_at: activatedAt,
+      activated_at: activatedAt,
+    },
+  ];
+  return {
+    active_version: KB_UPDATED_VERSION,
+    built_at: KB_UPDATED_BUILT_AT,
+    origin: 'downloaded',
+    signature_status: 'unsigned_https',
+    source_label: KB_UPDATED_SOURCE_LABEL,
+    ecosystems: ['NuGet', 'npm'],
+    counts: { advisories: 4, kev: 1, epss: 4 },
+    rule_packs: rulePacks,
+    state: 'up_to_date',
+    update_available: false,
+    last_checked_at: activatedAt,
+    last_success_at: activatedAt,
+    last_error_code: null,
+  };
+}
+
+/**
+ * BE `pack_versions_label`: pack ids sorted, `id=version` joined with ','.
+ * Used for `update_runs.from_version` / `to_version` of `rule_pack` rows.
+ */
+export function packVersionsLabel(packs: readonly RulePackStatus[]): string {
+  return [...packs]
+    .sort((a, b) => (a.pack_id < b.pack_id ? -1 : a.pack_id > b.pack_id ? 1 : 0))
+    .map((pack) => `${pack.pack_id}=${pack.version}`)
+    .join(',');
 }
 
 export const RULE_PACK_SIGNATURE_STATUS = 'bundled_seed';
 
-/** Current rule pack versions map as used by ScanSummary.rule_pack_versions. */
+/** Rule pack versions map of the bundled seed as used by ScanSummary.rule_pack_versions. */
 export function rulePackVersions(): Record<string, string> {
-  return { angular_ts: '2026.12.1', dotnet_csharp: '2026.12.1' };
+  return { angular_ts: SEED_ANGULAR_PACK_VERSION, dotnet_csharp: SEED_DOTNET_PACK_VERSION };
+}
+
+/** Scan snapshot identity of a KB state (scan summaries keep the KB + rule pack versions they ran with). */
+export function kbSnapshotOf(kb: KbStatus): {
+  version: string;
+  rulePackVersions: Record<string, string>;
+} {
+  const versions: Record<string, string> = {};
+  for (const pack of kb.rule_packs) versions[pack.pack_id] = pack.version;
+  return { version: kb.active_version, rulePackVersions: versions };
 }
 
 /* ------------------------------------------------------------------ */
@@ -394,7 +483,7 @@ export const SAMPLE_FINDING_DETAILS: FindingDetail[] = [
     status: 'open',
     status_note: null,
     rule_id: 'DUY-NET-001',
-    rule_pack_version: '2026.12.1',
+    rule_pack_version: SEED_DOTNET_PACK_VERSION,
     category: 'unsafe_deserialization',
     fix_guidance: {
       summary: 'BinaryFormatter yerine tür listesiyle sınırlı bir serileştirici kullanın.',
@@ -488,7 +577,7 @@ export const SAMPLE_FINDING_DETAILS: FindingDetail[] = [
     status: 'open',
     status_note: null,
     rule_id: 'DUY-SEC-AWSKEY',
-    rule_pack_version: '2026.12.1',
+    rule_pack_version: SEED_DOTNET_PACK_VERSION,
     category: 'secret',
     fix_guidance: {
       summary:
@@ -532,7 +621,7 @@ export const SAMPLE_FINDING_DETAILS: FindingDetail[] = [
     status: 'open',
     status_note: null,
     rule_id: 'DUY-NG-004',
-    rule_pack_version: '2026.12.1',
+    rule_pack_version: SEED_DOTNET_PACK_VERSION,
     category: 'xss',
     fix_guidance: {
       summary: 'Kullanıcı girdisini HTML olarak işaretlemeyin; normal metin bağlaması kullanın.',
@@ -575,7 +664,7 @@ export const SAMPLE_FINDING_DETAILS: FindingDetail[] = [
     status: 'open',
     status_note: null,
     rule_id: 'DUY-NET-007',
-    rule_pack_version: '2026.12.1',
+    rule_pack_version: SEED_DOTNET_PACK_VERSION,
     category: 'overposting',
     fix_guidance: {
       summary: 'Yalnız güncellenebilir alanları taşıyan bir istek modeli (DTO) kullanın.',
@@ -682,10 +771,16 @@ export function buildScanSummary(args: {
   findings: FindingDetail[];
   error_code?: string | null;
   error_message?: string | null;
+  /** KB snapshot the scan ran with; defaults to the current seed values. */
+  kbSnapshot?: { version: string; rulePackVersions: Record<string, string> };
 }): import('../contract').ScanSummary {
   const { spec, findings } = args;
   const cancelled = args.status === 'cancelled';
   const failed = args.status === 'failed';
+  const snapshot = args.kbSnapshot ?? {
+    version: KB_SNAPSHOT_VERSION,
+    rulePackVersions: rulePackVersions(),
+  };
   return {
     scan_id: args.scan_id,
     session_id: args.session_id,
@@ -699,8 +794,8 @@ export function buildScanSummary(args: {
     files_total: cancelled ? null : (spec?.counts.total ?? null),
     files_scanned: cancelled ? null : (spec?.counts.scanned ?? null),
     files_skipped: cancelled || failed ? [] : (spec?.skipped ?? []),
-    kb_snapshot_version: KB_SNAPSHOT_VERSION,
-    rule_pack_versions: rulePackVersions(),
+    kb_snapshot_version: snapshot.version,
+    rule_pack_versions: snapshot.rulePackVersions,
     findings_total: cancelled || failed ? 0 : findings.length,
     by_class: cancelled || failed ? {} : countFindingsByOrigin(findings),
     by_severity: cancelled || failed ? {} : countFindingsBySeverity(findings),

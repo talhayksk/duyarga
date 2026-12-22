@@ -16,6 +16,10 @@ import {
   errorCode,
   errorMessage,
   fetchAllFindings,
+  toKbHistoryView,
+  toKbUpdateOutcome,
+  type KbUpdateOutcome,
+  type KbUpdateRunView,
   type ShellData,
 } from '../ipc/adapters';
 import type {
@@ -29,6 +33,7 @@ import type {
   ScanSummary,
 } from '../ipc/contract';
 import { useAppStore } from '../state/appStore';
+import { useKbStore } from '../state/kbStore';
 
 export { errorCode, errorMessage };
 
@@ -155,6 +160,87 @@ export function useStartScan() {
   }, [client, location.pathname, navigate, queryClient]);
 
   return { start };
+}
+
+/* ------------------------------------------------------------------ */
+/* Knowledge base updates (E-08, ticket #05)                           */
+/* ------------------------------------------------------------------ */
+
+/** Current KB status from `kb.status` (E-08 refresh; the shell also carries bootstrap.kb). */
+export function useKbStatus(): UseQueryResult<KbStatus> {
+  const { client } = useIpc();
+  return useQuery({
+    queryKey: ['kb-status'],
+    queryFn: () => client.request('kb.status', {}),
+  });
+}
+
+/** Update history (`kb.history`), newest first, mapped to the E-08 view model. */
+export function useKbHistory(limit = 10): UseQueryResult<KbUpdateRunView[]> {
+  const { client } = useIpc();
+  return useQuery({
+    queryKey: ['kb-history', limit],
+    queryFn: async () => toKbHistoryView(await client.request('kb.history', { limit })),
+  });
+}
+
+/**
+ * Runs `kb.updateNow` (manual "Şimdi güncelle" / banner retry). The kbStore
+ * phase turns 'updating' until the call settles; events, the result and the
+ * error envelope all funnel into applyUpdateOutcome/applyUpdateFailure. Queries
+ * (`shell`, `kb-status`, `kb-history`) are invalidated afterwards.
+ */
+export function useKbUpdateNow() {
+  const { client } = useIpc();
+  const queryClient = useQueryClient();
+
+  const run = useCallback(async (): Promise<KbUpdateOutcome | null> => {
+    if (useKbStore.getState().phase === 'updating') return null;
+    useKbStore.getState().beginUpdate();
+    let outcome: KbUpdateOutcome | null = null;
+    try {
+      const result = await client.request('kb.updateNow', {});
+      outcome = toKbUpdateOutcome(result, null);
+      useKbStore.getState().applyUpdateOutcome(outcome);
+    } catch (error) {
+      useKbStore.getState().applyUpdateFailure(errorCode(error));
+    } finally {
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ['shell'] }),
+        queryClient.invalidateQueries({ queryKey: ['kb-status'] }),
+        queryClient.invalidateQueries({ queryKey: ['kb-history'] }),
+      ]);
+    }
+    // When the update result does not echo the active version, read the fresh status.
+    if (
+      outcome &&
+      (outcome.status === 'succeeded' || outcome.status === 'no_update') &&
+      outcome.activeVersion === null
+    ) {
+      try {
+        const status = await client.request('kb.status', {});
+        outcome = { ...outcome, activeVersion: status.active_version };
+      } catch {
+        /* keep the outcome without a version */
+      }
+    }
+    return outcome;
+  }, [client, queryClient]);
+
+  return { run };
+}
+
+/** Persists `auto_update_kb` through `settings.set` and refreshes the shell settings. */
+export function useSetAutoUpdateKb() {
+  const { client } = useIpc();
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (enabled: boolean) =>
+      client.request('settings.set', { key: 'auto_update_kb', value: enabled }),
+    onSuccess: async () => {
+      await queryClient.invalidateQueries({ queryKey: ['shell'] });
+    },
+  });
 }
 
 /** KB status is part of the bootstrap; exported for completeness of the typed API. */

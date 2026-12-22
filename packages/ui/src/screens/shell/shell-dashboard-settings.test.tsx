@@ -212,7 +212,7 @@ describe('E-14 Güvenlik — pasif tarama sekmesi', () => {
     expect(screen.getByRole('button', { name: 'Taramayı başlat' })).toBeInTheDocument();
 
     expect(screen.getByText(KB_SOURCE_LINE)).toBeInTheDocument();
-    expect(screen.getByText('Kural paketi .NET 2026.12.1, Angular 2026.12.1')).toBeInTheDocument();
+    expect(screen.getByText('Kural paketi .NET 2026.12.2, Angular 2026.12.2')).toBeInTheDocument();
     expect(
       screen.getByText('Çevrimdışı: son kayıtlı bilgi tabanı (2026.12.21) kullanılacak.'),
     ).toBeInTheDocument();

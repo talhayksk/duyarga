@@ -32,7 +32,12 @@ import type {
   IpcErrorPayload,
   IpcRequest,
   IpcResponse,
+  KbCheckResult,
+  KbHistoryParams,
+  KbHistoryResult,
   KbStatus,
+  KbUpdateResult,
+  KbUpdateRun,
   RuntimeStopAllResult,
   ScanCancelResult,
   ScanIdParams,
@@ -45,6 +50,8 @@ import type {
   ScanUpdatedEvent,
   SettingsGetParams,
   SettingsGetResult,
+  SettingsSetParams,
+  SettingsSetResult,
   Workspace,
   WorkspaceChooseResult,
   WorkspaceDetection,
@@ -67,13 +74,17 @@ import {
   MOCK_PATHS,
   SAMPLE_FINDING_DETAILS,
   SCAN_DURATION_MS,
+  KB_UPDATED_VERSION,
   appInfo,
   buildScanSummary,
   detectionFromSpec,
   folderSpecFor,
+  kbSnapshotOf,
   kbStatus,
   normalizeMockPath,
+  packVersionsLabel,
   toFindingListItem,
+  updatedKbStatus,
   workspaceFromDetection,
   type FolderSpec,
 } from './fixtures';
@@ -99,6 +110,20 @@ interface RunningScan {
   frameIndex: number;
   spec: FolderSpec;
   resolve: (result: ScanStartResult) => void;
+}
+
+interface RunningKbUpdate {
+  startedAt: string;
+  fromVersion: string;
+  resolve: (result: KbUpdateResult) => void;
+  reject: (error: MockError) => void;
+}
+
+interface KbUpdateFailurePlan {
+  code: string;
+  message: string;
+  /** 'offline' records an offline attempt (update_runs.status='offline') instead of a failure. */
+  status?: 'failed' | 'offline';
 }
 
 const SCAN_FRAMES: ReadonlyArray<{ step: ScanStepKey; current: number; total: number }> = [
@@ -140,6 +165,14 @@ export class MockTransport {
   private workspaceSeq = 0;
   private consentSeq = 0;
   private timer: ReturnType<typeof setInterval> | null = null;
+
+  /* KB state (#05): current snapshot, update history and a staged update in flight. */
+  private kb: KbStatus = kbStatus();
+  private kbHistory: KbUpdateRun[] = [];
+  private runningKbUpdate: RunningKbUpdate | null = null;
+  private kbFailureQueue: KbUpdateFailurePlan[] = [];
+  private kbSeq = 0;
+  private kbTimer: ReturnType<typeof setInterval> | null = null;
 
   private readonly gates = new Map<string, Array<Promise<void>>>();
   private readonly failures = new Map<string, IpcErrorPayload[]>();
@@ -225,6 +258,125 @@ export class MockTransport {
 
   dispose(): void {
     this.clearTimer();
+    this.clearKbTimer();
+  }
+
+  /**
+   * Test/preview control for a KB update in flight: finishes the pending
+   * `kb.updateNow` call and emits the terminal `evt.kb.updated` event, mirroring
+   * BE `perform_update`: success (`up_to_date`, new snapshot + rule packs),
+   * `no_update`, or the queued failure (error envelope + `error`/`offline`
+   * event, runtime state persisted, active snapshot unchanged). In autoTick
+   * mode a timer calls this.
+   */
+  advanceKbUpdate(): void {
+    const running = this.runningKbUpdate;
+    if (!running) return;
+    this.clearKbTimer();
+    this.runningKbUpdate = null;
+    const finishedAt = this.nowIso();
+    const failure = this.kbFailureQueue.shift();
+    const fromRules = packVersionsLabel(this.kb.rule_packs);
+
+    if (failure) {
+      const offline = failure.status === 'offline' || failure.code === 'OFFLINE';
+      const runStatus = offline ? 'offline' : 'failed';
+      const runtimeState = offline ? 'offline' : 'error';
+      this.recordKbUpdateRuns({
+        startedAt: running.startedAt,
+        finishedAt,
+        status: runStatus,
+        fromVersion: running.fromVersion,
+        fromRules,
+        toVersion: null,
+        toRules: null,
+        errorCode: failure.code,
+        errorMessage: failure.message,
+        kbBytesIn: 0,
+        ruleBytesIn: 0,
+      });
+      this.kb = {
+        ...this.kb,
+        state: runtimeState,
+        update_available: false,
+        last_checked_at: finishedAt,
+        last_error_code: failure.code,
+      };
+      this.emit(EVENTS.kbUpdated, {
+        state: runtimeState,
+        active_version: this.kb.active_version,
+        error_code: failure.code,
+      });
+      running.reject(new MockError(failure.code, failure.message));
+      return;
+    }
+
+    if (this.kb.active_version === KB_UPDATED_VERSION) {
+      this.recordKbUpdateRuns({
+        startedAt: running.startedAt,
+        finishedAt,
+        status: 'no_update',
+        fromVersion: running.fromVersion,
+        fromRules,
+        toVersion: null,
+        toRules: null,
+        errorCode: null,
+        errorMessage: null,
+        kbBytesIn: 0,
+        ruleBytesIn: 0,
+      });
+      this.kb = {
+        ...this.kb,
+        state: 'up_to_date',
+        update_available: false,
+        last_checked_at: finishedAt,
+        last_error_code: null,
+      };
+      this.emit(EVENTS.kbUpdated, {
+        state: 'up_to_date',
+        active_version: this.kb.active_version,
+      });
+      running.resolve({
+        updated: false,
+        kb_updated: false,
+        rules_updated: [],
+        previous_version: running.fromVersion,
+        status: this.kbStatus(),
+      });
+      return;
+    }
+
+    const next = updatedKbStatus(finishedAt);
+    this.kb = next;
+    this.recordKbUpdateRuns({
+      startedAt: running.startedAt,
+      finishedAt,
+      status: 'succeeded',
+      fromVersion: running.fromVersion,
+      fromRules,
+      toVersion: next.active_version,
+      toRules: packVersionsLabel(next.rule_packs),
+      errorCode: null,
+      errorMessage: null,
+      kbBytesIn: 482_304,
+      ruleBytesIn: 29_312,
+    });
+    this.emit(EVENTS.kbUpdated, {
+      state: 'up_to_date',
+      active_version: next.active_version,
+    });
+    running.resolve({
+      updated: true,
+      kb_updated: true,
+      rules_updated: ['dotnet_csharp', 'angular_ts'],
+      previous_version: running.fromVersion,
+      status: this.kbStatus(),
+    });
+  }
+
+  /** Queues the failure outcome of the next `kb.updateNow` completion (tests / preview error demos). */
+  queueKbUpdateFailure(failure: KbUpdateFailurePlan): void {
+    this.kbFailureQueue.push(failure);
   }
 
   /** Seeds a prior completed scan/session (tests and preview deep links). */
@@ -260,6 +412,7 @@ export class MockTransport {
       duration_ms: SCAN_DURATION_MS,
       spec,
       findings,
+      kbSnapshot: kbSnapshotOf(this.kb),
     });
     this.scans.unshift(summary);
     return clone(summary);
@@ -274,6 +427,10 @@ export class MockTransport {
     runningScanId: string | null;
     sessionIds: string[];
     findingsCounts: Record<string, number>;
+    kb: KbStatus;
+    kbHistory: KbUpdateRun[];
+    kbUpdating: boolean;
+    settings: Record<string, unknown>;
   } {
     const findingsCounts: Record<string, number> = {};
     for (const [id, list] of this.sessions.entries()) findingsCounts[id] = list.length;
@@ -285,6 +442,10 @@ export class MockTransport {
       runningScanId: this.currentScan ? this.currentScan.scan_id : null,
       sessionIds: [...this.sessions.keys()],
       findingsCounts,
+      kb: clone(this.kb),
+      kbHistory: clone(this.kbHistory),
+      kbUpdating: this.runningKbUpdate !== null,
+      settings: clone(this.settingsValues),
     };
   }
 
@@ -312,8 +473,16 @@ export class MockTransport {
         return this.getActiveWorkspace();
       case 'settings.get':
         return this.getSettings(params as unknown as SettingsGetParams);
+      case 'settings.set':
+        return this.setSetting(params as unknown as SettingsSetParams);
       case 'kb.status':
         return this.kbStatus();
+      case 'kb.checkNow':
+        return this.checkKb();
+      case 'kb.updateNow':
+        return this.startKbUpdate();
+      case 'kb.history':
+        return this.kbHistoryList(params as unknown as KbHistoryParams);
       case 'scan.start':
         return this.startScan(params as unknown as ScanStartParams);
       case 'scan.cancel':
@@ -377,7 +546,199 @@ export class MockTransport {
   }
 
   private kbStatus(): KbStatus {
-    return kbStatus();
+    return clone(this.kb);
+  }
+
+  /* --------------------------- KB updates (#05) ---------------------- */
+
+  private setSetting(p: SettingsSetParams): SettingsSetResult {
+    const key = String(p.key ?? '');
+    if (!(key in DEFAULT_SETTINGS)) {
+      throw mockError('SETTING_UNKNOWN', `Unknown setting key: ${key}`, { key });
+    }
+    const booleanKeys = [
+      'auto_update_kb',
+      'auto_update_rules',
+      'system_notifications_enabled',
+      'telemetry_enabled',
+      'auto_select_enabled',
+    ];
+    if (booleanKeys.includes(key) && typeof p.value !== 'boolean') {
+      throw mockError('INVALID_PARAMS', `Invalid value for setting ${key}: expected boolean`, {
+        field: 'value',
+        key,
+        expected: 'boolean',
+      });
+    }
+    if (key === 'update_channel' && p.value !== 'stable' && p.value !== 'beta') {
+      throw mockError('INVALID_PARAMS', `Invalid value for setting ${key}: expected "stable" or "beta"`, {
+        field: 'value',
+        key,
+      });
+    }
+    this.settingsValues[key] = p.value;
+    return { key, value: p.value, updated_at: this.nowIso() };
+  }
+
+  /**
+   * Mirrors BE `kb.checkNow`: consent gate, a `version_metadata` update_runs
+   * row, runtime state update (`update_available` / `up_to_date`), event, then
+   * the KbCheckResult.
+   */
+  private checkKb(): KbCheckResult {
+    this.requireConsent();
+    const checkedAt = this.nowIso();
+    const active = this.kb.active_version;
+    const kbUpdateAvailable = active !== KB_UPDATED_VERSION;
+    const rulesUpdateAvailable = kbUpdateAvailable;
+    const availableVersion = kbUpdateAvailable ? KB_UPDATED_VERSION : null;
+    const anything = kbUpdateAvailable || rulesUpdateAvailable;
+    const newerRulePacks = rulesUpdateAvailable ? ['angular_ts', 'dotnet_csharp'] : [];
+    this.recordKbRun({
+      kind: 'version_metadata',
+      trigger: 'manual',
+      startedAt: checkedAt,
+      finishedAt: checkedAt,
+      status: anything ? 'succeeded' : 'no_update',
+      fromVersion: active,
+      toVersion: availableVersion,
+      source: 'osv_modified+kev+rule_channel',
+      errorCode: null,
+      errorMessage: null,
+      bytesIn: 0,
+    });
+    this.kb = {
+      ...this.kb,
+      state: anything ? 'update_available' : 'up_to_date',
+      update_available: anything,
+      last_checked_at: checkedAt,
+      last_error_code: null,
+    };
+    this.emit(EVENTS.kbUpdated, {
+      state: this.kb.state,
+      active_version: active,
+    });
+    return {
+      checked_at: checkedAt,
+      active_version: active,
+      available_version: availableVersion,
+      kb_update_available: kbUpdateAvailable,
+      rules_update_available: rulesUpdateAvailable,
+      newer_rule_packs: newerRulePacks,
+    };
+  }
+
+  private kbHistoryList(p: KbHistoryParams): KbHistoryResult {
+    const rawLimit = Number(p.limit ?? 20);
+    const limit = Math.min(Math.max(Number.isFinite(rawLimit) ? rawLimit : 20, 1), 100);
+    return { items: clone(this.kbHistory.slice(0, limit)) };
+  }
+
+  private recordKbRun(run: {
+    kind: KbUpdateRun['kind'];
+    trigger: 'manual' | 'auto';
+    startedAt: string;
+    finishedAt: string;
+    status: 'succeeded' | 'failed' | 'no_update' | 'offline';
+    fromVersion: string | null;
+    toVersion: string | null;
+    source: string | null;
+    errorCode: string | null;
+    errorMessage: string | null;
+    bytesIn: number;
+  }): void {
+    this.kbHistory.unshift({
+      id: `kb-run-${++this.kbSeq}`,
+      kind: run.kind,
+      trigger: run.trigger,
+      started_at: run.startedAt,
+      finished_at: run.finishedAt,
+      status: run.status,
+      from_version: run.fromVersion,
+      to_version: run.toVersion,
+      source: run.source,
+      bytes_in: run.bytesIn,
+      error_code: run.errorCode,
+      error_message: run.errorMessage,
+    });
+  }
+
+  /**
+   * BE `perform_update` writes one `rule_pack` row and one `kb` row per attempt
+   * (same started_at); the newest list has the kb row first (same-time tie).
+   */
+  private recordKbUpdateRuns(run: {
+    startedAt: string;
+    finishedAt: string;
+    status: 'succeeded' | 'failed' | 'no_update' | 'offline';
+    fromVersion: string;
+    fromRules: string;
+    toVersion: string | null;
+    toRules: string | null;
+    errorCode: string | null;
+    errorMessage: string | null;
+    kbBytesIn: number;
+    ruleBytesIn: number;
+  }): void {
+    const failed = run.status === 'failed' || run.status === 'offline';
+    this.recordKbRun({
+      kind: 'rule_pack',
+      trigger: 'manual',
+      startedAt: run.startedAt,
+      finishedAt: run.finishedAt,
+      status: run.status,
+      fromVersion: run.fromRules,
+      toVersion: run.toRules,
+      source: failed ? null : 'rule_channel',
+      errorCode: run.errorCode,
+      errorMessage: run.errorMessage,
+      bytesIn: run.ruleBytesIn,
+    });
+    this.recordKbRun({
+      kind: 'kb',
+      trigger: 'manual',
+      startedAt: run.startedAt,
+      finishedAt: run.finishedAt,
+      status: run.status,
+      fromVersion: run.fromVersion,
+      toVersion: run.toVersion,
+      source: failed ? null : 'osv+kev+epss',
+      errorCode: run.errorCode,
+      errorMessage: run.errorMessage,
+      bytesIn: run.kbBytesIn,
+    });
+  }
+
+  /**
+   * Mirrors BE `kb.updateNow`: consent gate, runtime state `updating`, emits
+   * `evt.kb.updated` updating immediately and stays pending (BE downloads
+   * synchronously) until `advanceKbUpdate()` finishes it with success /
+   * no_update / the queued failure (error envelope + error/offline event).
+   * A failure never changes the active snapshot.
+   */
+  private startKbUpdate(): Promise<KbUpdateResult> {
+    this.requireConsent();
+    if (this.runningKbUpdate) {
+      throw mockError('INTERNAL_ERROR', 'A knowledge base update is already running.');
+    }
+    const fromVersion = this.kb.active_version;
+    const startedAt = this.nowIso();
+    this.kb = { ...this.kb, state: 'updating', last_error_code: null };
+    return new Promise<KbUpdateResult>((resolve, reject) => {
+      this.runningKbUpdate = { startedAt, fromVersion, resolve, reject };
+      this.emit(EVENTS.kbUpdated, { state: 'updating', active_version: fromVersion });
+      if (this.autoTick) {
+        this.clearKbTimer();
+        this.kbTimer = setInterval(() => this.advanceKbUpdate(), this.tickMs);
+      }
+    });
+  }
+
+  private clearKbTimer(): void {
+    if (this.kbTimer !== null) {
+      clearInterval(this.kbTimer);
+      this.kbTimer = null;
+    }
   }
 
   private grantConsent(p: ConsentGrantParams): Consent {
@@ -664,6 +1025,7 @@ export class MockTransport {
       duration_ms: SCAN_DURATION_MS,
       spec: scan.spec,
       findings,
+      kbSnapshot: kbSnapshotOf(this.kb),
     });
     this.scans.unshift(summary);
     const findingsUpdated: FindingsUpdatedEvent = { session_id: scan.session_id };

@@ -138,7 +138,7 @@ fn finding(
 #[test]
 fn open_configures_pragmas_and_records_migrations() {
     let (db, _dir) = open_db("pragmas");
-    assert_eq!(db.schema_version(), 2);
+    assert_eq!(db.schema_version(), 3);
     let conn = db.conn();
     let journal: String = conn
         .query_row("PRAGMA journal_mode", [], |r| r.get(0))
@@ -164,6 +164,7 @@ fn open_configures_pragmas_and_records_migrations() {
         vec![
             (1, "core_onboarding".to_string(), NOW.to_string()),
             (2, "module_a_scan".to_string(), NOW.to_string()),
+            (3, "kb_update_runs".to_string(), NOW.to_string()),
         ]
     );
 }
@@ -177,7 +178,7 @@ fn reopening_an_up_to_date_database_is_a_noop() {
         settings::set(&db.conn(), "telemetry_enabled", &serde_json::json!(false), NOW).unwrap();
     }
     let db = Database::open(&path, NOW2).unwrap();
-    assert_eq!(db.schema_version(), 2);
+    assert_eq!(db.schema_version(), 3);
     assert!(!dir.join("backups").exists(), "no backup when nothing is pending");
     let value = settings::get(&db.conn(), "telemetry_enabled").unwrap();
     assert_eq!(value, Some(serde_json::json!(false)));
@@ -192,9 +193,9 @@ fn pending_migration_takes_a_backup_first_and_prunes_old_ones() {
         let db = Database::open_with_migrations(&path, &MIGRATIONS[..1], NOW).unwrap();
         insert_workspace(&db.conn(), "ws-1", "C:/work/a");
     }
-    // Same database opened by the newer build -> migration 2 + backup.
+    // Same database opened by the newer build -> pending migrations + backup.
     let db = Database::open(&path, NOW2).unwrap();
-    assert_eq!(db.schema_version(), 2);
+    assert_eq!(db.schema_version(), 3);
     let backups: Vec<PathBuf> = std::fs::read_dir(dir.join("backups"))
         .unwrap()
         .map(|e| e.unwrap().path())
@@ -673,4 +674,150 @@ fn kb_snapshot_and_rule_pack_rows_upsert() {
     bad.id = "rp-bad".into();
     bad.pack_id = "secrets".into();
     assert!(kb::upsert_rule_pack(&conn, &bad).is_err());
+}
+
+#[test]
+fn update_runs_lifecycle_order_recovery_and_supersede_helpers() {
+    let (db, _dir) = open_db("update-runs");
+    let conn = db.conn();
+
+    // insert (running) -> finish -> list newest first
+    kb::insert_update_run(
+        &conn,
+        &NewUpdateRun {
+            id: "run-1",
+            kind: "kb",
+            trigger: "manual",
+            started_at: "2026-12-22T09:00:00.000Z",
+            from_version: Some("2026.12.21"),
+        },
+    )
+    .unwrap();
+    kb::insert_update_run(
+        &conn,
+        &NewUpdateRun {
+            id: "run-2",
+            kind: "kb",
+            trigger: "auto",
+            started_at: "2026-12-22T10:00:00.000Z",
+            from_version: Some("2026.12.22"),
+        },
+    )
+    .unwrap();
+    kb::insert_update_run(
+        &conn,
+        &NewUpdateRun {
+            id: "run-3",
+            kind: "rule_pack",
+            trigger: "auto",
+            started_at: "2026-12-22T10:00:01.000Z",
+            from_version: None,
+        },
+    )
+    .unwrap();
+    assert!(kb::finish_update_run(
+        &conn,
+        "run-1",
+        "succeeded",
+        "2026-12-22T09:01:00.000Z",
+        Some("2026.12.22"),
+        Some("osv+kev+epss"),
+        12345,
+        None,
+        None,
+    )
+    .unwrap());
+    assert!(!kb::finish_update_run(&conn, "run-1", "failed", "2026-12-22T09:02:00.000Z", None, None, 0, None, None)
+        .unwrap(), "a finished run cannot be finished again");
+    assert!(kb::finish_update_run(
+        &conn,
+        "run-2",
+        "no_update",
+        "2026-12-22T10:00:02.000Z",
+        None,
+        Some("osv+kev+epss"),
+        0,
+        None,
+        None,
+    )
+    .unwrap());
+
+    let runs = kb::list_update_runs(&conn, 10).unwrap();
+    let ids: Vec<&str> = runs.iter().map(|r| r.id.as_str()).collect();
+    assert_eq!(ids, vec!["run-3", "run-2", "run-1"]);
+    let first = &runs[2];
+    assert_eq!(first.kind, "kb");
+    assert_eq!(first.trigger, "manual");
+    assert_eq!(first.status, "succeeded");
+    assert_eq!(first.from_version.as_deref(), Some("2026.12.21"));
+    assert_eq!(first.to_version.as_deref(), Some("2026.12.22"));
+    assert_eq!(first.bytes_in, 12345);
+    assert_eq!(first.error_code, None);
+    // limit is clamped and respected
+    assert_eq!(kb::list_update_runs(&conn, 1).unwrap().len(), 1);
+    assert_eq!(kb::list_update_runs(&conn, 0).unwrap().len(), 1);
+
+    let latest = kb::latest_succeeded_update_run(&conn, "kb").unwrap().unwrap();
+    assert_eq!(latest.id, "run-1");
+
+    // crash recovery: running rows become failed with APP_RESTARTED
+    let changed = kb::recover_running_update_runs(&conn, "2026-12-22T11:00:00.000Z").unwrap();
+    assert_eq!(changed, 1);
+    let runs = kb::list_update_runs(&conn, 10).unwrap();
+    let recovered = runs.iter().find(|r| r.id == "run-3").unwrap();
+    assert_eq!(recovered.status, "failed");
+    assert_eq!(recovered.error_code.as_deref(), Some("APP_RESTARTED"));
+    assert_eq!(recovered.finished_at.as_deref(), Some("2026-12-22T11:00:00.000Z"));
+
+    // failed keyword status constraint (e.g. bogus status is rejected by CHECK)
+    let bad = conn.execute(
+        "INSERT INTO update_runs (id, kind, \"trigger\", started_at, status) VALUES ('bad', 'kb', 'manual', ?1, 'paused')",
+        rusqlite::params![NOW],
+    );
+    assert!(bad.is_err());
+
+    // snapshot / rule-pack supersede helpers keep the active row
+    let snapshot = |version: &str, state: &str| KbSnapshotRow {
+        id: format!("kb-{version}"),
+        version: version.into(),
+        built_at: NOW.into(),
+        activated_at: Some(NOW.into()),
+        state: state.into(),
+        origin: "downloaded".into(),
+        source_manifest_json: "[]".into(),
+        ecosystems_json: "[\"NuGet\",\"npm\"]".into(),
+        counts_json: "{}".into(),
+        manifest_sha256: "sha".into(),
+        signature_status: "unsigned_https".into(),
+        db_path: format!("kb/snapshots/{version}/kb.db"),
+    };
+    kb::upsert_snapshot(&conn, &snapshot("2026.12.21", "active")).unwrap();
+    kb::upsert_snapshot(&conn, &snapshot("2026.12.22", "active")).unwrap();
+    let superseded = kb::mark_snapshots_superseded_except(&conn, "2026.12.22").unwrap();
+    assert_eq!(superseded, 1);
+    assert_eq!(kb::get_active_snapshot(&conn).unwrap().unwrap().version, "2026.12.22");
+    assert_eq!(kb::get_snapshot(&conn, "2026.12.21").unwrap().unwrap().state, "superseded");
+
+    let pack = |id: &str, pack_id: &str, version: &str, state: &str| RulePackRow {
+        id: id.into(),
+        pack_id: pack_id.into(),
+        version: version.into(),
+        language: if pack_id == "dotnet_csharp" { "csharp".into() } else { "typescript".into() },
+        engine_min_version: "1.0.0".into(),
+        rule_count: 12,
+        sha256: "sha".into(),
+        signature_status: "verified".into(),
+        signer_key_id: Some("duyarga-rules-test-11".into()),
+        installed_at: NOW.into(),
+        activated_at: Some(NOW.into()),
+        state: state.into(),
+    };
+    kb::upsert_rule_pack(&conn, &pack("rp-a", "dotnet_csharp", "2026.12.2", "active")).unwrap();
+    kb::upsert_rule_pack(&conn, &pack("rp-b", "dotnet_csharp", "2026.12.3", "active")).unwrap();
+    kb::upsert_rule_pack(&conn, &pack("rp-c", "angular_ts", "2026.12.2", "active")).unwrap();
+    let superseded = kb::mark_rule_packs_superseded_except(&conn, "dotnet_csharp", "2026.12.3").unwrap();
+    assert_eq!(superseded, 1, "only the older dotnet pack is superseded");
+    let active = kb::list_active_rule_packs(&conn).unwrap();
+    let active_ids: Vec<&str> = active.iter().map(|p| p.id.as_str()).collect();
+    assert_eq!(active_ids, vec!["rp-c", "rp-b"]);
 }

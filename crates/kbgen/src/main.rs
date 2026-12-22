@@ -20,7 +20,7 @@ use std::path::{Path, PathBuf};
 
 const KB_VERSION: &str = "2026.12.21";
 const KB_BUILT_AT: &str = "2026-12-21T15:00:00.000Z";
-const KB_SCHEMA_VERSION: i64 = 1;
+const KB_SCHEMA_VERSION: i64 = 2;
 
 #[derive(Debug, Deserialize)]
 struct AdvisorySource {
@@ -83,8 +83,10 @@ CREATE TABLE kb_meta (
   value TEXT NOT NULL
 );
 
+-- Schema version 2: an OSV record can affect several packages in one
+-- ecosystem (e.g. lodash and lodash-es), so the advisory key is the triple.
 CREATE TABLE advisory (
-  osv_id               TEXT PRIMARY KEY,
+  osv_id               TEXT NOT NULL,
   ecosystem            TEXT NOT NULL CHECK (ecosystem IN ('NuGet','npm')),
   package              TEXT NOT NULL,
   affected_ranges_json TEXT NOT NULL CHECK (json_valid(affected_ranges_json)),
@@ -99,14 +101,16 @@ CREATE TABLE advisory (
   summary              TEXT NOT NULL,
   published            TEXT,
   withdrawn            TEXT,
-  source_url           TEXT
+  source_url           TEXT,
+  PRIMARY KEY (osv_id, ecosystem, package)
 );
 
 CREATE TABLE pkg_index (
   ecosystem TEXT NOT NULL,
   package   TEXT NOT NULL,
-  osv_id    TEXT NOT NULL REFERENCES advisory(osv_id) ON DELETE CASCADE,
-  PRIMARY KEY (ecosystem, package, osv_id)
+  osv_id    TEXT NOT NULL,
+  PRIMARY KEY (ecosystem, package, osv_id),
+  FOREIGN KEY (osv_id, ecosystem, package) REFERENCES advisory(osv_id, ecosystem, package) ON DELETE CASCADE
 );
 
 CREATE TABLE kev (

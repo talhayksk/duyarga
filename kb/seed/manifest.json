@@ -13,11 +13,11 @@
     {
       "bytes": 49152,
       "path": "kb.db",
-      "sha256": "1742da73e78ed45ccde23b5a72c39e0167023faffe2c69e417af84776f08cd95"
+      "sha256": "e728c592c20e642ee283c45fa85ddb75b392a0241b9102d89c84c849b20ca2f5"
     }
   ],
   "generated_by": "crates/kbgen (cargo run -p kbgen)",
-  "kb_schema_version": 1,
+  "kb_schema_version": 2,
   "schema": "duyarga.kbseed/v1",
   "sources": [
     {

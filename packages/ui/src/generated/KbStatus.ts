@@ -2,4 +2,24 @@
 import type { KbCounts } from "./KbCounts";
 import type { RulePackStatus } from "./RulePackStatus";
 
-export type KbStatus = { active_version: string, built_at: string, origin: string, signature_status: string, source_label: string, ecosystems: Array<string>, counts: KbCounts, rule_packs: Array<RulePackStatus>, };
+export type KbStatus = { active_version: string, built_at: string, origin: string, signature_status: string, source_label: string, ecosystems: Array<string>, counts: KbCounts, rule_packs: Array<RulePackStatus>, 
+/**
+ * Update state: `up_to_date` | `update_available` | `updating` | `error` | `offline`.
+ */
+state: string, 
+/**
+ * True when the last check found newer public feeds or rule packs.
+ */
+update_available: boolean, 
+/**
+ * Time of the last successful or failed check/update attempt (UTC ISO-8601 ms).
+ */
+last_checked_at: string | null, 
+/**
+ * Time of the last successful update (or seed activation).
+ */
+last_success_at: string | null, 
+/**
+ * Canonical error code of the last failed attempt (e.g. `OFFLINE`, `KB_NETWORK`, `RULE_PACK_BAD_SIGNATURE`).
+ */
+last_error_code: string | null, };

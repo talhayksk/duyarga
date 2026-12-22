@@ -364,6 +364,8 @@ pub struct RulePackStatus {
     pub rule_count: u32,
     pub sha256: String,
     pub signature_status: String,
+    /// Key id of the trusted Ed25519 key that signed an installed pack; null for bundled seed packs.
+    pub signer_key_id: Option<String>,
     pub state: String,
     pub installed_at: String,
     pub activated_at: Option<String>,
@@ -380,6 +382,80 @@ pub struct KbStatus {
     pub ecosystems: Vec<String>,
     pub counts: KbCounts,
     pub rule_packs: Vec<RulePackStatus>,
+    /// Update state: `up_to_date` | `update_available` | `updating` | `error` | `offline`.
+    pub state: String,
+    /// True when the last check found newer public feeds or rule packs.
+    pub update_available: bool,
+    /// Time of the last successful or failed check/update attempt (UTC ISO-8601 ms).
+    pub last_checked_at: Option<String>,
+    /// Time of the last successful update (or seed activation).
+    pub last_success_at: Option<String>,
+    /// Canonical error code of the last failed attempt (e.g. `OFFLINE`, `KB_NETWORK`, `RULE_PACK_BAD_SIGNATURE`).
+    pub last_error_code: Option<String>,
+}
+
+/// `kb.history` params.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default, TS)]
+#[ts(export)]
+#[serde(deny_unknown_fields)]
+pub struct KbHistoryParams {
+    #[serde(default)]
+    #[ts(optional)]
+    pub limit: Option<u32>,
+}
+
+/// One row of `update_runs` (update history / `kb.history`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct UpdateRunItem {
+    pub id: String,
+    /// `kb` | `rule_pack` | `version_metadata` | `app`
+    pub kind: String,
+    /// `auto` | `manual`
+    pub trigger: String,
+    pub started_at: String,
+    pub finished_at: Option<String>,
+    /// `running` | `succeeded` | `failed` | `no_update` | `offline`
+    pub status: String,
+    pub from_version: Option<String>,
+    pub to_version: Option<String>,
+    pub source: Option<String>,
+    pub bytes_in: u32,
+    pub error_code: Option<String>,
+    pub error_message: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct KbHistoryResult {
+    pub items: Vec<UpdateRunItem>,
+}
+
+/// Result of `kb.checkNow`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct KbCheckResult {
+    pub checked_at: String,
+    pub active_version: String,
+    /// Candidate snapshot version (build date `YYYY.MM.DD`) when `kb_update_available`.
+    pub available_version: Option<String>,
+    pub kb_update_available: bool,
+    pub rules_update_available: bool,
+    /// Pack ids whose channel version is newer than the active one.
+    pub newer_rule_packs: Vec<String>,
+}
+
+/// Result of `kb.updateNow`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct KbUpdateResult {
+    /// True when a new snapshot and/or newer rule packs were activated.
+    pub updated: bool,
+    pub kb_updated: bool,
+    /// Pack ids installed at a new version.
+    pub rules_updated: Vec<String>,
+    pub previous_version: String,
+    pub status: KbStatus,
 }
 
 // ---------------------------------------------------------------------------

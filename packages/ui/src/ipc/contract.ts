@@ -7,8 +7,12 @@
  *  - the typed method map used by IpcClient (method -> params/result),
  *  - the Transport seam (Tauri invoke bridge in the desktop shell, in-memory
  *    mock in browser preview and tests),
- *  - event name + event payload types (`evt.scan.progress`, `evt.scan.updated`,
- *    `evt.findings.updated`).
+ *  - event names + payload types (`evt.scan.progress`, `evt.scan.updated`,
+ *    `evt.findings.updated`, `evt.kb.updated`).
+ *
+ * KB update wire types (KbStatus runtime fields, KbUpdateResult, KbCheckResult,
+ * KbHistoryResult/UpdateRunItem, KbUpdatedEvent) come from the generated barrel
+ * added for ticket #05.
  *
  * UI view-model transformations built on top of these wire shapes live in
  * `src/ipc/adapters.ts`; components consume those view models.
@@ -28,7 +32,11 @@ import {
   type FindingsGetParams,
   type FindingsListParams,
   type FindingsListResult,
+  type KbCheckResult,
+  type KbHistoryParams,
+  type KbHistoryResult,
   type KbStatus,
+  type KbUpdateResult,
   type NoParams,
   type RuntimeStopAllResult,
   type ScanCancelResult,
@@ -40,6 +48,9 @@ import {
   type ScanSummary,
   type SettingsGetParams,
   type SettingsGetResult,
+  type SettingsSetParams,
+  type SettingsSetResult,
+  type UpdateRunItem,
   type Workspace,
   type WorkspaceChooseResult,
   type WorkspaceDetection,
@@ -60,6 +71,8 @@ export {
 
 /** UI-friendly aliases over the generated vocabulary names. */
 export type { Origin as FindingOrigin, Location as FindingLocation } from '../generated';
+/** One `update_runs` row (kb.history item) — BE name is UpdateRunItem. */
+export type KbUpdateRun = UpdateRunItem;
 
 /* ------------------------------------------------------------------ */
 /* Envelope (architecture §5.1)                                        */
@@ -107,7 +120,7 @@ export interface Transport {
   subscribe(listener: EventListener): () => void;
 }
 
-/** Core -> UI event names (from the generated barrel). */
+/** Core -> UI event names (from the generated barrel, incl. `evt.kb.updated`). */
 export const EVENTS = EVENT_NAMES;
 
 /* ------------------------------------------------------------------ */
@@ -125,7 +138,11 @@ export interface MethodMap {
   'workspace.setActive': { params: WorkspaceSetActiveParams; result: Workspace };
   'workspace.getActive': { params: NoParams; result: WorkspaceGetActiveResult };
   'settings.get': { params: SettingsGetParams; result: SettingsGetResult };
+  'settings.set': { params: SettingsSetParams; result: SettingsSetResult };
   'kb.status': { params: NoParams; result: KbStatus };
+  'kb.checkNow': { params: NoParams; result: KbCheckResult };
+  'kb.updateNow': { params: NoParams; result: KbUpdateResult };
+  'kb.history': { params: KbHistoryParams; result: KbHistoryResult };
   'scan.start': { params: ScanStartParams; result: ScanStartResult };
   'scan.cancel': { params: ScanIdParams; result: ScanCancelResult };
   'scan.get': { params: ScanIdParams; result: ScanSummary };

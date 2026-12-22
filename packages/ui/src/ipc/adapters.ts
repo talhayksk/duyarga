@@ -485,3 +485,420 @@ export async function fetchAllFindings(
   }
   return { items, total };
 }
+
+/* ------------------------------------------------------------------ */
+/* KB update state, status card + history (E-08, B-12, B-31, #05)     */
+/* ------------------------------------------------------------------ */
+
+export const KB_UPDATING_MESSAGE = 'Güncelleniyor… paketler indiriliyor ve doğrulanıyor';
+export const KB_OFFLINE_UPDATE_MESSAGE = 'Çevrimdışısınız; güncelleme denenmedi.';
+export const KB_SINGLE_DIRECTION_NOTE =
+  'Güncelleme yalnızca indirme yönlüdür: bilgi tabanı ve kural paketleri indirilir; kod, bulgular veya kullanıcı verisi dışarı gönderilmez.';
+export const KB_RULEPACK_VERIFY_NOTE =
+  'Kural paketleri yalnızca doğrulanmış kaynaktan kabul edilir; doğrulanamayan veya bozuk paket reddedilir, son başarılı sürüm korunur.';
+
+/** G2 empty state: only the bundled seed KB is in use. */
+export function kbBundledSeedMessage(version: string): string {
+  return `Yalnızca gömülü başlangıç sürümü kullanılıyor (${version}). Güncellemek için 'Şimdi güncelle'ye basın.`;
+}
+
+/** Bar / status bar / card summary when the last KB update failed. */
+export function kbErrorHeadline(version: string): string {
+  return `Bilgi tabanı güncellenemedi — son sürüm ${version} kullanılıyor`;
+}
+
+export function kbOfflineNote(version: string): string {
+  return `Çevrimdışı: son kayıtlı bilgi tabanı (${version}) kullanılacak.`;
+}
+
+export function kbLastGoodLine(version: string): string {
+  return `Son başarılı sürüm kullanılmaya devam ediyor: ${version}. Tarama ve envanter çalışmaya devam eder.`;
+}
+
+export interface KbRulePackLine {
+  packId: string;
+  label: string;
+  version: string;
+  ruleCount: number;
+}
+
+/** Active rule packs in fixed display order (.NET then Angular) with rule counts. */
+export function kbRulePackList(kb: KbStatus): KbRulePackLine[] {
+  return kbRulePackViewsWithCounts(kb).map((pack) => ({
+    packId: pack.pack_id,
+    label: rulePackLabel(pack.pack_id),
+    version: pack.version,
+    ruleCount: pack.rule_count,
+  }));
+}
+
+function kbRulePackViewsWithCounts(kb: KbStatus): KbStatus['rule_packs'] {
+  return [...kb.rule_packs].sort((a, b) => compareRulePackIds(a.pack_id, b.pack_id));
+}
+
+/** ".NET 2026.12.2 (14 kural)" */
+export function kbRulePackListLine(pack: KbRulePackLine): string {
+  return `${pack.label} ${pack.version} (${pack.ruleCount} kural)`;
+}
+
+/** Runtime KB update phase tracked in the UI store (fed by events and update results). */
+export type KbRuntimePhase = 'idle' | 'updating' | 'failed' | 'offline';
+
+export interface KbRuntimeSnapshot {
+  phase: KbRuntimePhase;
+  errorCode: string | null;
+}
+
+export type KbCardState = 'ok' | 'bundled_seed' | 'updating' | 'error' | 'offline';
+
+export interface KbCardModel {
+  state: KbCardState;
+  version: string;
+  builtAt: string;
+  sourceLabel: string;
+  bundledSeed: boolean;
+  errorCode: string | null;
+  errorMessage: string | null;
+  /** "Bilgi tabanı v • date • Kaynak: …" */
+  versionLine: string;
+  rulePacks: RulePackVersion[];
+  /** "Kural paketi .NET 2026.12.2, Angular 2026.12.2" */
+  rulePackLine: string;
+  rulePackList: KbRulePackLine[];
+  /** State-specific headline (B-31). */
+  headline: string;
+}
+
+/**
+ * B-31 KB status card state machine.
+ * Priority: updating > error > offline > bundled seed only > up to date.
+ */
+export function buildKbCardModel(
+  kb: KbStatus,
+  runtime: KbRuntimeSnapshot,
+  offline: boolean,
+): KbCardModel {
+  const version = kb.active_version;
+  const state: KbCardState =
+    runtime.phase === 'updating'
+      ? 'updating'
+      : runtime.phase === 'failed'
+        ? 'error'
+        : runtime.phase === 'offline' || offline
+          ? 'offline'
+          : kb.origin === 'bundled_seed'
+            ? 'bundled_seed'
+            : 'ok';
+
+  const errorCode =
+    state === 'error' || (state === 'offline' && runtime.errorCode !== null) ? runtime.errorCode : null;
+  const errorMessage =
+    errorCode !== null && errorCode !== 'OFFLINE' ? userMessageForError({ code: errorCode }) : null;
+
+  const headline =
+    state === 'updating'
+      ? KB_UPDATING_MESSAGE
+      : state === 'error'
+        ? kbErrorHeadline(version)
+        : state === 'offline'
+          ? kbOfflineNote(version)
+          : state === 'bundled_seed'
+            ? kbBundledSeedMessage(version)
+            : 'Güncel';
+
+  const rulePacks = rulePackViews(kb);
+  const versionLine = kbCardLine(kb);
+  return {
+    state,
+    version,
+    builtAt: kb.built_at,
+    sourceLabel: kb.source_label,
+    bundledSeed: kb.origin === 'bundled_seed',
+    errorCode,
+    errorMessage,
+    versionLine,
+    rulePacks,
+    rulePackLine: rulePackLine(rulePacks),
+    rulePackList: kbRulePackList(kb),
+    headline,
+  };
+}
+
+/* ---------------------- KB update wire adapters --------------------- */
+
+function readString(value: unknown): string | null {
+  return typeof value === 'string' && value.length > 0 ? value : null;
+}
+
+function readNumber(value: unknown): number | null {
+  return typeof value === 'number' && Number.isFinite(value) ? value : null;
+}
+
+function readBool(value: unknown): boolean | null {
+  return typeof value === 'boolean' ? value : null;
+}
+
+export interface KbUpdateRunView {
+  id: string;
+  kind: string;
+  trigger: string;
+  startedAt: string;
+  finishedAt: string | null;
+  status: string;
+  fromVersion: string | null;
+  toVersion: string | null;
+  source: string | null;
+  bytesIn: number;
+  errorCode: string | null;
+}
+
+/** One `update_runs` row (history list). Lenient to snake_case / camelCase and missing optionals. */
+export function toKbUpdateRunView(raw: unknown, index = 0): KbUpdateRunView | null {
+  if (typeof raw !== 'object' || raw === null) return null;
+  const r = raw as Record<string, unknown>;
+  const startedAt = readString(r.started_at) ?? readString(r.startedAt);
+  const status = readString(r.status);
+  if (startedAt === null && status === null) return null;
+  return {
+    id: readString(r.id) ?? `kb-run-${index}`,
+    kind: readString(r.kind) ?? 'kb',
+    trigger: readString(r.trigger) ?? 'manual',
+    startedAt: startedAt ?? '',
+    finishedAt: readString(r.finished_at) ?? readString(r.finishedAt),
+    status: status ?? '',
+    fromVersion: readString(r.from_version) ?? readString(r.fromVersion),
+    toVersion: readString(r.to_version) ?? readString(r.toVersion),
+    source: readString(r.source),
+    bytesIn: readNumber(r.bytes_in) ?? readNumber(r.bytesIn) ?? 0,
+    errorCode: readString(r.error_code) ?? readString(r.errorCode),
+  };
+}
+
+/** Accepts `{items: [...]}` (BE list wrapper) or a bare array. */
+export function toKbHistoryView(result: unknown): KbUpdateRunView[] {
+  const list = Array.isArray(result)
+    ? result
+    : typeof result === 'object' && result !== null && Array.isArray((result as { items?: unknown }).items)
+      ? ((result as { items: unknown[] }).items)
+      : [];
+  return list
+    .map((raw, index) => toKbUpdateRunView(raw, index))
+    .filter((run): run is KbUpdateRunView => run !== null);
+}
+
+/** Fixed Turkish labels for `update_runs.status`. */
+export function kbUpdateRunStatusLabel(status: string): string {
+  switch (status) {
+    case 'succeeded':
+      return 'başarılı';
+    case 'failed':
+      return 'başarısız';
+    case 'no_update':
+      return 'güncelleme yok';
+    case 'offline':
+      return 'çevrimdışı';
+    case 'running':
+      return 'sürüyor';
+    default:
+      return status;
+  }
+}
+
+/** Fixed Turkish labels for `update_runs.kind`. */
+export function kbUpdateRunKindLabel(kind: string): string {
+  switch (kind) {
+    case 'kb':
+      return 'Bilgi tabanı';
+    case 'rule_pack':
+      return 'Kural paketi';
+    case 'version_metadata':
+      return 'Denetim';
+    case 'app':
+      return 'Uygulama';
+    default:
+      return kind;
+  }
+}
+
+/**
+ * Human-readable from/to version for a history row. `rule_pack` rows carry the
+ * BE `pack_versions_label` (`angular_ts=2026.12.2,dotnet_csharp=2026.12.2`);
+ * displayed as ".NET 2026.12.2, Angular 2026.12.2" in the fixed pack order.
+ */
+export function kbRunVersionLabel(kind: string, value: string | null): string {
+  if (value === null || value.length === 0) return '—';
+  if (kind !== 'rule_pack') return value;
+  const parts = value
+    .split(',')
+    .map((part) => part.trim())
+    .filter((part) => part.length > 0)
+    .map((part) => {
+      const eq = part.indexOf('=');
+      if (eq <= 0) return { id: part, text: part };
+      const id = part.slice(0, eq);
+      return { id, text: `${rulePackLabel(id)} ${part.slice(eq + 1)}` };
+    })
+    .sort((a, b) => compareRulePackIds(a.id, b.id));
+  return parts.map((part) => part.text).join(', ');
+}
+
+export type KbUpdateOutcomeStatus = 'succeeded' | 'no_update' | 'failed' | 'offline';
+
+export interface KbUpdateOutcome {
+  status: KbUpdateOutcomeStatus;
+  activeVersion: string | null;
+  previousVersion: string | null;
+  errorCode: string | null;
+}
+
+/**
+ * Interprets the result of `kb.updateNow` (BE `KbUpdateResult`:
+ * `{updated, kb_updated, rules_updated, previous_version, status: KbStatus}`).
+ * Failures are returned as an error envelope (handled by the caller's catch);
+ * older/simpler `{status: 'succeeded' | ...}` shapes are still accepted.
+ */
+export function toKbUpdateOutcome(result: unknown, fallbackVersion: string | null): KbUpdateOutcome {
+  const r = typeof result === 'object' && result !== null ? (result as Record<string, unknown>) : {};
+  const nested =
+    typeof r.status === 'object' && r.status !== null ? (r.status as Record<string, unknown>) : null;
+  const errorCode =
+    readString(r.error_code) ??
+    readString(r.errorCode) ??
+    (nested ? readString(nested.last_error_code) : null);
+  const rawStatus = readString(r.status) ?? readString(r.state);
+  const nestedState = nested ? readString(nested.state) : null;
+  const updatedFlag =
+    typeof r.updated === 'boolean'
+      ? r.updated
+      : typeof r.kb_updated === 'boolean' || Array.isArray(r.rules_updated)
+        ? r.kb_updated === true || (Array.isArray(r.rules_updated) && r.rules_updated.length > 0)
+        : null;
+
+  let status: KbUpdateOutcomeStatus;
+  if (rawStatus === 'succeeded' || rawStatus === 'no_update' || rawStatus === 'offline') {
+    status = rawStatus;
+  } else if (rawStatus === 'failed') {
+    status = errorCode === 'OFFLINE' ? 'offline' : 'failed';
+  } else if (nestedState === 'offline' || nestedState === 'error') {
+    status = nestedState === 'offline' ? 'offline' : 'failed';
+  } else if (errorCode !== null) {
+    status = errorCode === 'OFFLINE' ? 'offline' : 'failed';
+  } else if (updatedFlag !== null) {
+    status = updatedFlag ? 'succeeded' : 'no_update';
+  } else {
+    status = 'succeeded';
+  }
+  if (status === 'succeeded' && errorCode !== null) {
+    status = errorCode === 'OFFLINE' ? 'offline' : 'failed';
+  }
+  return {
+    status,
+    activeVersion:
+      (nested ? readString(nested.active_version) : null) ??
+      readString(r.active_version) ??
+      readString(r.to_version) ??
+      readString(r.kb_version) ??
+      readString(r.version) ??
+      fallbackVersion,
+    previousVersion:
+      readString(r.previous_version) ?? readString(r.from_version) ?? fallbackVersion,
+    errorCode,
+  };
+}
+
+export interface KbCheckOutcome {
+  updateAvailable: boolean;
+  kbUpdateAvailable: boolean;
+  rulesUpdateAvailable: boolean;
+  latestVersion: string | null;
+  activeVersion: string;
+  errorCode: string | null;
+}
+
+/**
+ * Interprets the result of `kb.checkNow` (BE `KbCheckResult`:
+ * `{checked_at, active_version, available_version, kb_update_available,
+ * rules_update_available, newer_rule_packs}`).
+ */
+export function toKbCheckOutcome(result: unknown, currentVersion: string): KbCheckOutcome {
+  const r = typeof result === 'object' && result !== null ? (result as Record<string, unknown>) : {};
+  const activeVersion =
+    readString(r.active_version) ?? readString(r.current_version) ?? currentVersion;
+  const latestVersion =
+    readString(r.available_version) ?? readString(r.latest_version) ?? readString(r.to_version);
+  const errorCode = readString(r.error_code);
+  const flag = readBool(r.update_available) ?? readBool(r.available) ?? readBool(r.has_update);
+  const kbUpdateAvailable =
+    errorCode !== null
+      ? false
+      : (readBool(r.kb_update_available) ??
+        flag ??
+        (latestVersion !== null && latestVersion !== activeVersion));
+  const rulesUpdateAvailable = errorCode !== null ? false : (readBool(r.rules_update_available) ?? false);
+  return {
+    updateAvailable: kbUpdateAvailable || rulesUpdateAvailable,
+    kbUpdateAvailable,
+    rulesUpdateAvailable,
+    latestVersion,
+    activeVersion,
+    errorCode,
+  };
+}
+
+export interface KbUpdatedEventView {
+  state: string;
+  activeVersion: string | null;
+  errorCode: string | null;
+}
+
+/** `evt.kb.updated {state, active_version, error_code?}` (architecture §5.2). */
+export function toKbUpdatedEvent(payload: unknown): KbUpdatedEventView | null {
+  if (typeof payload !== 'object' || payload === null) return null;
+  const r = payload as Record<string, unknown>;
+  const state = readString(r.state);
+  if (state === null) return null;
+  return {
+    state,
+    activeVersion: readString(r.active_version) ?? readString(r.activeVersion),
+    errorCode: readString(r.error_code) ?? readString(r.errorCode),
+  };
+}
+
+export type KbEventPhase = 'updating' | 'ok' | 'failed' | 'offline';
+
+/** Maps `evt.kb.updated.state` to the UI runtime phase. */
+export function kbEventPhase(state: string): KbEventPhase {
+  const s = state.toLowerCase();
+  if (s === 'failed' || s === 'error') return 'failed';
+  if (s === 'offline') return 'offline';
+  if (
+    s === 'updating' ||
+    s === 'running' ||
+    s === 'downloading' ||
+    s === 'checking' ||
+    s === 'staging' ||
+    s === 'verifying' ||
+    s === 'started'
+  ) {
+    return 'updating';
+  }
+  return 'ok';
+}
+
+export interface KbLastSuccessLine {
+  time: string;
+  origin: 'bundled' | 'downloaded';
+  text: string;
+}
+
+/**
+ * "Son başarılı güncelleme" line for E-08: BE `KbStatus.last_success_at`
+ * (time of the last successful update or seed activation), falling back to
+ * `built_at` when the runtime state was never recorded.
+ */
+export function kbLastSuccessLine(kb: KbStatus): KbLastSuccessLine {
+  const time = formatDateTime(kb.last_success_at ?? kb.built_at);
+  const origin: KbLastSuccessLine['origin'] = kb.origin === 'bundled_seed' ? 'bundled' : 'downloaded';
+  const label = origin === 'bundled' ? 'gömülü başlangıç' : 'indirilen anlık görüntü';
+  return { time, origin, text: `Son başarılı güncelleme: ${time} (${label})` };
+}

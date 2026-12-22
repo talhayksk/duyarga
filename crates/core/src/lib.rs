@@ -4,8 +4,10 @@
 //! `EventSink`. No networking, no file mutation in the workspace.
 
 pub mod engine;
+pub mod kb_cmd;
 pub mod mapping;
 pub mod scan_cmd;
 pub mod settings;
 
-pub use engine::Engine;
+pub use engine::{Engine, EngineConfig};
+pub use kb_cmd::AutoTickOutcome;

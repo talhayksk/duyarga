@@ -31,9 +31,14 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "module_a_scan",
         sql: include_str!("../migrations/0002_module_a_scan.sql"),
     },
+    Migration {
+        version: 3,
+        name: "kb_update_runs",
+        sql: include_str!("../migrations/0003_kb_update_runs.sql"),
+    },
 ];
 
-pub const LATEST_SCHEMA_VERSION: u32 = 2;
+pub const LATEST_SCHEMA_VERSION: u32 = 3;
 pub const BACKUP_KEEP: usize = 2;
 
 pub fn latest_version(migrations: &[Migration]) -> u32 {

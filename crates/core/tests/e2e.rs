@@ -177,7 +177,7 @@ fn app_info_and_bootstrap_report_the_documented_initial_state() {
     let (engine, _sink, _dir) = open_engine("bootstrap");
     let info = ok(engine.call("app.info", json!({})));
     assert_eq!(info["contract_version"], 1);
-    assert_eq!(info["db_schema"], 2);
+    assert_eq!(info["db_schema"], 3);
     assert_eq!(info["app_version"], env!("CARGO_PKG_VERSION"));
     assert_eq!(info["platform"], std::env::consts::OS);
 
@@ -199,7 +199,7 @@ fn app_info_and_bootstrap_report_the_documented_initial_state() {
     assert_eq!(boot["kb"]["ecosystems"], json!(["NuGet", "npm"]));
     assert_eq!(boot["kb"]["rule_packs"].as_array().unwrap().len(), 2);
     for pack in boot["kb"]["rule_packs"].as_array().unwrap() {
-        assert_eq!(pack["version"], "2026.12.1");
+        assert_eq!(pack["version"], "2026.12.2");
         assert_eq!(pack["state"], "active");
         assert_eq!(pack["signature_status"], "bundled_seed");
         assert!(pack["rule_count"].as_u64().unwrap() > 0);
@@ -487,7 +487,7 @@ fn passive_scan_on_sample_dotnet_end_to_end() {
     assert_eq!(summary["kb_snapshot_version"], "2026.12.21");
     assert_eq!(
         summary["rule_pack_versions"],
-        json!({ "angular_ts": "2026.12.1", "dotnet_csharp": "2026.12.1" })
+        json!({ "angular_ts": "2026.12.2", "dotnet_csharp": "2026.12.2" })
     );
     assert_eq!(summary["findings_total"], 6);
     assert_eq!(summary["by_class"], json!({ "active": 0, "code": 2, "dependency": 1, "secret": 3 }));
@@ -527,7 +527,7 @@ fn passive_scan_on_sample_dotnet_end_to_end() {
     assert_eq!(items[0]["title"], "Güvenli olmayan deserialization (BinaryFormatter)");
     assert_eq!(items[0]["status"], "open");
     assert!(items[0]["status_note"].is_null());
-    assert_eq!(items[0]["rule_pack_version"], "2026.12.1");
+    assert_eq!(items[0]["rule_pack_version"], "2026.12.2");
     assert_eq!(
         items[0]["location"],
         json!({ "file": "src/Siparis.Api/Services/OrderImportService.cs", "start_line": 11, "end_line": 11 })
@@ -704,7 +704,7 @@ fn passive_scan_on_sample_dotnet_end_to_end() {
     assert_eq!(scans["items"].as_array().unwrap().len(), 1);
     assert_eq!(scans["items"][0]["scan_id"], scan_id);
     assert_eq!(scans["items"][0]["kb_snapshot_version"], "2026.12.21");
-    assert_eq!(scans["items"][0]["rule_pack_versions"]["dotnet_csharp"], "2026.12.1");
+    assert_eq!(scans["items"][0]["rule_pack_versions"]["dotnet_csharp"], "2026.12.2");
     let persisted = ok(reopened.call("findings.list", json!({ "session_id": session_id })));
     assert_eq!(persisted["total"], 6);
     assert_eq!(persisted["items"][0]["finding_id"], first_id);
@@ -1164,6 +1164,7 @@ fn scan_start_fails_cleanly_when_the_workspace_folder_disappeared() {
     assert_eq!(scans["items"].as_array().unwrap().len(), 0);
 }
 
+
 #[test]
 fn kb_status_and_offline_guarantee() {
     let (engine, _sink, _dir) = open_engine("kb-status");
@@ -1175,53 +1176,83 @@ fn kb_status_and_offline_guarantee() {
     assert!(kb["source_label"].as_str().unwrap().contains("OSV"));
     assert_eq!(kb["ecosystems"], json!(["NuGet", "npm"]));
     assert_eq!(kb["counts"], json!({ "advisories": 2, "kev": 0, "epss": 1 }));
+    // enriched update state (#05): fresh install is up to date and was never checked
+    assert_eq!(kb["state"], "up_to_date");
+    assert_eq!(kb["update_available"], false);
+    assert!(kb["last_checked_at"].is_null());
+    assert!(kb["last_error_code"].is_null());
+    assert!(kb["last_success_at"].is_string(), "seed activation time is reported");
     let packs = kb["rule_packs"].as_array().unwrap();
     assert_eq!(packs.len(), 2);
     let ids: Vec<&str> = packs.iter().map(|p| p["pack_id"].as_str().unwrap()).collect();
     assert_eq!(ids, vec!["angular_ts", "dotnet_csharp"]);
+    assert!(packs.iter().all(|p| p["signature_status"] == "bundled_seed"));
     assert!(engine.kb_db_path().exists(), "bundled seed kb.db is materialised under the data dir");
 
-    // Offline guarantee: no HTTP client / async network stack is reachable from
-    // the core crates (contract, store, knowledge, scan, core, kbgen). The Tauri
-    // shell (duyarga-app) is checked separately: it must not add an HTTP client
-    // dependency of its own (Tauri's own transitive crates are outside the core).
-    let lock = include_str!("../../../Cargo.lock");
-    let reachable = lock_reachable_from(
-        lock,
-        &[
-            "duyarga-contract",
-            "duyarga-store",
-            "duyarga-knowledge",
-            "duyarga-scan",
-            "duyarga-core",
-            "duyarga-kbgen",
-        ],
-    );
-    assert!(reachable.contains("duyarga-core"), "lockfile graph parsed");
-    assert!(reachable.contains("rusqlite"));
-    assert!(reachable.contains("tree-sitter"));
-    for forbidden in [
-        "reqwest", "hyper", "hyper-util", "ureq", "isahc", "surf", "curl", "attohttpc", "h2",
-        "http", "tokio", "async-std",
-    ] {
-        assert!(
-            !reachable.contains(forbidden),
-            "core crates must not reach the network crate {forbidden}"
-        );
+    // Offline guarantee (updated for #05): the ONLY network client in the
+    // workspace is `reqwest` in crates/knowledge (the injected FeedFetcher used
+    // by kb.checkNow/updateNow and the automatic update tick). The scan path
+    // (scan crate, store, contract, kbgen, core::scan_cmd) never references it,
+    // and no other member manifest declares an HTTP client.
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let manifests = [
+        ("contract", include_str!("../../contract/Cargo.toml")),
+        ("store", include_str!("../../store/Cargo.toml")),
+        ("scan", include_str!("../../scan/Cargo.toml")),
+        ("core", include_str!("../../core/Cargo.toml")),
+        ("app", include_str!("../../app/Cargo.toml")),
+        ("kbgen", include_str!("../../kbgen/Cargo.toml")),
+    ];
+    for (name, manifest) in manifests {
+        let deps: Vec<&str> = manifest
+            .lines()
+            .map(|l| l.trim())
+            .filter(|l| !l.starts_with('#'))
+            .collect();
+        for forbidden in [
+            "reqwest", "hyper", "ureq", "isahc", "surf", "curl", "attohttpc", "h2", "tauri-plugin-http",
+        ] {
+            assert!(
+                !deps.iter().any(|l| l.starts_with(forbidden) || l.starts_with(&format!("\"{forbidden}\""))),
+                "{name} must not depend on {forbidden} directly"
+            );
+        }
     }
+    let knowledge_manifest = include_str!("../../knowledge/Cargo.toml");
+    assert!(knowledge_manifest.contains("reqwest = { workspace = true }"));
 
-    let app_manifest = include_str!("../../app/Cargo.toml");
-    let direct: Vec<&str> = app_manifest
-        .lines()
-        .map(|l| l.trim())
-        .filter(|l| !l.starts_with('#'))
-        .collect();
-    for forbidden in ["reqwest", "hyper", "ureq", "isahc", "surf", "curl", "attohttpc", "tauri-plugin-http"] {
-        assert!(
-            !direct.iter().any(|l| l.starts_with(forbidden) || l.starts_with(&format!("\"{forbidden}\""))),
-            "duyarga-app must not depend on {forbidden} directly"
-        );
+    // Source scan: the scan/store/contract/kbgen code (and core's scan command
+    // module) contain no reference to the fetcher or the HTTP client.
+    let forbidden_tokens = ["reqwest", "FeedFetcher", "HttpFeedFetcher", "checked_get", "download_feeds"];
+    let scan_only_dirs = ["crates/scan/src", "crates/store/src", "crates/contract/src", "crates/kbgen/src"];
+    for dir in scan_only_dirs {
+        for file in rs_files(&root.join(dir)) {
+            let text = fs::read_to_string(&file).unwrap();
+            for token in forbidden_tokens {
+                assert!(
+                    !text.contains(token),
+                    "{} must stay offline but mentions {token}",
+                    file.display()
+                );
+            }
+        }
     }
+    let core_files = ["mapping.rs", "settings.rs", "lib.rs", "scan_cmd.rs"];
+    for name in core_files {
+        let file = root.join("crates/core/src").join(name);
+        let text = fs::read_to_string(&file).unwrap();
+        for token in forbidden_tokens {
+            assert!(
+                !text.contains(token),
+                "crates/core/src/{name} must stay offline but mentions {token}"
+            );
+        }
+    }
+    // ...while the network capability is confined to the update module.
+    let kb_cmd_src = fs::read_to_string(root.join("crates/core/src/kb_cmd.rs")).unwrap();
+    assert!(kb_cmd_src.contains("download_feeds"));
+    assert!(kb_cmd_src.contains("download_channel_packs"));
+
     // No shell/fs/http plugin permissions are granted in the Tauri capability file.
     let capability = include_str!("../../app/capabilities/default.json");
     for forbidden in ["shell:", "fs:", "http:", "process:"] {
@@ -1232,65 +1263,19 @@ fn kb_status_and_offline_guarantee() {
     }
 }
 
-/// Names of all packages reachable in `Cargo.lock` from `roots` (dependency graph walk).
-fn lock_reachable_from(lock: &str, roots: &[&str]) -> std::collections::BTreeSet<String> {
-    use std::collections::{BTreeSet, HashMap};
-    let mut deps: HashMap<String, Vec<String>> = HashMap::new();
-    let mut current: Option<String> = None;
-    let mut in_deps = false;
-    for raw in lock.lines() {
-        let line = raw.trim();
-        if line == "[[package]]" {
-            current = None;
-            in_deps = false;
-            continue;
-        }
-        if let Some(rest) = line.strip_prefix("name = \"") {
-            if let Some(name) = rest.strip_suffix('"') {
-                deps.entry(name.to_string()).or_default();
-                current = Some(name.to_string());
-            }
-            in_deps = false;
-            continue;
-        }
-        if current.is_some() {
-            let body = if let Some(rest) = line.strip_prefix("dependencies = [") {
-                in_deps = true;
-                rest
-            } else if in_deps {
-                line
-            } else {
-                continue;
-            };
-            let closing = body.contains(']');
-            let payload = body.split(']').next().unwrap_or(body);
-            if let Some(list) = deps.get_mut(current.as_ref().unwrap()) {
-                for (idx, segment) in payload.split('"').enumerate() {
-                    if idx % 2 == 1 {
-                        if let Some(name) = segment.split_whitespace().next() {
-                            list.push(name.to_string());
-                        }
-                    }
-                }
-            }
-            if closing {
-                in_deps = false;
-            }
+/// Recursively collects `.rs` files under `dir`.
+fn rs_files(dir: &Path) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    let Ok(entries) = fs::read_dir(dir) else {
+        return out;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            out.extend(rs_files(&path));
+        } else if path.extension().map(|e| e == "rs").unwrap_or(false) {
+            out.push(path);
         }
     }
-    let mut seen: BTreeSet<String> = BTreeSet::new();
-    let mut stack: Vec<String> = roots.iter().map(|s| s.to_string()).collect();
-    while let Some(name) = stack.pop() {
-        if !seen.insert(name.clone()) {
-            continue;
-        }
-        if let Some(children) = deps.get(&name) {
-            for child in children {
-                if !seen.contains(child) {
-                    stack.push(child.clone());
-                }
-            }
-        }
-    }
-    seen
+    out
 }

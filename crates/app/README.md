@@ -26,7 +26,7 @@ build time and generates `gen/schemas/` (git-ignored).
 | --- | --- | --- |
 | UI → core | Tauri command `ipc` | `invoke('ipc', { request })` where `request` is the envelope `{id, method, params}` (object; a JSON string is accepted too). |
 | core → UI | command result | Response envelope object `{id, result}` or `{id, error:{code,message,details}}` — always resolved (never rejected) for protocol errors. |
-| core → UI | Tauri event `duyarga://event` | `{ name: 'evt.scan.progress' \| 'evt.scan.updated' \| 'evt.findings.updated', payload: { … } }`. Tauri 2 event names cannot contain dots, so the `evt.*` name travels inside the payload. |
+| core → UI | Tauri event `duyarga://event` | `{ name: 'evt.scan.progress' \| 'evt.scan.updated' \| 'evt.findings.updated' \| 'evt.kb.updated', payload: { … } }`. Tauri 2 event names cannot contain dots, so the `evt.*` name travels inside the payload. |
 
 `crates/app/src/lib.rs` exposes the testable seam: `ShellSink` (an
 `EventSink` that records events and forwards `{name, payload}` when a Tauri
@@ -35,6 +35,16 @@ The `ipc` command runs `handle_ipc` inside `tauri::async_runtime::spawn_blocking
 so `scan.cancel` / `runtime.stopAll` can be invoked while `scan.start` is
 scanning (the core is `Send + Sync`; the pipeline checks its cancel flag between
 files).
+
+## Background update scheduler (#05)
+
+`setup` spawns a named thread (`duyarga-kb-scheduler`) that wakes once a minute
+and calls `Engine::auto_update_tick_now()`. The engine owns every decision: the
+privacy onboarding consent must be granted, `auto_update_kb` /
+`auto_update_rules` must be enabled, and the schedule (10-minute initial delay,
+then 24-hour interval) must be due. The tick never blocks the IPC path; a failed
+attempt emits `evt.kb.updated` with an error code and keeps the last good
+snapshot and rule packs active.
 
 ## Capabilities (`capabilities/default.json`, window `main`)
 
@@ -61,9 +71,14 @@ window) and `tauri-plugin-dialog` (native folder picker).
   stay blocked (`connect-src` has no remote origin). `style-src
   'unsafe-inline'` is required by React Aria's runtime style attributes.
 - Engine data lives in the OS app-data dir (`app.path().app_data_dir()`);
-  `Engine::open` materialises the embedded seed KB and opens `duyarga.db`
-  there. No Tauri HTTP/updater plugin is registered and the shell makes no
-  network calls. Tauri 2.13 itself lists `reqwest` in `Cargo.lock` for some
-  targets, but `cargo tree -p duyarga-app -i reqwest` is empty on this Windows
-  build and the core crates cannot reach any HTTP crate (tested in
-  `crates/core/tests/e2e.rs::kb_status_and_offline_guarantee`).
+  `Engine::open` materialises the embedded seed KB (or loads the active
+  downloaded snapshot / verified rule packs) and opens `duyarga.db` there. The
+  shell registers no Tauri HTTP/updater plugin and grants no network permission
+  to the WebView. The only network path in the product is the core knowledge
+  updater (`crates/knowledge/src/feeds.rs`: HTTPS GET only, host allowlist,
+  size/time limits, no redirects), reachable exclusively from
+  `crates/core/src/kb_cmd.rs` and gated by privacy consent. `cargo tree -p
+  duyarga-app -i reqwest` now shows `reqwest` through `duyarga-knowledge`; the
+  offline invariant is checked at manifest/source level and by counting fetcher
+  calls in `crates/core/tests/e2e.rs::kb_status_and_offline_guarantee` and
+  `crates/core/tests/kb_update.rs`.

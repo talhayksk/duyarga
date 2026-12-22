@@ -1,15 +1,25 @@
-//! The engine: opens storage + embedded knowledge/rule packs, dispatches
-//! commands by method name and wraps results in the contract envelope.
+//! The engine: opens storage + embedded knowledge/rule packs (or the active
+//! downloaded snapshot / installed rule packs), dispatches commands by method
+//! name and wraps results in the contract envelope.
 
+use crate::kb_cmd::{load_effective_rule_packs, KbRuntime, KB_RUNTIME_KEY};
 use crate::mapping::*;
 use crate::settings;
+use chrono::{DateTime, Utc};
 use duyarga_contract::commands::*;
 use duyarga_contract::error::{ApiError, ErrorCode};
 use duyarga_contract::event::{Event, EventSink};
 use duyarga_contract::vocab::ConsentKind;
 use duyarga_contract::{Request, Response, CONTRACT_VERSION, PRIVACY_TEXT_ID, PRIVACY_TEXT_VERSION};
+use duyarga_knowledge::feeds::{
+    FeedFetcher, FetchError, FetchErrorKind, FetchedBytes, FetchRequest, HttpFeedFetcher,
+    RULE_PACK_CHANNEL_BASE_URL,
+};
 use duyarga_knowledge::kb::Kb;
+use duyarga_knowledge::rulepack::RulePack;
 use duyarga_knowledge::seed::{parse_seed_rulepacks, KB_SEED_BYTES, KB_SEED_VERSION, RULE_PACKS};
+use duyarga_knowledge::signing::{default_trusted_keys, TrustedRuleKey};
+use duyarga_knowledge::update::read_active_pointer;
 use duyarga_scan::rules::RuleEngine;
 use duyarga_store::repos::{consents, findings, kb as kb_repo, scans, sessions, settings as settings_repo, workspaces};
 use duyarga_store::rows::*;
@@ -38,6 +48,46 @@ pub fn sha256_hex(bytes: &[u8]) -> String {
     let mut hasher = Sha256::new();
     hasher.update(bytes);
     format!("{:x}", hasher.finalize())
+}
+
+/// Configuration of an `Engine` instance. `Default` uses the production HTTP
+/// fetcher, the embedded rule-signing trust list, the rule-pack channel base
+/// URL and the current time as "started at"; tests inject a `MemoryFetcher`,
+/// deterministic test keys and a fixed start time.
+pub struct EngineConfig {
+    pub fetcher: Arc<dyn FeedFetcher>,
+    pub rule_keys: Vec<TrustedRuleKey>,
+    pub channel_base: String,
+    pub started_at: DateTime<Utc>,
+}
+
+/// Fallback fetcher when the HTTP client cannot be initialised: every request
+/// fails with `Offline` (the update path degrades gracefully; offline scanning
+/// is unaffected).
+struct UnavailableFetcher;
+
+impl FeedFetcher for UnavailableFetcher {
+    fn get(&self, _request: &FetchRequest) -> Result<FetchedBytes, FetchError> {
+        Err(FetchError::new(
+            FetchErrorKind::Offline,
+            "HTTP client could not be initialised in this environment",
+        ))
+    }
+}
+
+impl Default for EngineConfig {
+    fn default() -> Self {
+        let fetcher: Arc<dyn FeedFetcher> = match HttpFeedFetcher::new() {
+            Ok(f) => Arc::new(f),
+            Err(_) => Arc::new(UnavailableFetcher),
+        };
+        Self {
+            fetcher,
+            rule_keys: default_trusted_keys(),
+            channel_base: RULE_PACK_CHANNEL_BASE_URL.to_string(),
+            started_at: Utc::now(),
+        }
+    }
 }
 
 /// Parses command params; missing/null params behave like an empty object.
@@ -85,23 +135,51 @@ fn finding_not_found(id: &str) -> ApiError {
     )
 }
 
+fn seed_pack_sha256(pack_id: &str) -> String {
+    RULE_PACKS
+        .iter()
+        .find(|p| p.name == pack_id)
+        .map(|p| sha256_hex(p.json.as_bytes()))
+        .unwrap_or_default()
+}
+
 pub struct Engine {
     pub(crate) db: Database,
-    pub(crate) kb: Kb,
-    pub(crate) rules: RuleEngine,
+    /// Active knowledge-base reader (swapped after a successful update).
+    pub(crate) kb: Mutex<Arc<Kb>>,
+    /// Compiled rule engine for the active rule packs (swapped after a successful update).
+    pub(crate) rules: Mutex<Arc<RuleEngine>>,
+    /// Embedded seed packs parsed at open (base for effective rule packs).
+    pub(crate) seed_packs: Vec<RulePack>,
     pub(crate) sink: Arc<dyn EventSink>,
     pub(crate) app_version: String,
     pub(crate) platform: String,
     /// Cancel flags of scans currently executing in this process.
     pub(crate) running: Mutex<HashMap<String, Arc<AtomicBool>>>,
-    pub(crate) kb_db_path: PathBuf,
+    pub(crate) kb_db_path: Mutex<PathBuf>,
+    pub(crate) data_dir: PathBuf,
+    pub(crate) config: EngineConfig,
+    pub(crate) started_at: DateTime<Utc>,
+    /// Serialises `kb.checkNow` / `kb.updateNow` / automatic ticks.
+    pub(crate) update_lock: Mutex<()>,
+    /// Persisted update state (mirrored in `settings` under `internal.kb_runtime`).
+    pub(crate) kb_runtime: Mutex<KbRuntime>,
 }
 
 impl Engine {
-    /// Opens the data directory: materialises the embedded seed KB, opens/migrates
-    /// `duyarga.db`, registers the seed KB snapshot and rule packs, recovers
-    /// interrupted scans. Everything happens offline.
+    /// Opens the data directory with the production configuration. Performs no
+    /// network access: it loads the bundled seed (materialising it on first
+    /// run), or the active downloaded snapshot / installed rule packs when a
+    /// valid `kb/active.json` points at them.
     pub fn open(data_dir: &Path, sink: Arc<dyn EventSink>) -> Result<Engine, ApiError> {
+        Self::open_with_config(data_dir, sink, EngineConfig::default())
+    }
+
+    pub fn open_with_config(
+        data_dir: &Path,
+        sink: Arc<dyn EventSink>,
+        config: EngineConfig,
+    ) -> Result<Engine, ApiError> {
         std::fs::create_dir_all(data_dir).map_err(|e| {
             ApiError::new(
                 ErrorCode::DbError,
@@ -109,108 +187,180 @@ impl Engine {
             )
         })?;
 
-        let packs = parse_seed_rulepacks().map_err(map_knowledge_error)?;
-        let rules = RuleEngine::compile(&packs);
+        let seed_packs = parse_seed_rulepacks().map_err(map_knowledge_error)?;
+        let kb_dir = data_dir.join("kb");
 
         // Materialise the bundled seed KB under <data>/kb/seed/<version>/kb.db.
-        let kb_path = data_dir
-            .join("kb")
-            .join("seed")
-            .join(KB_SEED_VERSION)
-            .join("kb.db");
-        let needs_write = match std::fs::read(&kb_path) {
+        let seed_kb_path = kb_dir.join("seed").join(KB_SEED_VERSION).join("kb.db");
+        let needs_write = match std::fs::read(&seed_kb_path) {
             Ok(existing) => existing != KB_SEED_BYTES,
             Err(_) => true,
         };
         if needs_write {
-            if let Some(parent) = kb_path.parent() {
+            if let Some(parent) = seed_kb_path.parent() {
                 std::fs::create_dir_all(parent).map_err(|e| {
                     ApiError::new(ErrorCode::KbUnavailable, format!("cannot create kb directory: {e}"))
                 })?;
             }
-            std::fs::write(&kb_path, KB_SEED_BYTES).map_err(|e| {
+            std::fs::write(&seed_kb_path, KB_SEED_BYTES).map_err(|e| {
                 ApiError::new(ErrorCode::KbUnavailable, format!("cannot write seed kb.db: {e}"))
             })?;
         }
-        let kb = Kb::open_readonly(&kb_path).map_err(map_knowledge_error)?;
-        if kb.version() != KB_SEED_VERSION {
+        let seed_kb = Kb::open_readonly(&seed_kb_path).map_err(map_knowledge_error)?;
+        if seed_kb.version() != KB_SEED_VERSION {
             return Err(ApiError::new(
                 ErrorCode::KbUnavailable,
                 format!(
                     "seed kb.db version {} does not match the embedded version {KB_SEED_VERSION}",
-                    kb.version()
+                    seed_kb.version()
                 ),
             ));
         }
+
+        // Active pointer: a downloaded snapshot wins when it exists and opens.
+        let pointer = read_active_pointer(&kb_dir).unwrap_or_default();
+        let mut kb = seed_kb;
+        let mut kb_path = seed_kb_path;
+        let mut kb_origin = "bundled_seed";
+        let mut kb_snapshot_dir: Option<String> = None;
+        if pointer.origin.as_deref() == Some("downloaded") {
+            if let Some(dir_name) = pointer.snapshot_dir() {
+                let candidate = kb_dir.join("snapshots").join(dir_name).join("kb.db");
+                if candidate.exists() {
+                    match Kb::open_readonly(&candidate) {
+                        Ok(downloaded) => {
+                            kb = downloaded;
+                            kb_path = candidate;
+                            kb_origin = "downloaded";
+                            kb_snapshot_dir = Some(dir_name.to_string());
+                        }
+                        Err(_) => {
+                            // Corrupt/unreadable downloaded snapshot: fall back to seed.
+                        }
+                    }
+                }
+            }
+        }
+
+        // Effective rule packs: verified installed packs override seed packs.
+        let (effective_packs, rule_load_errors) =
+            load_effective_rule_packs(&seed_packs, &kb_dir, &pointer, &config.rule_keys);
+        let rules = RuleEngine::compile(&effective_packs);
 
         let now = now_utc();
         let db = Database::open(&data_dir.join("duyarga.db"), &now).map_err(map_store_error)?;
 
         {
             let conn = db.conn();
-            let existing = kb_repo::get_active_snapshot(&conn).map_err(map_store_error)?;
-            let id = existing
-                .as_ref()
-                .filter(|s| s.version == kb.version())
-                .map(|s| s.id.clone())
-                .unwrap_or_else(new_id);
+            // --- KB snapshot row for whatever is active now -----------------
             let meta = kb.meta();
+            let existing = kb_repo::get_snapshot(&conn, kb.version()).map_err(map_store_error)?;
+            let snapshot_id = existing.as_ref().map(|r| r.id.clone()).unwrap_or_else(new_id);
+            let activated_at = existing
+                .as_ref()
+                .and_then(|r| r.activated_at.clone())
+                .unwrap_or_else(|| now.clone());
+            let manifest_sha256 = if kb_origin == "downloaded" {
+                kb_snapshot_dir
+                    .as_ref()
+                    .and_then(|dir_name| std::fs::read(kb_dir.join("snapshots").join(dir_name).join("manifest.json")).ok())
+                    .map(|bytes| sha256_hex(&bytes))
+                    .unwrap_or_default()
+            } else {
+                sha256_hex(KB_SEED_BYTES)
+            };
             let snapshot = KbSnapshotRow {
-                id,
+                id: snapshot_id,
                 version: kb.version().to_string(),
                 built_at: meta.built_at.clone(),
-                activated_at: Some(now.clone()),
+                activated_at: Some(activated_at),
                 state: "active".into(),
-                origin: "bundled_seed".into(),
+                origin: kb_origin.into(),
                 source_manifest_json: meta.sources_json.clone(),
                 ecosystems_json: serde_json::to_string(&meta.ecosystems)
                     .unwrap_or_else(|_| "[]".to_string()),
                 counts_json: meta.counts_json.clone(),
-                manifest_sha256: sha256_hex(KB_SEED_BYTES),
-                signature_status: "bundled_seed".into(),
-                db_path: format!("kb/seed/{}/kb.db", kb.version()),
+                manifest_sha256,
+                signature_status: if kb_origin == "downloaded" { "unsigned_https".into() } else { "bundled_seed".into() },
+                db_path: if kb_origin == "downloaded" {
+                    format!(
+                        "kb/snapshots/{}/kb.db",
+                        kb_snapshot_dir.as_deref().unwrap_or(kb.version())
+                    )
+                } else {
+                    format!("kb/seed/{}/kb.db", kb.version())
+                },
             };
             kb_repo::upsert_snapshot(&conn, &snapshot).map_err(map_write_error)?;
+            kb_repo::mark_snapshots_superseded_except(&conn, kb.version()).map_err(map_write_error)?;
 
-            let existing_packs = kb_repo::list_active_rule_packs(&conn).map_err(map_store_error)?;
-            for embedded in RULE_PACKS {
-                let Some(pack) = packs.iter().find(|p| p.pack_id == embedded.name) else {
-                    continue;
-                };
-                let existing_id = existing_packs
-                    .iter()
-                    .find(|r| r.pack_id == pack.pack_id && r.version == pack.version)
-                    .map(|r| r.id.clone())
-                    .unwrap_or_else(new_id);
+            // --- rule_packs rows for the effective packs --------------------
+            for pack in &effective_packs {
+                let installed_ref = pointer
+                    .rule_packs
+                    .get(&pack.pack_id)
+                    .filter(|r| r.version == pack.version);
+                let sha256 = installed_ref
+                    .map(|r| r.sha256.clone())
+                    .unwrap_or_else(|| seed_pack_sha256(&pack.pack_id));
                 let row = RulePackRow {
-                    id: existing_id,
+                    id: new_id(),
                     pack_id: pack.pack_id.clone(),
                     version: pack.version.clone(),
                     language: pack.language.clone(),
                     engine_min_version: pack.engine_min_version.clone(),
                     rule_count: pack.rules.len() as u32,
-                    sha256: sha256_hex(embedded.json.as_bytes()),
-                    signature_status: "bundled_seed".into(),
-                    signer_key_id: None,
+                    sha256,
+                    signature_status: if installed_ref.is_some() { "verified".into() } else { "bundled_seed".into() },
+                    signer_key_id: installed_ref.map(|r| r.key_id.clone()),
                     installed_at: now.clone(),
                     activated_at: Some(now.clone()),
                     state: "active".into(),
                 };
                 kb_repo::upsert_rule_pack(&conn, &row).map_err(map_write_error)?;
+                kb_repo::mark_rule_packs_superseded_except(&conn, &pack.pack_id, &pack.version)
+                    .map_err(map_write_error)?;
             }
 
             scans::recover_interrupted(&conn, &now).map_err(map_store_error)?;
+            kb_repo::recover_running_update_runs(&conn, &now).map_err(map_store_error)?;
         }
 
+        // Update runtime state: an "updating" state left by a crash resets; any
+        // rule-pack load error is surfaced as the last error code.
+        let mut runtime: KbRuntime = {
+            let conn = db.conn();
+            settings_repo::get(&conn, KB_RUNTIME_KEY)
+                .map_err(map_store_error)?
+                .and_then(|v| serde_json::from_value::<KbRuntime>(v).ok())
+                .unwrap_or_default()
+        };
+        if runtime.state == "updating" {
+            runtime.state = "up_to_date".into();
+        }
+        if let Some(err) = rule_load_errors.first() {
+            let api = map_update_error_for_open(err);
+            runtime.state = "error".into();
+            runtime.last_error_code = Some(api.code_str().to_string());
+            runtime.last_error_message = Some(api.message.clone());
+        }
+
+        let started_at = config.started_at;
         Ok(Engine {
             db,
-            kb,
-            rules,
+            kb: Mutex::new(Arc::new(kb)),
+            rules: Mutex::new(Arc::new(rules)),
+            seed_packs,
             sink,
             app_version: env!("CARGO_PKG_VERSION").to_string(),
             platform: std::env::consts::OS.to_string(),
             running: Mutex::new(HashMap::new()),
-            kb_db_path: kb_path,
+            kb_db_path: Mutex::new(kb_path),
+            data_dir: data_dir.to_path_buf(),
+            config,
+            started_at,
+            update_lock: Mutex::new(()),
+            kb_runtime: Mutex::new(runtime),
         })
     }
 
@@ -218,16 +368,24 @@ impl Engine {
         self.db.schema_version()
     }
 
-    pub fn kb_db_path(&self) -> &Path {
-        &self.kb_db_path
+    /// Path of the active `kb.db` (seed or downloaded snapshot).
+    pub fn kb_db_path(&self) -> PathBuf {
+        self.kb_db_path
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
     }
 
-    pub fn rule_engine(&self) -> &RuleEngine {
-        &self.rules
+    pub fn rule_engine(&self) -> Arc<RuleEngine> {
+        self.rules_snapshot()
     }
 
-    pub fn kb(&self) -> &Kb {
-        &self.kb
+    pub fn kb(&self) -> Arc<Kb> {
+        self.kb_snapshot()
+    }
+
+    pub fn started_at(&self) -> DateTime<Utc> {
+        self.started_at
     }
 
     pub(crate) fn emit(&self, event: Event) {
@@ -289,7 +447,10 @@ impl Engine {
             "settings.get" => to_value(self.cmd_settings_get(params)?),
             "settings.set" => to_value(self.cmd_settings_set(params)?),
             "settings.setMany" => to_value(self.cmd_settings_set_many(params)?),
-            "kb.status" => to_value(self.kb_status()?),
+            "kb.status" => to_value(self.build_kb_status()?),
+            "kb.checkNow" => self.cmd_kb_check_now(),
+            "kb.updateNow" => self.cmd_kb_update_now(),
+            "kb.history" => self.cmd_kb_history(params),
             "scan.start" => self.cmd_scan_start(params),
             "scan.cancel" => self.cmd_scan_cancel(params),
             "scan.get" => self.cmd_scan_get(params),
@@ -340,28 +501,6 @@ impl Engine {
         workspaces::get(&conn, id).map_err(map_store_error)
     }
 
-    pub(crate) fn kb_status(&self) -> Result<KbStatus, ApiError> {
-        let packs = {
-            let conn = self.db.conn();
-            kb_repo::list_active_rule_packs(&conn).map_err(map_store_error)?
-        };
-        let meta = self.kb.meta();
-        Ok(KbStatus {
-            active_version: meta.version.clone(),
-            built_at: meta.built_at.clone(),
-            origin: "bundled_seed".into(),
-            signature_status: "bundled_seed".into(),
-            source_label: meta.source_label.clone(),
-            ecosystems: meta.ecosystems.clone(),
-            counts: KbCounts {
-                advisories: meta.counts.advisories,
-                kev: meta.counts.kev,
-                epss: meta.counts.epss,
-            },
-            rule_packs: packs.iter().map(|p| p.to_contract()).collect(),
-        })
-    }
-
     // -----------------------------------------------------------------------
     // app.*
     // -----------------------------------------------------------------------
@@ -396,7 +535,7 @@ impl Engine {
             consent_required: consent.is_none(),
             privacy_consent: consent,
             active_workspace: active,
-            kb: self.kb_status()?,
+            kb: self.build_kb_status()?,
             ai: AiSummary {
                 connected: false,
                 provider: None,
@@ -706,6 +845,28 @@ impl Engine {
             by_severity: counts.by_severity,
             by_origin: counts.by_origin,
         })
+    }
+}
+
+fn map_update_error_for_open(err: &duyarga_knowledge::update::UpdateError) -> ApiError {
+    let is_rule = err.source == "rule_channel" || err.source == "installed_rule_pack";
+    let details = json!({ "source": err.source, "retryable": err.retryable() });
+    match err.kind {
+        duyarga_knowledge::update::UpdateErrorKind::RulePackBadSignature => {
+            ApiError::with_details(ErrorCode::RulePackBadSignature, err.message.clone(), details)
+        }
+        duyarga_knowledge::update::UpdateErrorKind::RulePackBadFormat => {
+            ApiError::with_details(ErrorCode::RulePackBadFormat, err.message.clone(), details)
+        }
+        duyarga_knowledge::update::UpdateErrorKind::Io
+        | duyarga_knowledge::update::UpdateErrorKind::BadFormat => {
+            ApiError::with_details(ErrorCode::KbUnavailable, err.message.clone(), details)
+        }
+        _ => ApiError::with_details(
+            if is_rule { ErrorCode::RulePackNetwork } else { ErrorCode::KbNetwork },
+            err.message.clone(),
+            details,
+        ),
     }
 }
 

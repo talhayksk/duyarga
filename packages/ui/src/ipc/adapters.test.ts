@@ -16,7 +16,10 @@ import type {
 } from './contract';
 import {
   CONSENT_SAVE_FAILED_MESSAGE,
+  KB_OFFLINE_UPDATE_MESSAGE,
+  KB_UPDATING_MESSAGE,
   PRIVACY_SUBJECT_LABEL,
+  buildKbCardModel,
   buildShellData,
   channelLabel,
   consentSaveErrorMessage,
@@ -35,14 +38,36 @@ import {
   formatSeverityBreakdown,
   formatZeroFindings,
   isActivePrivacyConsent,
+  kbBundledSeedMessage,
   kbCardLine,
+  kbErrorHeadline,
+  kbEventPhase,
+  kbLastGoodLine,
+  kbLastSuccessLine,
+  kbOfflineNote,
+  kbRulePackList,
+  kbRulePackListLine,
+  kbRunVersionLabel,
+  kbUpdateRunKindLabel,
+  kbUpdateRunStatusLabel,
   rulePackLine,
   rulePackViews,
   toDetectionView,
+  toKbCheckOutcome,
+  toKbHistoryView,
+  toKbUpdateOutcome,
+  toKbUpdateRunView,
+  toKbUpdatedEvent,
   toScanSummaryView,
 } from './adapters';
 import { IpcClientError } from './client';
-import { MOCK_PATHS, detectionFromSpec, folderSpecFor, kbStatus } from './mock/fixtures';
+import {
+  MOCK_PATHS,
+  detectionFromSpec,
+  folderSpecFor,
+  kbStatus,
+  updatedKbStatus,
+} from './mock/fixtures';
 
 const NOW = '2026-12-21T11:05:00.000Z';
 
@@ -266,10 +291,10 @@ describe('KB adapters', () => {
     const kb: KbStatus = kbStatus();
     const views = rulePackViews(kb);
     expect(views).toEqual([
-      { packId: 'dotnet_csharp', label: '.NET', version: '2026.12.1' },
-      { packId: 'angular_ts', label: 'Angular', version: '2026.12.1' },
+      { packId: 'dotnet_csharp', label: '.NET', version: '2026.12.2' },
+      { packId: 'angular_ts', label: 'Angular', version: '2026.12.2' },
     ]);
-    expect(rulePackLine(views)).toBe('Kural paketi .NET 2026.12.1, Angular 2026.12.1');
+    expect(rulePackLine(views)).toBe('Kural paketi .NET 2026.12.2, Angular 2026.12.2');
     expect(rulePackLine([])).toBe('Kural paketi yok');
     expect(kbCardLine(kb)).toBe(
       'Bilgi tabanı 2026.12.21 • 21.12.2026 • Kaynak: OSV/GHSA (NuGet, npm) + FIRST EPSS - gömülü başlangıç',
@@ -467,5 +492,398 @@ describe('finding detail fixture helper typing sanity', () => {
       updated_at: NOW,
     } satisfies FindingDetail;
     expect(detail.finding_id).toBe('f-1');
+  });
+});
+
+/* ------------------------------------------------------------------ */
+/* KB update adapters (#05)                                            */
+/* ------------------------------------------------------------------ */
+
+describe('KB status card model (B-31)', () => {
+  const runtimeIdle = { phase: 'idle' as const, errorCode: null };
+
+  it('bundled seed only: bundled headline, version line, rule packs with counts', () => {
+    const model = buildKbCardModel(kbStatus(), runtimeIdle, false);
+    expect(model.state).toBe('bundled_seed');
+    expect(model.headline).toBe(kbBundledSeedMessage('2026.12.21'));
+    expect(model.headline).toBe(
+      "Yalnızca gömülü başlangıç sürümü kullanılıyor (2026.12.21). Güncellemek için 'Şimdi güncelle'ye basın.",
+    );
+    expect(model.versionLine).toBe(kbCardLine(kbStatus()));
+    expect(model.rulePackLine).toBe('Kural paketi .NET 2026.12.2, Angular 2026.12.2');
+    expect(model.rulePackList).toEqual([
+      { packId: 'dotnet_csharp', label: '.NET', version: '2026.12.2', ruleCount: 14 },
+      { packId: 'angular_ts', label: 'Angular', version: '2026.12.2', ruleCount: 5 },
+    ]);
+    expect(model.rulePackList.map(kbRulePackListLine)).toEqual([
+      '.NET 2026.12.2 (14 kural)',
+      'Angular 2026.12.2 (5 kural)',
+    ]);
+    expect(model.bundledSeed).toBe(true);
+    expect(model.errorCode).toBeNull();
+    expect(model.errorMessage).toBeNull();
+  });
+
+  it('downloaded snapshot: up-to-date ("Güncel")', () => {
+    const model = buildKbCardModel(updatedKbStatus('2026-12-22T06:00:00.000Z'), runtimeIdle, false);
+    expect(model.state).toBe('ok');
+    expect(model.headline).toBe('Güncel');
+    expect(model.bundledSeed).toBe(false);
+    expect(model.versionLine).toBe(
+      'Bilgi tabanı 2026.12.22 • 22.12.2026 • Kaynak: OSV/GHSA (NuGet, npm) + FIRST EPSS - indirilen anlık görüntü',
+    );
+    expect(model.rulePackList.map(kbRulePackListLine)).toEqual([
+      '.NET 2026.12.3 (15 kural)',
+      'Angular 2026.12.3 (6 kural)',
+    ]);
+  });
+
+  it('applies state priority updating > error > offline > bundled seed > ok', () => {
+    const kb = kbStatus();
+    expect(buildKbCardModel(kb, { phase: 'updating', errorCode: null }, true).state).toBe('updating');
+    expect(buildKbCardModel(kb, { phase: 'updating', errorCode: 'KB_NETWORK' }, false).headline).toBe(
+      KB_UPDATING_MESSAGE,
+    );
+    expect(buildKbCardModel(kb, { phase: 'updating', errorCode: null }, false).state).toBe('updating');
+
+    const errored = buildKbCardModel(kb, { phase: 'failed', errorCode: 'KB_NETWORK' }, true);
+    expect(errored.state).toBe('error');
+    expect(errored.headline).toBe(kbErrorHeadline('2026.12.21'));
+    expect(errored.headline).toBe('Bilgi tabanı güncellenemedi — son sürüm 2026.12.21 kullanılıyor');
+    expect(errored.errorCode).toBe('KB_NETWORK');
+    expect(errored.errorMessage).toBe(
+      'Bilgi tabanı güncellenemedi (kaynak sunucuya ulaşılamadı). Son başarılı sürüm kullanılmaya devam ediyor.',
+    );
+
+    const offlineNavigator = buildKbCardModel(kb, runtimeIdle, true);
+    expect(offlineNavigator.state).toBe('offline');
+    expect(offlineNavigator.headline).toBe(kbOfflineNote('2026.12.21'));
+    expect(offlineNavigator.headline).toBe(
+      'Çevrimdışı: son kayıtlı bilgi tabanı (2026.12.21) kullanılacak.',
+    );
+
+    const offlineRuntime = buildKbCardModel(kb, { phase: 'offline', errorCode: 'OFFLINE' }, false);
+    expect(offlineRuntime.state).toBe('offline');
+    // OFFLINE is not an update-failure detail; the offline note carries the state.
+    expect(offlineRuntime.errorMessage).toBeNull();
+
+    const signatureError = buildKbCardModel(
+      kb,
+      { phase: 'failed', errorCode: 'RULE_PACK_BAD_SIGNATURE' },
+      false,
+    );
+    expect(signatureError.errorMessage).toBe(
+      'Kural paketi doğrulanamadı (imza uyuşmuyor); reddedildi. Son başarılı sürüm korunuyor.',
+    );
+  });
+});
+
+describe('KB update wire adapters (#05)', () => {
+  it('toKbUpdateOutcome reads the BE KbUpdateResult (updated + nested KbStatus)', () => {
+    const status = updatedKbStatus('2026-12-22T06:00:00.000Z');
+    expect(
+      toKbUpdateOutcome(
+        {
+          updated: true,
+          kb_updated: true,
+          rules_updated: ['dotnet_csharp', 'angular_ts'],
+          previous_version: '2026.12.21',
+          status,
+        },
+        null,
+      ),
+    ).toEqual({
+      status: 'succeeded',
+      activeVersion: '2026.12.22',
+      previousVersion: '2026.12.21',
+      errorCode: null,
+    });
+
+    expect(
+      toKbUpdateOutcome(
+        { updated: false, kb_updated: false, rules_updated: [], previous_version: '2026.12.22', status },
+        null,
+      ),
+    ).toEqual({
+      status: 'no_update',
+      activeVersion: '2026.12.22',
+      previousVersion: '2026.12.22',
+      errorCode: null,
+    });
+
+    // A nested error/offline status is still interpreted as a failed attempt.
+    expect(
+      toKbUpdateOutcome(
+        {
+          updated: false,
+          previous_version: '2026.12.21',
+          status: { ...kbStatus(), state: 'error', last_error_code: 'KB_NETWORK' },
+        },
+        null,
+      ),
+    ).toMatchObject({ status: 'failed', errorCode: 'KB_NETWORK', activeVersion: '2026.12.21' });
+    expect(
+      toKbUpdateOutcome(
+        {
+          updated: false,
+          previous_version: '2026.12.21',
+          status: { ...kbStatus(), state: 'offline', last_error_code: 'OFFLINE' },
+        },
+        null,
+      ).status,
+    ).toBe('offline');
+  });
+
+  it('toKbUpdateOutcome still accepts flat terminal status shapes leniently', () => {
+    expect(
+      toKbUpdateOutcome(
+        { status: 'succeeded', active_version: '2026.12.22', previous_version: '2026.12.21', error_code: null },
+        null,
+      ),
+    ).toEqual({ status: 'succeeded', activeVersion: '2026.12.22', previousVersion: '2026.12.21', errorCode: null });
+
+    expect(toKbUpdateOutcome({ status: 'no_update', active_version: '2026.12.22' }, '2026.12.22')).toEqual({
+      status: 'no_update',
+      activeVersion: '2026.12.22',
+      previousVersion: '2026.12.22',
+      errorCode: null,
+    });
+
+    expect(toKbUpdateOutcome({ status: 'failed', error_code: 'KB_NETWORK' }, '2026.12.21')).toEqual({
+      status: 'failed',
+      activeVersion: '2026.12.21',
+      previousVersion: '2026.12.21',
+      errorCode: 'KB_NETWORK',
+    });
+
+    // Error code only (no status) -> failed; OFFLINE -> offline; to_version alias for active.
+    expect(toKbUpdateOutcome({ error_code: 'RULE_PACK_BAD_SIGNATURE' }, null).status).toBe('failed');
+    expect(toKbUpdateOutcome({ status: 'failed', error_code: 'OFFLINE' }, '2026.12.21').status).toBe('offline');
+    expect(toKbUpdateOutcome({ to_version: '2026.12.22', from_version: '2026.12.21' }, null)).toMatchObject({
+      status: 'succeeded',
+      activeVersion: '2026.12.22',
+      previousVersion: '2026.12.21',
+    });
+    expect(toKbUpdateOutcome(null, '2026.12.21')).toEqual({
+      status: 'succeeded',
+      activeVersion: '2026.12.21',
+      previousVersion: '2026.12.21',
+      errorCode: null,
+    });
+  });
+
+  it('toKbCheckOutcome reads the BE KbCheckResult (kb_update_available / rules_update_available)', () => {
+    expect(
+      toKbCheckOutcome(
+        {
+          checked_at: '2026-12-21T11:05:00.000Z',
+          active_version: '2026.12.21',
+          available_version: '2026.12.22',
+          kb_update_available: true,
+          rules_update_available: true,
+          newer_rule_packs: ['angular_ts', 'dotnet_csharp'],
+        },
+        '2026.12.21',
+      ),
+    ).toEqual({
+      updateAvailable: true,
+      kbUpdateAvailable: true,
+      rulesUpdateAvailable: true,
+      latestVersion: '2026.12.22',
+      activeVersion: '2026.12.21',
+      errorCode: null,
+    });
+
+    // Up to date: no candidate snapshot and no newer rule packs.
+    expect(
+      toKbCheckOutcome(
+        {
+          checked_at: '2026-12-21T11:05:00.000Z',
+          active_version: '2026.12.22',
+          available_version: null,
+          kb_update_available: false,
+          rules_update_available: false,
+          newer_rule_packs: [],
+        },
+        '2026.12.22',
+      ),
+    ).toEqual({
+      updateAvailable: false,
+      kbUpdateAvailable: false,
+      rulesUpdateAvailable: false,
+      latestVersion: null,
+      activeVersion: '2026.12.22',
+      errorCode: null,
+    });
+
+    // Rules-only update: available flag is true but there is no snapshot version.
+    expect(
+      toKbCheckOutcome(
+        {
+          active_version: '2026.12.22',
+          available_version: null,
+          kb_update_available: false,
+          rules_update_available: true,
+          newer_rule_packs: ['dotnet_csharp'],
+        },
+        '2026.12.22',
+      ),
+    ).toMatchObject({ updateAvailable: true, latestVersion: null, rulesUpdateAvailable: true });
+
+    // Lenient aliases + inferred availability when the flag is absent.
+    expect(toKbCheckOutcome({ latest_version: '2026.12.22' }, '2026.12.21').updateAvailable).toBe(true);
+    expect(toKbCheckOutcome({ latest_version: '2026.12.21' }, '2026.12.21').updateAvailable).toBe(false);
+    expect(toKbCheckOutcome({ update_available: false }, '2026.12.21')).toEqual({
+      updateAvailable: false,
+      kbUpdateAvailable: false,
+      rulesUpdateAvailable: false,
+      latestVersion: null,
+      activeVersion: '2026.12.21',
+      errorCode: null,
+    });
+    expect(toKbCheckOutcome({ update_available: true, error_code: 'OFFLINE' }, '2026.12.21')).toMatchObject({
+      updateAvailable: false,
+      errorCode: 'OFFLINE',
+    });
+  });
+
+  it('toKbHistoryView / toKbUpdateRunView map update_runs rows (wrapper object or bare array)', () => {
+    const raw = {
+      id: 'kb-run-1',
+      kind: 'kb',
+      trigger: 'manual',
+      started_at: '2026-12-21T11:05:00.000Z',
+      finished_at: '2026-12-21T11:06:00.000Z',
+      status: 'succeeded',
+      from_version: '2026.12.21',
+      to_version: '2026.12.22',
+      source: 'osv+kev+epss',
+      bytes_in: 482304,
+      error_code: null,
+      error_message: null,
+    };
+    const view = toKbUpdateRunView(raw);
+    expect(view).toEqual({
+      id: 'kb-run-1',
+      kind: 'kb',
+      trigger: 'manual',
+      startedAt: '2026-12-21T11:05:00.000Z',
+      finishedAt: '2026-12-21T11:06:00.000Z',
+      status: 'succeeded',
+      fromVersion: '2026.12.21',
+      toVersion: '2026.12.22',
+      source: 'osv+kev+epss',
+      bytesIn: 482304,
+      errorCode: null,
+    });
+    expect(toKbHistoryView({ items: [raw] })).toEqual([view]);
+    expect(toKbHistoryView([raw])).toEqual([view]);
+    expect(toKbHistoryView(null)).toEqual([]);
+    // Garbage rows are skipped; sparse rows get defaults (id falls back to the index).
+    expect(toKbHistoryView({ items: [null, 5, { status: 'failed', error_code: 'KB_NETWORK' }] })).toEqual([
+      {
+        id: 'kb-run-2',
+        kind: 'kb',
+        trigger: 'manual',
+        startedAt: '',
+        finishedAt: null,
+        status: 'failed',
+        fromVersion: null,
+        toVersion: null,
+        source: null,
+        bytesIn: 0,
+        errorCode: 'KB_NETWORK',
+      },
+    ]);
+    expect(toKbUpdateRunView('nope')).toBeNull();
+  });
+
+  it('labels KB update run statuses and kinds with fixed Turkish copy', () => {
+    expect(kbUpdateRunStatusLabel('succeeded')).toBe('başarılı');
+    expect(kbUpdateRunStatusLabel('failed')).toBe('başarısız');
+    expect(kbUpdateRunStatusLabel('no_update')).toBe('güncelleme yok');
+    expect(kbUpdateRunStatusLabel('offline')).toBe('çevrimdışı');
+    expect(kbUpdateRunStatusLabel('running')).toBe('sürüyor');
+    expect(kbUpdateRunStatusLabel('something_else')).toBe('something_else');
+
+    expect(kbUpdateRunKindLabel('kb')).toBe('Bilgi tabanı');
+    expect(kbUpdateRunKindLabel('rule_pack')).toBe('Kural paketi');
+    expect(kbUpdateRunKindLabel('version_metadata')).toBe('Denetim');
+    expect(kbUpdateRunKindLabel('app')).toBe('Uygulama');
+    expect(kbUpdateRunKindLabel('other')).toBe('other');
+  });
+
+  it('formats rule_pack version labels for history rows in the fixed pack order', () => {
+    expect(kbRunVersionLabel('kb', '2026.12.21')).toBe('2026.12.21');
+    expect(kbRunVersionLabel('kb', null)).toBe('—');
+    expect(kbRunVersionLabel('rule_pack', 'angular_ts=2026.12.2,dotnet_csharp=2026.12.2')).toBe(
+      '.NET 2026.12.2, Angular 2026.12.2',
+    );
+    expect(kbRunVersionLabel('rule_pack', null)).toBe('—');
+  });
+
+  it('maps evt.kb.updated payloads and states', () => {
+    expect(toKbUpdatedEvent({ state: 'error', active_version: '2026.12.21', error_code: 'KB_NETWORK' })).toEqual({
+      state: 'error',
+      activeVersion: '2026.12.21',
+      errorCode: 'KB_NETWORK',
+    });
+    expect(toKbUpdatedEvent({ state: 'updating', active_version: '2026.12.21' })).toEqual({
+      state: 'updating',
+      activeVersion: '2026.12.21',
+      errorCode: null,
+    });
+    expect(toKbUpdatedEvent({ state: 'up_to_date', active_version: '2026.12.22' })).toEqual({
+      state: 'up_to_date',
+      activeVersion: '2026.12.22',
+      errorCode: null,
+    });
+    expect(toKbUpdatedEvent({ active_version: '2026.12.21' })).toBeNull();
+    expect(toKbUpdatedEvent(null)).toBeNull();
+    expect(toKbUpdatedEvent('text')).toBeNull();
+
+    expect(kbEventPhase('updating')).toBe('updating');
+    expect(kbEventPhase('running')).toBe('updating');
+    expect(kbEventPhase('downloading')).toBe('updating');
+    expect(kbEventPhase('error')).toBe('failed');
+    expect(kbEventPhase('failed')).toBe('failed');
+    expect(kbEventPhase('offline')).toBe('offline');
+    expect(kbEventPhase('up_to_date')).toBe('ok');
+    expect(kbEventPhase('update_available')).toBe('ok');
+    expect(kbEventPhase('succeeded')).toBe('ok');
+    expect(kbEventPhase('no_update')).toBe('ok');
+    expect(kbEventPhase('idle')).toBe('ok');
+  });
+
+  it('derives the "Son başarılı güncelleme" line from KbStatus last_success_at', () => {
+    const kb = kbStatus();
+    expect(kbLastSuccessLine(kb)).toEqual({
+      time: '21.12.2026 18:00',
+      origin: 'bundled',
+      text: 'Son başarılı güncelleme: 21.12.2026 18:00 (gömülü başlangıç)',
+    });
+
+    const downloaded = kbLastSuccessLine(updatedKbStatus('2026-12-22T07:02:00.000Z'));
+    expect(downloaded).toEqual({
+      time: '22.12.2026 10:02',
+      origin: 'downloaded',
+      text: 'Son başarılı güncelleme: 22.12.2026 10:02 (indirilen anlık görüntü)',
+    });
+
+    // A missing runtime timestamp (e.g. simulated offline/failed attempt) falls back to built_at.
+    expect(kbLastSuccessLine({ ...updatedKbStatus('2026-12-22T06:00:00.000Z'), last_success_at: null })).toEqual({
+      time: '22.12.2026 09:00',
+      origin: 'downloaded',
+      text: 'Son başarılı güncelleme: 22.12.2026 09:00 (indirilen anlık görüntü)',
+    });
+  });
+
+  it('keeps the fixed E-08/offline copy', () => {
+    expect(KB_UPDATING_MESSAGE).toBe('Güncelleniyor… paketler indiriliyor ve doğrulanıyor');
+    expect(KB_OFFLINE_UPDATE_MESSAGE).toBe('Çevrimdışısınız; güncelleme denenmedi.');
+    expect(kbLastGoodLine('2026.12.21')).toBe(
+      'Son başarılı sürüm kullanılmaya devam ediyor: 2026.12.21. Tarama ve envanter çalışmaya devam eder.',
+    );
+    expect(kbRulePackList(kbStatus())).toHaveLength(2);
   });
 });

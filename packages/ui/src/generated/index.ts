@@ -8,11 +8,12 @@ export const PRIVACY_TEXT_ID = 'privacy.v1';
 export const PRIVACY_TEXT_VERSION = '1.0';
 
 // Event names emitted by the core on the Tauri event channel `duyarga://event`
-// as { name, payload }; payload types are ScanProgressEvent / ScanUpdatedEvent / FindingsUpdatedEvent.
+// as { name, payload }; payload types are ScanProgressEvent / ScanUpdatedEvent / FindingsUpdatedEvent / KbUpdatedEvent.
 export const EVENT_NAMES = {
   scanProgress: 'evt.scan.progress',
   scanUpdated: 'evt.scan.updated',
   findingsUpdated: 'evt.findings.updated',
+  kbUpdated: 'evt.kb.updated',
 } as const;
 
 // Tauri command + event channel names used by the desktop shell (crates/app).
@@ -48,8 +49,13 @@ export type { FindingsListResult } from './FindingsListResult';
 export type { FindingStatus } from './FindingStatus';
 export type { FindingsUpdatedEvent } from './FindingsUpdatedEvent';
 export type { FixGuidance } from './FixGuidance';
+export type { KbCheckResult } from './KbCheckResult';
 export type { KbCounts } from './KbCounts';
+export type { KbHistoryParams } from './KbHistoryParams';
+export type { KbHistoryResult } from './KbHistoryResult';
 export type { KbStatus } from './KbStatus';
+export type { KbUpdatedEvent } from './KbUpdatedEvent';
+export type { KbUpdateResult } from './KbUpdateResult';
 export type { Location } from './Location';
 export type { ModuleCard } from './ModuleCard';
 export type { ModulesAvailability } from './ModulesAvailability';
@@ -83,6 +89,7 @@ export type { SettingsSetResult } from './SettingsSetResult';
 export type { Severity } from './Severity';
 export type { SkippedFile } from './SkippedFile';
 export type { UnsupportedGroup } from './UnsupportedGroup';
+export type { UpdateRunItem } from './UpdateRunItem';
 export type { Workspace } from './Workspace';
 export type { WorkspaceChooseResult } from './WorkspaceChooseResult';
 export type { WorkspaceDetection } from './WorkspaceDetection';

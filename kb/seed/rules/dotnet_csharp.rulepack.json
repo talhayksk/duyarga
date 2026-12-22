@@ -1,10 +1,10 @@
 {
   "schema": "duyarga.rulepack/v1",
   "pack_id": "dotnet_csharp",
-  "version": "2026.12.1",
+  "version": "2026.12.2",
   "language": "csharp",
   "engine_min_version": "1.0.0",
-  "released_at": "2026-12-21",
+  "released_at": "2026-12-22",
   "rules": [
     {
       "id": "DUY-NET-001",
@@ -100,6 +100,75 @@
         "https://learn.microsoft.com/aspnet/core/security/cross-site-scripting"
       ],
       "tags": ["xss", "razor"]
+    },
+    {
+      "id": "DUY-NET-004",
+      "title": "Sabit kodlanmış kriptografik anahtar",
+      "cwe": "CWE-321",
+      "cwe_title": "Use of Hard-coded Cryptographic Key",
+      "severity": "high",
+      "category": "hardcoded_crypto_key",
+      "confidence": "high",
+      "query": ["(assignment_expression) @node", "(object_creation_expression) @node"],
+      "predicates": [
+        {
+          "on": "@node",
+          "kind": "text_matches",
+          "pattern": "(?:\\b(?:Key|IV)\\s*=\\s*(?:[A-Za-z0-9_]+\\.)*Encoding\\.[A-Za-z0-9_]+\\.GetBytes\\s*\\(\\s*\"|\\b(?:Key|IV)\\s*=\\s*new\\s+byte\\s*\\[\\s*\\]\\s*\\{|\\bnew\\s+(?:Rfc2898DeriveBytes|PasswordDeriveBytes)\\s*\\(\\s*\")"
+        }
+      ],
+      "message": "Kriptografik anahtar/IV sabit bir dizeden veya bayt dizisinden üretiliyor (Key = Encoding.*.GetBytes(\"…\"), Key = new byte[] { … } ya da sabit parolalı Rfc2898DeriveBytes).",
+      "why": "Koda gömülen simetrik anahtar veya anahtar türetme parolası, kaynağı okuyabilen herkes tarafından şifreleme/çözme için kullanılabilir; anahtar rotasyonu ve sır yönetimi etkisiz kalır (CWE-321).",
+      "fix_guidance": {
+        "summary": "Anahtarı koddan çıkarın; rastgele üretin ve OS kasası, secret store veya ortam değişkeninden yükleyin.",
+        "steps": [
+          "Sabit anahtar/IV değerini koddan kaldırın ve etkilenen anahtarları döndürün (rotate).",
+          "Anahtarı kriptografik rastgele üreticiyle (ör. RandomNumberGenerator.GetBytes(32)) oluşturup OS kasası, secret store veya ortam değişkeninden yükleyin.",
+          "IV'yi her şifreleme işleminde rastgele üretin ve şifreli metinle birlikte saklayın."
+        ],
+        "safe_example": "aes.Key = Convert.FromBase64String(Environment.GetEnvironmentVariable(\"APP_CRYPTO_KEY\")!);"
+      },
+      "references": [
+        "https://learn.microsoft.com/dotnet/api/system.security.cryptography.randomnumbergenerator"
+      ],
+      "tags": ["crypto", "hardcoded-key"]
+    },
+    {
+      "id": "DUY-NET-005",
+      "title": "CSRF koruması olmayan POST eylemi (ValidateAntiForgeryToken yok)",
+      "cwe": "CWE-352",
+      "cwe_title": "Cross-Site Request Forgery (CSRF)",
+      "severity": "medium",
+      "category": "csrf",
+      "confidence": "medium",
+      "query": "(method_declaration) @node",
+      "predicates": [
+        {
+          "on": "@node",
+          "kind": "text_matches",
+          "pattern": "\\[\\s*HttpPost(?:\\s*\\(|\\s*\\]|\\s*,)"
+        },
+        {
+          "on": "@node",
+          "kind": "not_text_matches",
+          "pattern": "(?i)validateantiforgerytoken"
+        }
+      ],
+      "message": "[HttpPost] ile işaretli durum değiştiren eylemde [ValidateAntiForgeryToken] veya [AutoValidateAntiForgeryToken] bulunmuyor.",
+      "why": "Tarayıcı, kullanıcının oturum çerezini başka bir siteden gelen isteğe otomatik ekler; antiforgery belirteci doğrulanmayan POST eylemleri kullanıcı adına işlem yapılmasına yol açabilir (CWE-352).",
+      "fix_guidance": {
+        "summary": "Durum değiştiren POST eylemlerine [ValidateAntiForgeryToken] ekleyin veya denetleyiciye/sınıfa [AutoValidateAntiforgeryToken] uygulayın.",
+        "steps": [
+          "Eyleme [ValidateAntiForgeryToken] özniteliğini ekleyin (veya sınıf düzeyinde [AutoValidateAntiforgeryToken] kullanın).",
+          "Form gönderimlerinde antiforgery belirtecini ekleyin (form etiketi yardımcısı / @Html.AntiForgeryToken).",
+          "Yalnız API istemcileri hedefleniyorsa çerez tabanlı oturum yerine belirteç tabanlı kimlik doğrulama kullanın."
+        ],
+        "safe_example": "[HttpPost]\n[ValidateAntiForgeryToken]\npublic IActionResult Delete(int id) { /* … */ }"
+      },
+      "references": [
+        "https://learn.microsoft.com/aspnet/core/security/anti-request-forgery"
+      ],
+      "tags": ["csrf"]
     },
     {
       "id": "DUY-NET-006",

@@ -1,10 +1,10 @@
 {
   "schema": "duyarga.rulepack/v1",
   "pack_id": "angular_ts",
-  "version": "2026.12.1",
+  "version": "2026.12.2",
   "language": "typescript",
   "engine_min_version": "1.0.0",
-  "released_at": "2026-12-21",
+  "released_at": "2026-12-22",
   "rules": [
     {
       "id": "DUY-NG-001",
@@ -89,6 +89,48 @@
       "tags": ["prototype-pollution"]
     },
     {
+      "id": "DUY-NG-003",
+      "title": "SSRF: HttpClient isteğinde dinamik URL",
+      "cwe": "CWE-918",
+      "cwe_title": "Server-Side Request Forgery (SSRF)",
+      "severity": "high",
+      "category": "ssrf",
+      "confidence": "medium",
+      "query": "(call_expression function: (member_expression property: (property_identifier) @prop) arguments: (arguments) @args) @node",
+      "predicates": [
+        {
+          "on": "@prop",
+          "kind": "text_matches",
+          "pattern": "^(?:get|post|put|patch|delete|request|head|options|jsonp)$"
+        },
+        {
+          "on": "@node",
+          "kind": "text_matches",
+          "pattern": "http(?:Client)?\\s*\\.\\s*(?:get|post|put|patch|delete|request|head|options|jsonp)\\s*[<(]"
+        },
+        {
+          "on": "@args",
+          "kind": "text_matches",
+          "pattern": "^\\(\\s*(?:`[^`]*\\$\\{|[\"'][^\"']*[\"']\\s*\\+|[A-Za-z_$][\\w$.]*\\s*(?:\\+|[,)]))"
+        }
+      ],
+      "message": "HttpClient isteğinin URL'si değişken, birleştirme veya şablon interpolasyonuyla kuruluyor; kullanıcı girdisi doğrulanmadan adres olarak kullanılırsa SSRF oluşur.",
+      "why": "İstemci tarafında bile dinamik URL kurulumu, girdinin doğrulanmadan API/başka bir kökene yönlendirilmesine yol açar; aynı desen sunucu tarafına taşındığında iç ağlara istek (SSRF) mümkün olur (CWE-918).",
+      "fix_guidance": {
+        "summary": "İstek adresini sabit bir taban URL ile izin verilen yol/kimlik listesinden kurun; kullanıcı girdisini yalnız doğrulanmış parametre olarak ekleyin.",
+        "steps": [
+          "Kullanıcı girdisini doğrudan URL'ye eklemeyin; izin verilen yol parçaları için allowlist kullanın.",
+          "Yol/sorgu parametrelerini URL bileşeni olarak kodlayın (encodeURIComponent / HttpParams).",
+          "Tam URL gerekiyorsa hedef kökeni (origin) sabit bir allowlist ile doğrulayın."
+        ],
+        "safe_example": "return this.http.get<Order[]>('/api/orders', { params: new HttpParams().set('id', id) });"
+      },
+      "references": [
+        "https://owasp.org/www-community/attacks/Server_Side_Request_Forgery"
+      ],
+      "tags": ["ssrf"]
+    },
+    {
       "id": "DUY-NG-004",
       "title": "Dinamik kod çalıştırma: eval / new Function",
       "cwe": "CWE-95",
@@ -121,6 +163,51 @@
         "https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/eval"
       ],
       "tags": ["code-injection", "eval"]
+    },
+    {
+      "id": "DUY-NG-005",
+      "title": "Hassas veri localStorage/sessionStorage içinde saklanıyor",
+      "cwe": "CWE-922",
+      "cwe_title": "Insecure Storage of Sensitive Information",
+      "severity": "high",
+      "category": "insecure_storage",
+      "confidence": "high",
+      "query": [
+        "(call_expression function: (member_expression object: (identifier) @obj property: (property_identifier) @prop) arguments: (arguments) @args) @node",
+        "(call_expression function: (member_expression object: (member_expression) @obj property: (property_identifier) @prop) arguments: (arguments) @args) @node"
+      ],
+      "predicates": [
+        {
+          "on": "@obj",
+          "kind": "text_matches",
+          "pattern": "^(?:localStorage|sessionStorage|window\\.localStorage|window\\.sessionStorage)$"
+        },
+        {
+          "on": "@prop",
+          "kind": "text_matches",
+          "pattern": "^setItem$"
+        },
+        {
+          "on": "@args",
+          "kind": "text_matches",
+          "pattern": "(?i)^\\(\\s*[\"'][^\"']*(?:token|jwt|auth|password|passwd|pwd|secret|session|credential|api[_-]?key)[^\"']*[\"']"
+        }
+      ],
+      "message": "Belirteç, parola veya oturum bilgisi localStorage/sessionStorage içine yazılıyor (setItem ile hassas anahtar).",
+      "why": "Web Storage, aynı kökendeki herhangi bir XSS ile okunabilir ve kalıcıdır; oturum belirteçlerinin burada tutulması çalınmayı kolaylaştırır (CWE-922).",
+      "fix_guidance": {
+        "summary": "Oturum belirteçlerini Web Storage yerine HttpOnly + Secure + SameSite çerezlerinde veya bellekte (kısa ömürlü erişim belirteci) tutun.",
+        "steps": [
+          "localStorage/sessionStorage.setItem çağrısını kaldırın.",
+          "Yenileme belirtecini HttpOnly, Secure, SameSite çerezinde saklayın; erişim belirtecini yalnız bellekte tutun.",
+          "Mevcut belirteçleri iptal edin ve depodaki değerleri temizleyin."
+        ],
+        "safe_example": "this.http.post('/api/auth/login', creds); // server sets HttpOnly Secure SameSite cookie"
+      },
+      "references": [
+        "https://cheatsheetseries.owasp.org/cheatsheets/HTML5_Security_Cheat_Sheet.html#local-storage"
+      ],
+      "tags": ["storage", "token"]
     }
   ]
 }

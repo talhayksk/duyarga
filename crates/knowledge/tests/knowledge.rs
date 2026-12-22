@@ -23,16 +23,27 @@ fn seed_packs_parse_and_carry_the_expected_rules() {
     let angular = packs.iter().find(|p| p.pack_id == "angular_ts").unwrap();
     assert_eq!(dotnet.language, "csharp");
     assert_eq!(angular.language, "typescript");
-    assert_eq!(dotnet.version, "2026.12.1");
-    assert_eq!(angular.version, "2026.12.1");
+    assert_eq!(dotnet.version, "2026.12.2");
+    assert_eq!(angular.version, "2026.12.2");
 
     let dotnet_ids: Vec<&str> = dotnet.rules.iter().map(|r| r.id.as_str()).collect();
-    for expected in ["DUY-NET-001", "DUY-NET-002", "DUY-NET-003", "DUY-NET-006"] {
+    for expected in [
+        "DUY-NET-001", "DUY-NET-002", "DUY-NET-003", "DUY-NET-004", "DUY-NET-005", "DUY-NET-006",
+    ] {
         assert!(dotnet_ids.contains(&expected), "missing {expected} in {dotnet_ids:?}");
     }
     let angular_ids: Vec<&str> = angular.rules.iter().map(|r| r.id.as_str()).collect();
-    for expected in ["DUY-NG-001", "DUY-NG-002", "DUY-NG-004"] {
+    for expected in ["DUY-NG-001", "DUY-NG-002", "DUY-NG-003", "DUY-NG-004", "DUY-NG-005"] {
         assert!(angular_ids.contains(&expected), "missing {expected} in {angular_ids:?}");
+    }
+    // code rules must carry CWE + deterministic fix guidance with a safe example + references
+    for pack in [dotnet, angular] {
+        for rule in pack.rules.iter().filter(|r| r.class == RuleClass::Code) {
+            assert!(rule.fix_guidance.safe_example.as_deref().map(|s| !s.trim().is_empty()).unwrap_or(false),
+                "{} lacks fix_guidance.safe_example", rule.id);
+            assert!(!rule.references.is_empty(), "{} lacks references", rule.id);
+            assert!(!rule.why.as_deref().unwrap_or("").trim().is_empty(), "{} lacks why", rule.id);
+        }
     }
     let secret_ids: Vec<&str> = dotnet
         .rules
@@ -326,7 +337,7 @@ fn open_seed_kb() -> (Kb, PathBuf) {
 fn seed_kb_metadata_and_counts() {
     let (kb, _path) = open_seed_kb();
     let meta = kb.meta();
-    assert_eq!(meta.schema_version, 1);
+    assert_eq!(meta.schema_version, 2);
     assert_eq!(meta.version, "2026.12.21");
     assert_eq!(meta.ecosystems, vec!["NuGet".to_string(), "npm".to_string()]);
     assert_eq!(meta.counts.advisories, 2);

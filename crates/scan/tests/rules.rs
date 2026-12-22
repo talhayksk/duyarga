@@ -9,6 +9,8 @@ use duyarga_knowledge::seed::parse_seed_rulepacks;
 use duyarga_scan::rules::secrets::{is_placeholder, mask_secret, shannon_entropy};
 use duyarga_scan::rules::{RuleEngine, RuleHit, SecretHit};
 use duyarga_scan::walk::FileLang;
+use std::fs;
+use std::path::Path;
 
 fn engine() -> RuleEngine {
     let packs = parse_seed_rulepacks().expect("seed packs validate");
@@ -100,11 +102,13 @@ public class OrderController : Controller {
     let negative = r#"
 public class OrderController : Controller {
     [HttpPost]
+    [ValidateAntiForgeryToken]
     public IActionResult Update(int id, [FromBody] OrderUpdateDto dto) {
         if (!ModelState.IsValid) return BadRequest(ModelState);
         return Ok();
     }
 }"#;
+    // The DTO-bound action is not an overposting hit (the POST has its antiforgery token).
     assert!(e.scan_code(&FileLang::CSharp, "OrderController.cs", negative).is_empty());
 }
 
@@ -535,4 +539,222 @@ fn redaction_masks_every_secret_and_partial_pem_blocks() {
     // ordinary code is untouched
     let code = "public IActionResult Get(int id) { return Ok(id); }";
     assert_eq!(e.redact(code), code);
+}
+
+// ---------------------------------------------------------------------------
+// Round 2 (#03): DUY-NET-004 / DUY-NET-005
+// ---------------------------------------------------------------------------
+
+#[test]
+fn net004_hardcoded_crypto_key_positive_and_negative() {
+    let e = engine();
+    let positive = r#"
+using System.Security.Cryptography;
+using System.Text;
+class Store {
+    byte[] Make() {
+        using var aes = Aes.Create();
+        aes.Key = Encoding.UTF8.GetBytes("0123456789abcdef0123456789abcdef");
+        aes.IV = new byte[] { 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16 };
+        return aes.Key;
+    }
+    Rfc2898DeriveBytes Derive() => new Rfc2898DeriveBytes("hardcoded-pass", new byte[] { 1, 2, 3, 4 });
+}"#;
+    let hits = e.scan_code(&FileLang::CSharp, "Store.cs", positive);
+    assert_eq!(
+        rule_ids(&hits),
+        vec!["DUY-NET-004", "DUY-NET-004", "DUY-NET-004"]
+    );
+    let lines: Vec<u32> = hits.iter().map(|h| h.start_line).collect();
+    assert_eq!(lines, vec![7, 8, 11]);
+    for hit in &hits {
+        assert_eq!(hit.rule.rule.cwe, "CWE-321");
+        assert_eq!(hit.rule.rule.severity, Severity::High);
+        assert_eq!(hit.rule.rule.category, "hardcoded_crypto_key");
+        assert!(hit.rule.rule.fix_guidance.safe_example.is_some());
+    }
+
+    let negative = r#"
+using System.Security.Cryptography;
+using System.Text;
+class SafeStore {
+    byte[] Make(string fromConfig, byte[] fromVault) {
+        using var aes = Aes.Create();
+        aes.Key = Convert.FromBase64String(fromConfig);
+        aes.IV = RandomNumberGenerator.GetBytes(16);
+        var derived = new Rfc2898DeriveBytes(fromVault, RandomNumberGenerator.GetBytes(16));
+        return RandomNumberGenerator.GetBytes(32);
+    }
+}"#;
+    assert!(
+        e.scan_code(&FileLang::CSharp, "SafeStore.cs", negative).is_empty(),
+        "keys coming from configuration/vault/random must not be flagged"
+    );
+    // encryption APIs alone (no hard-coded key material) are not this rule
+    let only_api = "class A { void M() { using var aes = Aes.Create(); aes.GenerateKey(); } }";
+    assert!(e.scan_code(&FileLang::CSharp, "A.cs", only_api).is_empty());
+}
+
+#[test]
+fn net005_csrf_post_without_antiforgery_token_positive_and_negative() {
+    let e = engine();
+    let positive = r#"
+using Microsoft.AspNetCore.Mvc;
+public class OrdersController : Controller {
+    [HttpPost]
+    public IActionResult Delete(int id) => Ok(id);
+
+    [HttpPost("cancel/{id}")]
+    public IActionResult Cancel(int id) => Ok(id);
+
+    [HttpPost, Route("archive")]
+    public IActionResult Archive(int id) => Ok(id);
+}"#;
+    let hits = e.scan_code(&FileLang::CSharp, "OrdersController.cs", positive);
+    assert_eq!(
+        rule_ids(&hits),
+        vec!["DUY-NET-005", "DUY-NET-005", "DUY-NET-005"]
+    );
+    let lines: Vec<u32> = hits.iter().map(|h| h.start_line).collect();
+    // the method_declaration node starts at its attribute line ([HttpPost])
+    assert_eq!(lines, vec![4, 7, 10]);
+    for hit in &hits {
+        assert_eq!(hit.rule.rule.cwe, "CWE-352");
+        assert_eq!(hit.rule.rule.severity, Severity::Medium);
+        assert_eq!(hit.rule.rule.confidence, Confidence::Medium);
+    }
+
+    let negative = r#"
+using Microsoft.AspNetCore.Mvc;
+public class SafeController : Controller {
+    [HttpPost]
+    [ValidateAntiForgeryToken]
+    public IActionResult Delete(int id) => Ok(id);
+
+    [HttpPost]
+    [AutoValidateAntiforgeryToken]
+    public IActionResult Cancel(int id) => Ok(id);
+
+    [HttpGet]
+    public IActionResult Index() => View();
+
+    public IActionResult Helper() => Ok();
+}"#;
+    assert!(e.scan_code(&FileLang::CSharp, "SafeController.cs", negative).is_empty());
+}
+
+// ---------------------------------------------------------------------------
+// Round 2 (#04): DUY-NG-003 / DUY-NG-005
+// ---------------------------------------------------------------------------
+
+#[test]
+fn ng003_ssrf_dynamic_http_client_url_positive_and_negative() {
+    let e = engine();
+    let positive = r#"
+export class OrdersService {
+  constructor(private readonly http: HttpClient) {}
+  load(path: string) {
+    return this.http.get(path);
+  }
+  byTemplate(id: string) {
+    return this.http.get(`/api/orders/${id}`);
+  }
+  byConcat(id: string) {
+    return this.http.delete('/api/orders/' + id);
+  }
+  viaBase(base: string) {
+    return this.httpClient.post(base + '/orders', {});
+  }
+}"#;
+    let hits = e.scan_code(&FileLang::TypeScript, "orders.service.ts", positive);
+    assert_eq!(rule_ids(&hits).len(), 4);
+    assert!(hits.iter().all(|h| h.rule.rule.id == "DUY-NG-003"));
+    let lines: Vec<u32> = hits.iter().map(|h| h.start_line).collect();
+    assert_eq!(lines, vec![5, 8, 11, 14]);
+    for hit in &hits {
+        assert_eq!(hit.rule.rule.cwe, "CWE-918");
+        assert_eq!(hit.rule.rule.severity, Severity::High);
+        assert_eq!(hit.rule.rule.confidence, Confidence::Medium);
+    }
+
+    let negative = r#"
+export class SafeService {
+  constructor(private readonly http: HttpClient, private readonly cache: Cache) {}
+  list() {
+    return this.http.get('/api/orders');
+  }
+  one() {
+    return this.http.get<Order[]>('/api/orders/current');
+  }
+  cached(key: string) {
+    return this.cache.get(key);
+  }
+  stored(id: string) {
+    return this.store.get(id);
+  }
+}"#;
+    assert!(
+        e.scan_code(&FileLang::TypeScript, "safe.service.ts", negative).is_empty(),
+        "literal URLs and non-HTTP clients must not be flagged"
+    );
+}
+
+#[test]
+fn ng005_insecure_web_storage_positive_and_negative() {
+    let e = engine();
+    let positive = r#"
+export class AuthStore {
+  remember(token: string, password: string) {
+    localStorage.setItem('token', token);
+    sessionStorage.setItem("user_password", password);
+    window.localStorage.setItem('jwt', token);
+    localStorage.setItem('api_key', token);
+  }
+}"#;
+    let hits = e.scan_code(&FileLang::TypeScript, "auth.store.ts", positive);
+    assert_eq!(rule_ids(&hits).len(), 4);
+    assert!(hits.iter().all(|h| h.rule.rule.id == "DUY-NG-005"));
+    let lines: Vec<u32> = hits.iter().map(|h| h.start_line).collect();
+    assert_eq!(lines, vec![4, 5, 6, 7]);
+    for hit in &hits {
+        assert_eq!(hit.rule.rule.cwe, "CWE-922");
+        assert_eq!(hit.rule.rule.severity, Severity::High);
+        assert_eq!(hit.rule.rule.confidence, Confidence::High);
+    }
+
+    let negative = r#"
+export class SafeStore {
+  theme(theme: string) {
+    localStorage.setItem('theme', theme);
+    sessionStorage.setItem('ui.locale', 'tr');
+    window.localStorage.setItem('lastVisited', '/dashboard');
+  }
+  readToken() {
+    return sessionStorage.getItem('token');
+  }
+  otherStorage(token: string) {
+    this.storage.setItem('token', token);
+  }
+}"#;
+    assert!(
+        e.scan_code(&FileLang::TypeScript, "safe.store.ts", negative).is_empty(),
+        "non-sensitive keys, reads and non-web storage must not be flagged"
+    );
+}
+
+#[test]
+fn round2_fixtures_trigger_exactly_the_new_rules() {
+    let e = engine();
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures");
+
+    let cs = fs::read_to_string(fixtures.join("rules-dotnet/Vulnerable.cs")).unwrap();
+    let hits = e.scan_code(&FileLang::CSharp, "Vulnerable.cs", &cs);
+    assert_eq!(rule_ids(&hits), vec!["DUY-NET-004", "DUY-NET-005"]);
+
+    let ts = fs::read_to_string(fixtures.join("rules-angular/vulnerable.component.ts")).unwrap();
+    let hits = e.scan_code(&FileLang::TypeScript, "vulnerable.component.ts", &ts);
+    assert_eq!(
+        rule_ids(&hits),
+        vec!["DUY-NG-003", "DUY-NG-003", "DUY-NG-005"]
+    );
 }

@@ -44,15 +44,28 @@ fn main() {
         .setup(|app| {
             let data_dir = app.path().app_data_dir()?;
             let sink = Arc::new(ShellSink::new());
-            let engine = Engine::open(&data_dir, sink.clone()).map_err(|e| -> Box<dyn std::error::Error> {
-                format!("core init failed: {e}").into()
-            })?;
+            let engine = Arc::new(
+                Engine::open(&data_dir, sink.clone()).map_err(|e| -> Box<dyn std::error::Error> {
+                    format!("core init failed: {e}").into()
+                })?,
+            );
             // Events emitted after this point are pushed to the WebView on `duyarga://event`.
             sink.attach(app.handle().clone());
-            app.manage(AppState {
-                engine: Arc::new(engine),
-                sink,
-            });
+            // Background KB/rule-pack update scheduler (#05): wakes once a minute;
+            // the engine decides whether the 10-minute initial delay / 24-hour
+            // interval is due, whether privacy consent has been granted and which
+            // auto-update settings are enabled. It never blocks the IPC path.
+            let scheduler_engine = engine.clone();
+            std::thread::Builder::new()
+                .name("duyarga-kb-scheduler".into())
+                .spawn(move || loop {
+                    std::thread::sleep(std::time::Duration::from_secs(60));
+                    let _ = scheduler_engine.auto_update_tick_now();
+                })
+                .map_err(|e| -> Box<dyn std::error::Error> {
+                    format!("scheduler init failed: {e}").into()
+                })?;
+            app.manage(AppState { engine, sink });
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![ipc])

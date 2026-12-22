@@ -7,18 +7,18 @@ import { Tab, TabList, TabPanel, Tabs } from 'react-aria-components';
 import { useNavigate } from 'react-router-dom';
 import type { ScanSummary } from '../../ipc/contract';
 import {
+  buildKbCardModel,
   formatLastScanLine,
-  kbCardLine,
-  rulePackLine,
-  rulePackViews,
   type ShellData,
 } from '../../ipc/adapters';
 import { useStartScan } from '../../app/queries';
 import { useOffline } from '../../app/useOffline';
 import { UNSUPPORTED_SCAN_MESSAGE } from '../../domain/modules';
 import { useAppStore } from '../../state/appStore';
+import { useKbStore } from '../../state/kbStore';
 import { Button } from '../../components/Button';
 import { EmptyState } from '../../components/Feedback';
+import { KbCardContent } from '../../components/KbCardContent';
 import { ScreenTitle } from '../../components/ScreenTitle';
 import styles from '../screens.module.css';
 
@@ -27,12 +27,14 @@ export function SecurityScreen({ shell }: { shell: ShellData }) {
   const offline = useOffline();
   const setReportTarget = useAppStore((s) => s.setReportTarget);
   const scanNotice = useAppStore((s) => s.scanNotice);
+  const kbPhase = useKbStore((s) => s.phase);
+  const kbErrorCode = useKbStore((s) => s.errorCode);
   const { start } = useStartScan();
 
   const unsupported = shell.activeWorkspace?.kind === 'unsupported';
   const lastScan: ScanSummary | null = shell.lastScan;
   const kb = shell.kb;
-  const rulePacks = rulePackLine(rulePackViews(kb));
+  const kbCard = buildKbCardModel(kb, { phase: kbPhase, errorCode: kbErrorCode }, offline);
 
   function openReport(scan: ScanSummary) {
     setReportTarget({ scanId: scan.scan_id, sessionId: scan.session_id });
@@ -108,16 +110,15 @@ export function SecurityScreen({ shell }: { shell: ShellData }) {
               <h2 id="kb-card-title" className={styles.cardTitle}>
                 Bilgi tabanı
               </h2>
-              <p>{kbCardLine(kb)}</p>
-              <p>{rulePacks}</p>
-              {offline ? (
-                <p className={styles.muted}>
-                  Çevrimdışı: son kayıtlı bilgi tabanı ({kb.active_version}) kullanılacak.
-                </p>
-              ) : null}
+              <KbCardContent model={kbCard} />
               <p className={styles.muted}>
                 Pasif tarama hiçbir ağ isteği göndermez; AI anahtarı olmadan çalışır.
               </p>
+              <div className={styles.consentActions}>
+                <Button variant="link" small onClick={() => navigate('/settings/kb')}>
+                  Bilgi tabanını yönet
+                </Button>
+              </div>
             </section>
           </div>
         </TabPanel>

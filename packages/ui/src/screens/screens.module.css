@@ -738,6 +738,71 @@
   list-style: decimal;
 }
 
+/* ---------- Settings area (E-06, E-08) ---------- */
+.settingsTabs {
+  display: flex;
+  gap: var(--space-1);
+  border-bottom: 1px solid var(--color-border);
+  overflow-x: auto;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.settingsTab {
+  min-height: var(--target-min);
+  padding: var(--space-2) var(--space-4);
+  border: 1px solid transparent;
+  border-bottom: none;
+  border-radius: var(--radius-md) var(--radius-md) 0 0;
+  background: transparent;
+  color: var(--color-ink);
+  text-decoration: none;
+  font-weight: 500;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  white-space: nowrap;
+}
+
+.settingsTab:hover {
+  background: var(--color-mist);
+}
+
+.settingsTabActive {
+  background: var(--color-white);
+  border-color: var(--color-border);
+  border-bottom: 1px solid var(--color-white);
+  margin-bottom: -1px;
+  font-weight: 600;
+}
+
+.settingsTabDisabled {
+  color: var(--color-text-secondary);
+  border: 1px dashed var(--color-border);
+  border-bottom: none;
+  cursor: not-allowed;
+}
+
+.switchRow {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  min-height: var(--target-min);
+}
+
+.checkbox {
+  width: 22px;
+  height: 22px;
+  accent-color: var(--color-ink);
+  flex: none;
+  cursor: pointer;
+}
+
+.checkbox:disabled {
+  cursor: not-allowed;
+}
+
 /* ---------- Responsive (UX §7) ---------- */
 @media (max-width: 1199px) {
   .shell {

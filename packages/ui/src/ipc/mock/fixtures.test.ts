@@ -54,9 +54,11 @@ describe('mock fixtures sanity (BE-shaped)', () => {
     expect(kb.active_version).toBe('2026.12.21');
     expect(kb.source_label).toBe(KB_SOURCE_LABEL);
     expect(kb.rule_packs.map((p) => `${p.pack_id}@${p.version}`)).toEqual([
-      'angular_ts@2026.12.1',
-      'dotnet_csharp@2026.12.1',
+      'angular_ts@2026.12.2',
+      'dotnet_csharp@2026.12.2',
     ]);
+    expect(kb.rule_packs.map((p) => p.rule_count)).toEqual([5, 14]);
+    expect(kb.counts).toEqual({ advisories: 2, kev: 0, epss: 1 });
     expect(appInfo().app_version).toBe(APP_VERSION);
     expect(appInfo().app_version).toBe('0.1.0');
     expect(DEFAULT_SETTINGS.telemetry_enabled).toBe(false);

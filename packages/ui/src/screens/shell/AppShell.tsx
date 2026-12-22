@@ -6,14 +6,16 @@
 import { useCallback, useEffect, useState } from 'react';
 import { NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
 import type { ShellData } from '../../ipc/adapters';
-import { errorMessage } from '../../ipc/adapters';
+import { errorMessage, kbErrorHeadline } from '../../ipc/adapters';
 import { useIpc } from '../../app/ipcContext';
 import { useOffline } from '../../app/useOffline';
 import { deriveScanProgress } from '../../domain/scanProgress';
 import { useAppStore } from '../../state/appStore';
+import { useKbStore } from '../../state/kbStore';
 import { AiKeyLink } from '../../components/AiKeyLink';
 import { BrandLockup } from '../../components/Brand';
 import { Button } from '../../components/Button';
+import { KbErrorBanner } from '../../components/KbErrorBanner';
 import { cx } from '../../components/cx';
 import styles from '../screens.module.css';
 
@@ -34,7 +36,17 @@ export function AppShell({ shell }: { shell: ShellData }) {
   const offline = useOffline();
   const activeScan = useAppStore((s) => s.activeScan);
   const setAnnouncement = useAppStore((s) => s.setAnnouncement);
+  const kbPhase = useKbStore((s) => s.phase);
+  const kbErrorCode = useKbStore((s) => s.errorCode);
+  const kbActiveVersion = useKbStore((s) => s.activeVersion);
+  const hydrateKbStatus = useKbStore((s) => s.hydrateFromStatus);
   const [menuOpen, setMenuOpen] = useState(false);
+
+  // Seed the KB runtime (banner, status bar, B-31 cards) from the persisted
+  // `kb.status` runtime fields on boot; live events take over afterwards.
+  useEffect(() => {
+    hydrateKbStatus(shell.kb);
+  }, [hydrateKbStatus, shell.kb]);
 
   const running =
     activeScan !== null && (activeScan.status === 'starting' || activeScan.status === 'running');
@@ -90,7 +102,13 @@ export function AppShell({ shell }: { shell: ShellData }) {
     document.getElementById('main')?.focus();
   }
 
-  const kbText = `Bilgi tabanı ${shell.kb.active_version}`;
+  const kbVersion = kbActiveVersion ?? shell.kb.active_version;
+  const kbFailed = (kbPhase === 'failed' || kbPhase === 'offline') && kbErrorCode !== null;
+  const kbText = kbFailed
+    ? kbErrorHeadline(kbVersion)
+    : kbPhase === 'updating'
+      ? 'Bilgi tabanı güncelleniyor…'
+      : `Bilgi tabanı ${kbVersion}`;
 
   return (
     <div className={styles.shell}>
@@ -202,6 +220,8 @@ export function AppShell({ shell }: { shell: ShellData }) {
             ) : null}
           </div>
         </header>
+
+        <KbErrorBanner version={kbVersion} />
 
         <main id="main" tabIndex={-1} className={styles.content}>
           <Outlet />
