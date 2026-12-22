@@ -1,0 +1,59 @@
+{
+  "note": "Cross-layer contract fixture for #05 (E-08 Bilgi tabanı): request shapes the UI sends on /settings/kb (boot, toggle auto_update_kb, Denetle, Şimdi güncelle) and the core must accept. Both packages/ui/src/qa-r2.cross-layer.test.tsx (FE emits these) and crates/core/tests/qa_r2_cross_layer.rs (BE accepts these and returns expectKeys) consume this file.",
+  "steps": [
+    {
+      "step": "bootstrap",
+      "method": "app.bootstrap",
+      "params": {},
+      "expectKeys": ["app", "consent_required", "privacy_consent", "active_workspace", "kb", "ai", "d", "privacy_text_id", "privacy_text_version"]
+    },
+    {
+      "step": "settings-get",
+      "method": "settings.get",
+      "params": {},
+      "expectKeys": ["values"]
+    },
+    {
+      "step": "scan-list",
+      "method": "scan.list",
+      "params": { "limit": 50 },
+      "expectKeys": ["items", "next_cursor"]
+    },
+    {
+      "step": "kb-status",
+      "method": "kb.status",
+      "params": {},
+      "expectKeys": ["active_version", "built_at", "origin", "signature_status", "source_label", "ecosystems", "counts", "rule_packs", "state", "update_available", "last_checked_at", "last_success_at", "last_error_code"]
+    },
+    {
+      "step": "kb-history",
+      "method": "kb.history",
+      "params": { "limit": 10 },
+      "expectKeys": ["items"]
+    },
+    {
+      "step": "settings-set-auto-off",
+      "method": "settings.set",
+      "params": { "key": "auto_update_kb", "value": false },
+      "expectKeys": ["key", "value", "updated_at"]
+    },
+    {
+      "step": "kb-check-now",
+      "method": "kb.checkNow",
+      "params": {},
+      "expectKeys": ["checked_at", "active_version", "available_version", "kb_update_available", "rules_update_available", "newer_rule_packs"]
+    },
+    {
+      "step": "settings-set-auto-on",
+      "method": "settings.set",
+      "params": { "key": "auto_update_kb", "value": true },
+      "expectKeys": ["key", "value", "updated_at"]
+    },
+    {
+      "step": "kb-update-now",
+      "method": "kb.updateNow",
+      "params": {},
+      "expectKeys": ["updated", "kb_updated", "rules_updated", "previous_version", "status"]
+    }
+  ]
+}
