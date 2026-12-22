@@ -388,7 +388,12 @@ fn masking_follows_the_4_plus_8_plus_4_rule() {
     assert_eq!(mask_secret("AKIAZ7Q2M4X9T8K3L5P6"), "AKIA••••••••L5P6");
     assert_eq!(mask_secret("Sup3rS3cret!Pass"), "Sup3••••••••Pass");
     assert_eq!(mask_secret("abcdefgh"), "••••••••", "short secrets are fully masked");
-    assert_eq!(mask_secret("abcdefghi"), "abcd••••••••fghi");
+    // 4 + 8 + 4 on a value shorter than 16 characters would reveal most of it
+    // (9 characters: first 4 + last 4 = 8 of 9); those lengths are fully masked.
+    assert_eq!(mask_secret("abcdefghi"), "••••••••", "9 characters are fully masked");
+    assert_eq!(mask_secret("abcdefghijkl"), "••••••••", "12 characters are fully masked");
+    assert_eq!(mask_secret("abcdefghijklmno"), "••••••••", "15 characters are fully masked");
+    assert_eq!(mask_secret("abcdefghijklmnop"), "abcd••••••••mnop", "16 characters use 4 + 8 + 4");
     assert_eq!(mask_secret("line1\nline2\nline3"), "••••••••", "multi-line blocks are fully masked");
 }
 

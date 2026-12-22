@@ -22,6 +22,30 @@ struct GitInfo {
     default_branch: Option<String>,
 }
 
+/// Removes credentials embedded in a URL authority
+/// (`https://user:token@host/path` -> `https://host/path`). `.git/config` is
+/// untrusted workspace content; a remote URL's userinfo (PAT / x-access-token
+/// clones) must never be stored, reported to the UI or written into findings.
+fn sanitize_remote_url(url: &str) -> String {
+    let Some(scheme_end) = url.find("://") else {
+        return url.to_string();
+    };
+    let authority_start = scheme_end + 3;
+    let authority_end = url[authority_start..]
+        .find('/')
+        .map(|i| authority_start + i)
+        .unwrap_or(url.len());
+    match url[authority_start..authority_end].rfind('@') {
+        Some(at) => {
+            let mut out = String::with_capacity(url.len());
+            out.push_str(&url[..authority_start]);
+            out.push_str(&url[authority_start + at + 1..]);
+            out
+        }
+        None => url.to_string(),
+    }
+}
+
 fn read_git_info(root: &Path) -> GitInfo {
     let git = root.join(".git");
     let Ok(meta) = fs::metadata(&git) else {
@@ -46,7 +70,7 @@ fn read_git_info(root: &Path) -> GitInfo {
             if in_origin {
                 if let Some((key, value)) = line.split_once('=') {
                     if key.trim().eq_ignore_ascii_case("url") {
-                        let url = value.trim().to_string();
+                        let url = sanitize_remote_url(value.trim());
                         if !url.is_empty() {
                             info.provider = Some(
                                 if url.to_ascii_lowercase().contains("github.com") {

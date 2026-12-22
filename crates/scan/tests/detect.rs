@@ -309,6 +309,42 @@ fn non_github_remote_is_reported_as_other() {
 }
 
 #[test]
+fn git_remote_url_credentials_are_stripped_before_reporting() {
+    // `.git/config` is untrusted workspace content: a remote URL with an embedded
+    // token/credentials (common in CI clones) must not be returned or persisted.
+    let ws = TempWorkspace::new("git-creds");
+    ws.write(
+        "App.csproj",
+        r#"<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net10.0</TargetFramework></PropertyGroup></Project>"#,
+    );
+    ws.write(
+        ".git/config",
+        "[remote \"origin\"]\n\turl = https://x-access-token:fake-token-value@github.com/acme/app.git\n",
+    );
+    let d = detect(ws.path()).unwrap();
+    assert_eq!(
+        d.git_remote_url.as_deref(),
+        Some("https://github.com/acme/app.git"),
+        "userinfo must be stripped from the reported remote URL"
+    );
+    assert_eq!(d.git_remote_provider.as_deref(), Some("github"));
+    assert_eq!(d.modules.c.detail.as_deref(), Some("acme/app"));
+
+    let ssh = TempWorkspace::new("git-ssh");
+    ws.write(
+        "App.csproj",
+        r#"<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net10.0</TargetFramework></PropertyGroup></Project>"#,
+    );
+    ssh.write(".git/config", "[remote \"origin\"]\n\turl = git@github.com:acme/app.git\n");
+    let d = detect(ssh.path()).unwrap();
+    assert_eq!(
+        d.git_remote_url.as_deref(),
+        Some("git@github.com:acme/app.git"),
+        "scp-like SSH remotes carry no URL userinfo and stay unchanged"
+    );
+}
+
+#[test]
 fn unreadable_roots_produce_typed_errors() {
     let missing = std::env::temp_dir().join("duyarga-definitely-missing-dir-xyz");
     let err = detect(&missing).unwrap_err();

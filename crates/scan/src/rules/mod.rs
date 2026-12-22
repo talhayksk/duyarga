@@ -383,7 +383,8 @@ impl RuleEngine {
         })
     }
 
-    /// Redacts all known secret patterns in `text` (first 4 + •••••••• + last 4).
+    /// Redacts all known secret patterns in `text` (first 4 + •••••••• + last 4;
+    /// values shorter than 16 characters are masked completely).
     pub fn redact(&self, text: &str) -> String {
         redact_with(&self.secret_rules, text)
     }

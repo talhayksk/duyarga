@@ -1,8 +1,14 @@
 //! Secret value helpers: Shannon entropy, placeholder allowlist, 4+8+4 masking
-//! and the redaction filter applied to every snippet before it is stored or
-//! emitted. Raw secret values are never returned from this module.
+//! (values shorter than 16 characters are fully masked) and the redaction
+//! filter applied to every snippet before it is stored or emitted. Raw secret
+//! values are never returned from this module.
 
 use super::CompiledSecretRule;
+
+/// Secrets shorter than this are masked completely instead of 4 + mask + 4:
+/// revealing the first 4 and last 4 characters of a 9..15 character value
+/// would expose most of the secret.
+pub const MIN_PARTIAL_MASK_LEN: usize = 16;
 
 /// Substrings (lowercase) that mark an obviously non-secret placeholder value.
 pub const PLACEHOLDER_SUBSTRINGS: &[&str] = &[
@@ -88,14 +94,15 @@ pub fn shannon_entropy(value: &str) -> f64 {
 }
 
 /// Masks a secret: first 4 characters + `••••••••` + last 4 characters.
-/// Values of 8 characters or fewer, and multi-line blocks (PEM), are masked
-/// completely so that the mask never reveals most of a short secret.
+/// Values shorter than 16 characters, and multi-line blocks (PEM), are masked
+/// completely: with 4 + 8 + 4 a 9..15 character secret would expose most of its
+/// characters (first 4 + last 4 of 9 = 8 of 9 visible).
 pub fn mask_secret(value: &str) -> String {
     if value.contains('\n') || value.contains('\r') {
         return "••••••••".to_string();
     }
     let chars: Vec<char> = value.chars().collect();
-    if chars.len() <= 8 {
+    if chars.len() < MIN_PARTIAL_MASK_LEN {
         return "••••••••".to_string();
     }
     let first: String = chars[..4].iter().collect();

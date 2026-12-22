@@ -308,7 +308,13 @@ fn range_matching_semantics() {
 // ---------------------------------------------------------------------------
 
 fn open_seed_kb() -> (Kb, PathBuf) {
-    let dir = std::env::temp_dir().join(format!("duyarga-kb-test-{}", std::process::id()));
+    // Each call gets its own file: the seed tests run in parallel threads and
+    // used to rewrite one shared temp path while another test had it open
+    // (Windows error 1224 / intermittent failures).
+    use std::sync::atomic::{AtomicU32, Ordering};
+    static SEQ: AtomicU32 = AtomicU32::new(0);
+    let n = SEQ.fetch_add(1, Ordering::SeqCst);
+    let dir = std::env::temp_dir().join(format!("duyarga-kb-test-{}-{n}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("kb.db");
     std::fs::write(&path, KB_SEED_BYTES).unwrap();
