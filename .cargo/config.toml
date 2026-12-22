@@ -1,25 +1,23 @@
-# Local Windows build environment for the Rust workspace.
+# Repository-wide Cargo environment for the Rust workspace.
 #
-# Why this file exists: on the build machine the default rustup toolchain is
-# `stable-x86_64-pc-windows-gnu`, but there is no MinGW C compiler or dlltool
-# installed, so C sources (bundled SQLite, tree-sitter grammars) cannot be
-# compiled and crates using raw-dylib cannot be linked. The MSVC toolchain plus
-# the VS 2019 Build Tools C++ compiler installed on this machine can build them.
+# The MSVC compiler/linker environment (INCLUDE, LIB, CC, AR) is deliberately
+# NOT set here: those values point at one Visual Studio installation and would
+# be wrong on any other machine or on a GitHub-hosted runner.
 #
-# The values below only supply the MSVC environment that `vcvars64.bat` would
-# set; `[env]` does not override variables that are already defined, so a shell
-# started from a Developer Command Prompt (or any other machine that sets
-# LIB/INCLUDE itself) keeps its own environment.
+# On Windows the C sources (bundled SQLite, tree-sitter grammars) and the
+# raw-dylib crates need the MSVC toolchain and the VS Build Tools environment.
+# Run cargo through scripts/cargo-msvc.cmd, which locates vcvars64.bat, loads
+# the environment and selects stable-x86_64-pc-windows-msvc:
 #
-# Build/test commands: see scripts/cargo-msvc.cmd or the report .team/07-build-be.md
-#   cargo +stable-x86_64-pc-windows-msvc test --workspace
-# On macOS/Linux these absolute Windows paths are ignored by the native linker.
+#   scripts\cargo-msvc.cmd test --workspace
+#   scripts\cargo-msvc.cmd build -p duyarga-app
+#
+# or start a "Developer PowerShell for VS" / "x64 Native Tools Command Prompt"
+# and run `cargo +stable-x86_64-pc-windows-msvc test --workspace` directly.
+# On macOS and Linux the native linker is used; no extra environment is needed.
+# See the Toolchain note in README.md.
 
 [env]
 # ts-rs export target: `cargo test -p duyarga-contract` writes the generated
 # TypeScript wire types into packages/ui/src/generated/ (BE-owned directory).
 TS_RS_EXPORT_DIR = { value = "packages/ui/src/generated", relative = true }
-INCLUDE = "C:\\Program Files (x86)\\Microsoft Visual Studio\\2019\\BuildTools\\VC\\Tools\\MSVC\\14.29.30133\\include;C:\\Program Files (x86)\\Windows Kits\\10\\include\\10.0.19041.0\\ucrt;C:\\Program Files (x86)\\Windows Kits\\10\\include\\10.0.19041.0\\shared;C:\\Program Files (x86)\\Windows Kits\\10\\include\\10.0.19041.0\\um;C:\\Program Files (x86)\\Windows Kits\\10\\include\\10.0.19041.0\\winrt;C:\\Program Files (x86)\\Windows Kits\\10\\include\\10.0.19041.0\\cppwinrt"
-LIB = "C:\\Program Files (x86)\\Microsoft Visual Studio\\2019\\BuildTools\\VC\\Tools\\MSVC\\14.29.30133\\lib\\x64;C:\\Program Files (x86)\\Windows Kits\\10\\lib\\10.0.19041.0\\ucrt\\x64;C:\\Program Files (x86)\\Windows Kits\\10\\lib\\10.0.19041.0\\um\\x64"
-CC_x86_64_pc_windows_msvc = "C:\\Program Files (x86)\\Microsoft Visual Studio\\2019\\BuildTools\\VC\\Tools\\MSVC\\14.29.30133\\bin\\Hostx64\\x64\\cl.exe"
-AR_x86_64_pc_windows_msvc = "C:\\Program Files (x86)\\Microsoft Visual Studio\\2019\\BuildTools\\VC\\Tools\\MSVC\\14.29.30133\\bin\\Hostx64\\x64\\lib.exe"

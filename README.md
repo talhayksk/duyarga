@@ -18,14 +18,14 @@ No AI key and no internet connection are needed at runtime.
 
 ## Build & run
 
-From the repository root (PowerShell):
+From the repository root (PowerShell 7 / Windows PowerShell). On Windows the Rust commands go through `scripts\cargo-msvc.cmd`, which loads the Visual Studio C++ Build Tools environment for you (see [Toolchain note](#toolchain-note)); in a VS Developer PowerShell you can run the same cargo commands with `cargo +stable-x86_64-pc-windows-msvc`:
 
 ```powershell
 cd packages/ui
 npm ci
 npm run build
 cd ../..
-cargo build -p duyarga-app
+scripts\cargo-msvc.cmd build -p duyarga-app
 target\debug\duyarga.exe
 ```
 
@@ -53,29 +53,32 @@ The mock is in memory; the folders do not need to exist on disk, and mock state 
 All commands below were run on 2026-12-22 in this repository; counts are the actual results.
 
 ```powershell
-cargo test --workspace            # Rust: 189 tests passed, 0 failed, 0 ignored
-cargo test -p duyarga-app         # shell: 7 tests (IPC 5 + event bridge 2)
+# Rust (the script loads the MSVC build environment; see Toolchain note)
+scripts\cargo-msvc.cmd test --workspace  # Rust: 189 tests passed, 0 failed, 0 ignored
+scripts\cargo-msvc.cmd test -p duyarga-app  # shell: 7 tests (IPC 5 + event bridge 2)
 cd packages/ui
 npm test                          # UI: 19 test files, 140 tests passed
 npm run typecheck                 # tsc --noEmit, clean
 npm run build                     # tsc --noEmit && vite build (545.78 kB JS / 167.30 kB gzip)
 cd ../..
-cargo run -p kbgen                # rewrites kb/seed/kb.db and kb/seed/manifest.json
+scripts\cargo-msvc.cmd run -p kbgen   # rewrites kb/seed/kb.db and kb/seed/manifest.json
 ```
 
 Notes:
 
-- `cargo test -p duyarga-contract` regenerates the TypeScript wire types into `packages/ui/src/generated/` (71 type files + `index.ts`). Output is deterministic; do not edit that directory by hand.
-- `cargo run -p kbgen` is deterministic. It reports `kb/seed/kb.db (49152 bytes …) — advisories=2 kev=0 epss=1` and updates the checksum in `kb/seed/manifest.json`.
-- `cargo test --workspace` includes `duyarga-app`, so the first run compiles the Tauri shell and takes longer.
+- `scripts\cargo-msvc.cmd test -p duyarga-contract` regenerates the TypeScript wire types into `packages/ui/src/generated/` (71 type files + `index.ts`). Output is deterministic; do not edit that directory by hand.
+- `scripts\cargo-msvc.cmd run -p kbgen` is deterministic. It reports `kb/seed/kb.db (49152 bytes …) — advisories=2 kev=0 epss=1` and updates the checksum in `kb/seed/manifest.json`.
+- `scripts\cargo-msvc.cmd test --workspace` includes `duyarga-app`, so the first run compiles the Tauri shell and takes longer.
 
 ### Toolchain note
 
-This repository's `.cargo/config.toml` sets `TS_RS_EXPORT_DIR` and also carries machine-specific MSVC paths (`INCLUDE`, `LIB`, `CC_x86_64_pc_windows_msvc`, `AR_x86_64_pc_windows_msvc`) for the VS 2019 Build Tools / Windows SDK 10.0.19041.0 used on the build machine. On another Windows machine, do one of the following:
+`.cargo/config.toml` only sets `TS_RS_EXPORT_DIR` (where `ts-rs` writes the generated TypeScript types). It carries no compiler paths, so the same checkout works on any machine.
 
-- run cargo from a **VS Developer PowerShell (x64)**, or use `scripts\cargo-msvc.cmd <cargo args>` (it finds VS 2019/2022 Build Tools `vcvars64.bat` and runs `cargo +stable-x86_64-pc-windows-msvc`);
-- or set `INCLUDE`/`LIB`/`CC`/`AR` for your own MSVC toolchain. `[env]` entries in `.cargo/config.toml` do not override variables that are already defined;
-- select the MSVC toolchain with `rustup override set stable-x86_64-pc-windows-msvc` (the GNU toolchain cannot build the bundled C sources without MinGW).
+On Windows the build needs the MSVC toolchain and the Visual Studio C++ Build Tools environment (`INCLUDE`/`LIB`/`PATH` as set by `vcvars64.bat`): bundled SQLite and the tree-sitter grammars are compiled from C, and some crates link via raw-dylib. In a plain PowerShell a bare `cargo test` fails with `Cannot open include file: 'stdbool.h'`; use one of:
+
+- `scripts\cargo-msvc.cmd <cargo args>` — for example `scripts\cargo-msvc.cmd test --workspace` or `scripts\cargo-msvc.cmd build -p duyarga-app`. The script finds the Visual Studio installation that has the C++ build tools with `vswhere` (fixed VS 2019/2022 paths are the fallback), loads its `vcvars64.bat`, and runs `cargo +stable-x86_64-pc-windows-msvc` with the arguments you pass;
+- a **Developer PowerShell for VS** (or "x64 Native Tools Command Prompt"), then `cargo +stable-x86_64-pc-windows-msvc <cargo args>`;
+- optionally run `rustup override set stable-x86_64-pc-windows-msvc` once in the repository to drop the `+stable-x86_64-pc-windows-msvc` part in a Developer prompt. The GNU toolchain cannot build the bundled C sources without MinGW.
 
 macOS and Linux builds are not verified yet.
 
@@ -131,6 +134,8 @@ Planned increments after 0.1.0 (tickets from the product backlog; none of these 
 ## Contributing
 
 Issues and pull requests are welcome. This is an early-stage project: please run the tests listed under [Test](#test) before opening a pull request. A code of conduct has not been defined yet.
+
+Continuous integration is not enabled yet. A proposed GitHub Actions workflow for `windows-latest` lives in `.github/workflows/ci.yml.example`; GitHub ignores it because of the `.example` suffix. It builds and tests the UI and the Rust workspace without secrets; it does not package, sign or publish. See [`CHANGELOG.md`](CHANGELOG.md) for released changes (0.1.0 is not tagged or published yet).
 
 ## License
 

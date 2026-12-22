@@ -1,0 +1,124 @@
+# Proposed CI workflow for Duyarga — NOT ACTIVE.
+#
+# GitHub Actions only picks up files named *.yml / *.yaml directly inside
+# .github/workflows, so this .example file is ignored. To enable it, rename it
+# to .github/workflows/ci.yml (or copy it there) and enable Actions on the
+# repository. Enabling Actions on the public repository is the owner's call.
+#
+# Scope: build and test the UI and the Rust workspace on a clean Windows runner
+# on pushes and pull requests to main. It needs no secrets (the default
+# GITHUB_TOKEN with contents: read is enough). It does NOT package, sign,
+# publish or deploy anything.
+#
+# Recommended branch protection: protect `main`, require pull requests and
+# require the "UI (Node 22)" and "Rust workspace (MSVC)" checks before merge.
+#
+# Future release workflow (separate file, not included here): trigger on `v*`
+# tags, require manual approval through a protected GitHub Environment, build
+# signed installers (Windows Authenticode, macOS Developer ID + notarization,
+# Linux package signing) and read signing secrets from repository/environment
+# secrets. Publishing must never run automatically from main.
+#
+# Verification status: this YAML has not been executed on GitHub-hosted
+# runners. The commands it calls were verified locally on Windows 11 x64
+# (see .team/11-release.md).
+
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  frontend:
+    name: UI (Node 22)
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: packages/ui
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Set up Node 22
+        uses: actions/setup-node@v5
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: packages/ui/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Unit tests
+        run: npm test
+
+      - name: Build UI
+        run: npm run build
+
+      # Optional supply-chain gate (verified locally: 0 vulnerabilities).
+      # cargo audit is recommended for the Rust job; see the report for the
+      # "vulnerability = error, unmaintained = warning" policy.
+      - name: Audit production dependencies
+        run: npm audit --omit=dev
+
+  rust:
+    name: Rust workspace (MSVC)
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Set up Node 22 (UI bundle is embedded by duyarga-app)
+        uses: actions/setup-node@v5
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: packages/ui/package-lock.json
+
+      - name: Build UI
+        working-directory: packages/ui
+        run: |
+          npm ci
+          npm run build
+
+      - name: Set up Rust (stable MSVC)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: stable-x86_64-pc-windows-msvc
+
+      - name: Cache Cargo registry, git and target
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: "."
+
+      - name: Test workspace
+        shell: cmd
+        run: scripts\cargo-msvc.cmd test --workspace
+
+      - name: Build desktop shell
+        shell: cmd
+        run: scripts\cargo-msvc.cmd build -p duyarga-app
+
+      # Optional: keep the unsigned debug executable for manual smoke testing.
+      # No installer or signed artifact is produced here.
+      - name: Upload debug executable
+        uses: actions/upload-artifact@v4
+        with:
+          name: duyarga-windows-debug
+          path: target/debug/duyarga.exe
+          if-no-files-found: error
+          retention-days: 7
