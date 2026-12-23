@@ -244,7 +244,10 @@ pub fn build_http_request(
     })
 }
 
-fn openai_body(model: &str, rendered: &RenderedContext) -> Value {
+/// OpenAI-compatible chat body shared by BYOK (`openai`, `azure_openai`,
+/// `openai_compatible`) and the fixed local loopback endpoints: `temperature: 0`,
+/// system message only when non-empty, user message always last.
+pub fn openai_body(model: &str, rendered: &RenderedContext) -> Value {
     let mut messages = Vec::new();
     if !rendered.system.is_empty() {
         messages.push(json!({ "content": rendered.system, "role": "system" }));

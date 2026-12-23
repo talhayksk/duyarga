@@ -171,12 +171,16 @@ pub fn approval_row_to_dto(row: &ApprovalRow) -> Result<Approval, ApiError> {
     })
 }
 
-/// Converts the single `ai_connections` row to `ai.keyStatus`.
+/// Converts the single `ai_connections` row to `ai.keyStatus` (#33: all three
+/// connection kinds; `provider` is BYOK-only, `connection_kind` + `provider_label`
+/// describe the active connection, `masked_hint` is BYOK-only).
 pub fn ai_connection_to_status(row: Option<&AiConnectionRow>) -> AiKeyStatusResult {
     match row {
         None => AiKeyStatusResult {
             connected: false,
             provider: None,
+            connection_kind: None,
+            provider_label: None,
             display_name: None,
             model: None,
             base_url: None,
@@ -186,13 +190,16 @@ pub fn ai_connection_to_status(row: Option<&AiConnectionRow>) -> AiKeyStatusResu
         },
         Some(row) => {
             let provider = row.provider.parse::<duyarga_contract::vocab::AiProvider>().ok();
+            let label = duyarga_ai::status_label_of(&row.provider);
             AiKeyStatusResult {
                 connected: true,
                 provider,
-                display_name: provider.map(|p| p.display_name().to_string()),
+                connection_kind: Some(duyarga_ai::connection_kind_of(&row.provider)),
+                provider_label: Some(label.clone()),
+                display_name: Some(label),
                 model: Some(row.model.clone()),
                 base_url: row.base_url.clone(),
-                masked_hint: Some(row.masked_hint.clone()),
+                masked_hint: row.masked_hint.clone(),
                 connected_at: Some(row.connected_at.clone()),
                 last_used_at: row.last_used_at.clone(),
             }

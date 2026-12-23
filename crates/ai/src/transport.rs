@@ -76,10 +76,12 @@ impl HttpAiTransport {
 
 impl AiTransport for HttpAiTransport {
     fn send(&self, request: &AiHttpRequest) -> Result<AiHttpResponse, AiTransportError> {
-        if !request.url.starts_with("https://") {
+        // Plain HTTP is allowed only for the four fixed loopback candidates
+        // (the literal lives in `local.rs`); everything else must be HTTPS.
+        if !(request.url.starts_with("https://") || crate::local::is_allowed_loopback_url(&request.url)) {
             return Err(AiTransportError::new(
                 AiTransportErrorKind::BlockedHost,
-                "only HTTPS AI endpoints are allowed",
+                "AI endpoint is not allowlisted (HTTPS or a fixed loopback candidate only)",
             ));
         }
         let mut builder = self
@@ -127,10 +129,11 @@ impl AiTransport for UnavailableAiTransport {
     }
 }
 
-/// Result of a completed provider call (raw response body is never persisted).
+/// Result of a completed provider/local call (raw response body is never persisted).
+/// `http_status` is `None` for CLI calls (no HTTP involved; `ai_calls.http_status` NULL).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SentResponse {
-    pub http_status: u16,
+pub struct TransportOutcome {
+    pub http_status: Option<u16>,
     pub text: String,
     pub body_sha256: String,
 }
@@ -143,7 +146,7 @@ pub fn execute(
     request: &AiHttpRequest,
     provider: AiProvider,
     api_key_for_redaction: &str,
-) -> Result<SentResponse, AiError> {
+) -> Result<TransportOutcome, AiError> {
     let response = transport.send(request).map_err(|e| {
         let kind = match e.kind {
             AiTransportErrorKind::Offline => AiErrorKind::Offline,
@@ -188,8 +191,8 @@ pub fn execute(
         e
     })?;
     let text = crate::secret::redact_secret(&text, api_key_for_redaction);
-    Ok(SentResponse {
-        http_status: status,
+    Ok(TransportOutcome {
+        http_status: Some(status),
         text,
         body_sha256,
     })

@@ -11,6 +11,8 @@
  */
 import type {
   AppBootstrap,
+  AiConnectionKind,
+  CliAgentId,
   Consent,
   FindingListItem,
   FindingsCounts,
@@ -44,8 +46,15 @@ import {
   AI_CONNECT_ERROR_401,
   AI_CONNECT_ERROR_OFFLINE,
   AI_CONNECT_ERROR_TIMEOUT,
+  AI_CONNECT_INVALID_PARAMS_ERROR,
+  AI_CONNECT_UNEXPECTED_ERROR,
   OWN_EDITOR_UNCHANGED_ERROR,
+  aiConnectCliFailedError,
+  aiConnectCliNotFoundError,
+  aiConnectLocalUnavailableError,
+  aiConnectModelNotFoundError,
   aiConnectedLine,
+  cliAgentFromLabel,
   decisionOptionLabel,
   decisionOutcomeLabel,
 } from '../domain/decisions';
@@ -1066,21 +1075,61 @@ export function toAiProvidersView(raw: unknown): AiProviderView[] {
 
 export interface AiKeyStatusView {
   connected: boolean;
+  /** `byok` | `cli` | `local` (null when disconnected). */
+  connectionKind: AiConnectionKind | null;
   provider: string | null;
+  /** Type label: "OpenAI" (BYOK), "CLI: opencode (kendi oturumu)", "Yerel model — Ollama". */
   providerLabel: string | null;
   maskedKey: string | null;
   model: string | null;
   baseUrl: string | null;
   lastUsedAt: string | null;
+  lastUsedLabel: string;
   verifiedAt: string | null;
-  /** "Bağlı: OpenAI • Anahtar: ••••••••7kQ2 • Son kullanım: —" */
+  /** Heading line of the connected card: "Bağlı: CLI: opencode (kendi oturumu)". */
+  titleLine: string;
+  /** Detail lines under the heading: "Anahtar: …", "Son kullanım: …", "Adres: …", "Model: …". */
+  details: string[];
+  /** One-line summary: "Bağlı: OpenAI • Anahtar: ••••••••7kQ2 • Son kullanım: —". */
   line: string;
 }
 
+const CONNECTION_KINDS: ReadonlyArray<AiConnectionKind> = ['byok', 'cli', 'local'];
+
+/** Narrow a wire value to the connection-kind enum (null when absent/unknown). */
+export function readConnectionKind(value: unknown): AiConnectionKind | null {
+  return typeof value === 'string' && (CONNECTION_KINDS as ReadonlyArray<string>).includes(value)
+    ? (value as AiConnectionKind)
+    : null;
+}
+
+function inferConnectionKind(provider: string | null, masked: string | null): AiConnectionKind {
+  if (provider?.startsWith('cli:')) return 'cli';
+  if (provider?.startsWith('local:')) return 'local';
+  if (masked !== null || provider !== null) return 'byok';
+  return 'byok';
+}
+
+/** Connection kind implied by the `ai_calls.provider` wire ref (`cli:<agent>` / `local:<base_url>` / BYOK). */
+function inferKindFromProvider(provider: string): AiConnectionKind {
+  if (provider.startsWith('cli:')) return 'cli';
+  if (provider.startsWith('local:')) return 'local';
+  return 'byok';
+}
+
+/** "CLI: opencode (kendi oturumu)" derived from `cli:<agent>` when the label is absent. */
+export function cliConnectionLabel(agent: string): string {
+  return `CLI: ${agent} (kendi oturumu)`;
+}
+
 /**
- * `ai.keyStatus` / `ai.keySet` result (BE `AiKeyStatusResult`):
- * `{connected, provider, display_name, model, base_url, masked_hint,
- * connected_at, last_used_at}`. Never exposes a raw key.
+ * `ai.keyStatus` / `ai.keySet` / `ai.connectCli` / `ai.connectLocal` result
+ * (BE `AiKeyStatusResult`): `{connected, provider, connection_kind,
+ * provider_label, display_name, model, base_url, masked_hint, connected_at,
+ * last_used_at}`. Never exposes a raw key.
+ *  - BYOK: `Bağlı: OpenAI • Anahtar: ••••••••7kQ2 • Son kullanım: —`
+ *  - CLI: `Bağlı: CLI: opencode (kendi oturumu) • Anahtar: gerekmez • Son kullanım: —`
+ *  - local: `Bağlı: Yerel model — Ollama • Adres: http://… • Model: llama3.2 • Anahtar: gerekmez • Son kullanım: —`
  */
 export function toAiKeyStatusView(raw: unknown): AiKeyStatusView {
   const r = typeof raw === 'object' && raw !== null ? (raw as Record<string, unknown>) : {};
@@ -1092,28 +1141,204 @@ export function toAiKeyStatusView(raw: unknown): AiKeyStatusView {
     readString(nested.masked_key) ??
     readString(nested.maskedKey) ??
     readString(nested.key_mask);
+  const rawKind = readConnectionKind(nested.connection_kind);
   const connected =
-    readBool(nested.connected) ?? (provider !== null && masked !== null);
-  const displayName = readString(nested.display_name) ?? readString(nested.displayName);
-  const providerLabel = connected
-    ? (displayName ?? (provider ? aiProviderLabel(provider) : null))
+    readBool(nested.connected) ?? (rawKind !== null || provider !== null || masked !== null);
+  const kind: AiConnectionKind | null = connected
+    ? (rawKind ?? inferConnectionKind(provider, masked))
     : null;
+  const displayName =
+    readString(nested.provider_label) ??
+    readString(nested.providerLabel) ??
+    readString(nested.display_name) ??
+    readString(nested.displayName);
+  let providerLabel: string | null = null;
+  if (connected) {
+    if (displayName) providerLabel = displayName;
+    else if (kind === 'cli' && provider) providerLabel = cliConnectionLabel(provider.slice('cli:'.length));
+    else if (kind === 'local') providerLabel = 'Yerel model';
+    else if (provider) providerLabel = aiProviderLabel(provider);
+  }
   const lastUsedAt = readString(nested.last_used_at) ?? readString(nested.lastUsedAt);
   const lastUsedLabel = lastUsedAt ? formatDateTime(lastUsedAt) : '—';
+  const baseUrl = readString(nested.base_url) ?? readString(nested.baseUrl);
+  const model = readString(nested.model);
+  const lastUsedDetail = `Son kullanım: ${lastUsedLabel}`;
+
+  let titleLine = '';
+  let details: string[] = [];
+  let line = '';
+  if (connected && providerLabel) {
+    if (kind === 'cli') {
+      titleLine = `Bağlı: ${providerLabel}`;
+      details = ['Anahtar: gerekmez', lastUsedDetail];
+    } else if (kind === 'local') {
+      titleLine = `Bağlı: ${providerLabel}`;
+      details = [
+        ...(baseUrl ? [`Adres: ${baseUrl}`] : []),
+        ...(model ? [`Model: ${model}`] : []),
+        'Anahtar: gerekmez',
+        lastUsedDetail,
+      ];
+    } else if (masked) {
+      // BYOK: unchanged single-line card text.
+      line = aiConnectedLine(providerLabel, masked, lastUsedLabel);
+      titleLine = line;
+      details = [`Anahtar: ${masked}`, lastUsedDetail];
+    } else {
+      titleLine = `Bağlı: ${providerLabel}`;
+      details = [lastUsedDetail];
+    }
+    if (line === '' && details.length > 0) {
+      line = `${titleLine} • ${details.join(' • ')}`;
+    }
+  }
+
   return {
     connected,
+    connectionKind: kind,
     provider: connected ? provider : null,
     providerLabel,
     maskedKey: connected ? masked : null,
-    model: readString(nested.model),
-    baseUrl: readString(nested.base_url) ?? readString(nested.baseUrl),
+    model,
+    baseUrl,
     lastUsedAt,
-    verifiedAt: readString(nested.connected_at) ?? readString(nested.verified_at) ?? readString(nested.verifiedAt),
-    line:
-      connected && providerLabel && masked
-        ? aiConnectedLine(providerLabel, masked, lastUsedLabel)
-        : '',
+    lastUsedLabel,
+    verifiedAt:
+      readString(nested.connected_at) ??
+      readString(nested.verified_at) ??
+      readString(nested.verifiedAt),
+    titleLine,
+    details,
+    line,
   };
+}
+
+/**
+ * Status bar label (UX Ek-7): BYOK `AI: Bağlı (OpenAI)`, CLI `AI: Bağlı
+ * (opencode CLI)`, local `AI: Bağlı (Yerel model — Ollama)`; disconnected
+ * keeps "AI: Bağlı değil —" (plus the link).
+ */
+export function aiStatusBarLabel(
+  connected: boolean,
+  status: AiKeyStatusView | undefined,
+  fallbackProvider: string | null,
+): string {
+  if (!connected) return 'AI: Bağlı değil —';
+  if (status?.connected) {
+    if (status.connectionKind === 'cli' && status.providerLabel) {
+      const agent = cliAgentFromLabel(status.providerLabel) ?? status.providerLabel;
+      return `AI: Bağlı (${agent} CLI)`;
+    }
+    if (status.providerLabel) return `AI: Bağlı (${status.providerLabel})`;
+  }
+  // Fallback while `ai.keyStatus` is loading: derive what the bootstrap summary allows.
+  if (fallbackProvider?.startsWith('cli:')) {
+    return `AI: Bağlı (${fallbackProvider.slice('cli:'.length)} CLI)`;
+  }
+  if (fallbackProvider?.startsWith('local:')) return 'AI: Bağlı (Yerel model)';
+  if (fallbackProvider === null || fallbackProvider === undefined) return 'AI: Bağlı';
+  return `AI: Bağlı (${aiProviderLabel(fallbackProvider)})`;
+}
+
+/* --------------------- #33 discovery (E-07 "Sistemde bulunanlar") -------- */
+
+export interface CliAgentView {
+  id: CliAgentId;
+  displayName: string;
+}
+
+export interface LocalEndpointView {
+  id: string;
+  displayName: string;
+  baseUrl: string;
+  models: string[];
+}
+
+export interface AiDiscoveryView {
+  /** Only `found: true` allowlisted agents, allowlist order. */
+  cliAgents: CliAgentView[];
+  /** Only reachable endpoints with at least one model, server order. */
+  localEndpoints: LocalEndpointView[];
+}
+
+const CLI_AGENT_ORDER: ReadonlyArray<CliAgentId> = ['opencode', 'claude', 'codex', 'gemini'];
+const CLI_AGENT_LABELS: Record<CliAgentId, string> = {
+  opencode: 'opencode',
+  claude: 'claude',
+  codex: 'codex',
+  gemini: 'gemini',
+};
+
+/** `ai.discover` result (BE `AiDiscoveryResult`). Not found agents / empty endpoints are dropped. */
+export function toAiDiscoveryView(raw: unknown): AiDiscoveryView {
+  const r = typeof raw === 'object' && raw !== null ? (raw as Record<string, unknown>) : {};
+  const cliRaw = Array.isArray(r.cli_agents) ? r.cli_agents : [];
+  const found = new Map<CliAgentId, CliAgentView>();
+  for (const item of cliRaw) {
+    if (typeof item !== 'object' || item === null) continue;
+    const row = item as Record<string, unknown>;
+    const id = readString(row.id);
+    if (id === null || !(CLI_AGENT_ORDER as ReadonlyArray<string>).includes(id)) continue;
+    if (readBool(row.found) !== true) continue;
+    const agentId = id as CliAgentId;
+    found.set(agentId, {
+      id: agentId,
+      displayName: readString(row.display_name) ?? CLI_AGENT_LABELS[agentId],
+    });
+  }
+  const cliAgents = CLI_AGENT_ORDER.filter((id) => found.has(id)).map((id) => found.get(id)!);
+
+  const localRaw = Array.isArray(r.local_endpoints) ? r.local_endpoints : [];
+  const localEndpoints: LocalEndpointView[] = [];
+  const seenUrls = new Set<string>();
+  for (const item of localRaw) {
+    if (typeof item !== 'object' || item === null) continue;
+    const row = item as Record<string, unknown>;
+    const baseUrl = readString(row.base_url) ?? '';
+    if (baseUrl === '' || seenUrls.has(baseUrl)) continue;
+    const models = (Array.isArray(row.models) ? row.models : []).filter(
+      (model): model is string => typeof model === 'string' && model.trim() !== '',
+    );
+    if (models.length === 0) continue;
+    const displayName = readString(row.display_name) ?? readString(row.id) ?? baseUrl;
+    seenUrls.add(baseUrl);
+    localEndpoints.push({
+      id: readString(row.id) ?? baseUrl,
+      displayName,
+      baseUrl,
+      models,
+    });
+  }
+  return { cliAgents, localEndpoints };
+}
+
+/**
+ * E-07 connect error copy (UX Ek-5 table): "what happened + what didn't
+ * change"; recovery is the section's single [Yeniden tara] button.
+ */
+export function aiConnectErrorMessage(
+  error: unknown,
+  context: { agent?: string | null; displayName?: string | null; baseUrl?: string | null; model?: string | null },
+): string {
+  const like = toErrorLike(error);
+  switch (like.code) {
+    case 'AI_CLI_NOT_FOUND':
+      return aiConnectCliNotFoundError(context.agent ?? 'CLI');
+    case 'AI_CLI_FAILED':
+      return aiConnectCliFailedError(context.agent ?? 'CLI');
+    case 'AI_LOCAL_UNAVAILABLE':
+      return aiConnectLocalUnavailableError(
+        context.displayName ?? 'Yerel',
+        context.baseUrl ?? '',
+      );
+    case 'AI_MODEL_NOT_FOUND':
+      return aiConnectModelNotFoundError(context.displayName ?? 'Yerel', context.model ?? '');
+    case 'INVALID_PARAMS':
+      return AI_CONNECT_INVALID_PARAMS_ERROR;
+    default:
+      return AI_CONNECT_UNEXPECTED_ERROR;
+  }
 }
 
 /** E-07 connect-error mapping (401 / offline / timeout / validation). */
@@ -1145,6 +1370,7 @@ export interface AiContextItemView {
 
 export interface AiCallView {
   aiCallId: string;
+  connectionKind: AiConnectionKind;
   provider: string;
   providerLabel: string;
   model: string | null;
@@ -1222,11 +1448,18 @@ export function toAiCallView(raw: unknown): AiCallView | null {
       : [];
   const notSent = notSentRaw.filter((item): item is string => typeof item === 'string');
   const provider = readString(r.provider) ?? '';
-  const displayName = readString(r.display_name) ?? readString(r.displayName);
+  const connectionKind: AiConnectionKind =
+    readConnectionKind(r.connection_kind) ?? inferKindFromProvider(provider);
+  const displayName =
+    readString(r.provider_label) ??
+    readString(r.providerLabel) ??
+    readString(r.display_name) ??
+    readString(r.displayName);
   const totalBytes =
     readNumber(manifestRaw?.total_bytes) ?? readNumber(r.context_bytes) ?? items.reduce((s, i) => s + i.bytes, 0);
   return {
     aiCallId,
+    connectionKind,
     provider,
     providerLabel: displayName ?? aiProviderLabel(provider),
     model: readString(r.model),

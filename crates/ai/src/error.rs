@@ -16,6 +16,11 @@ pub enum AiErrorKind {
     BlockedHost,
     SecretStore,
     Validation,
+    // #33 local AI discovery: allowlisted CLI agents + loopback endpoints.
+    CliNotFound,
+    CliFailed,
+    LocalUnavailable,
+    ModelNotFound,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -24,24 +29,37 @@ pub struct AiError {
     pub message: String,
     pub provider_status: Option<u16>,
     pub retryable: bool,
+    /// Extra structured fields merged into `details()` (e.g. `agent_id`,
+    /// `base_url`, `model`, `exit_code`). Never contains secrets or stderr.
+    pub extra: serde_json::Map<String, Value>,
 }
 
 impl AiError {
     pub fn new(kind: AiErrorKind, message: impl Into<String>) -> Self {
         let retryable = matches!(
             kind,
-            AiErrorKind::RateLimited | AiErrorKind::Timeout | AiErrorKind::Offline
+            AiErrorKind::RateLimited
+                | AiErrorKind::Timeout
+                | AiErrorKind::Offline
+                | AiErrorKind::LocalUnavailable
         );
         Self {
             kind,
             message: message.into(),
             provider_status: None,
             retryable,
+            extra: serde_json::Map::new(),
         }
     }
 
     pub fn with_status(mut self, status: u16) -> Self {
         self.provider_status = Some(status);
+        self
+    }
+
+    /// Adds one structured field to `details()` (e.g. `agent_id`, `base_url`).
+    pub fn with_detail(mut self, key: &str, value: Value) -> Self {
+        self.extra.insert(key.to_string(), value);
         self
     }
 
@@ -56,15 +74,20 @@ impl AiError {
             AiErrorKind::ContentFilter => ErrorCode::AiContentFilter,
             AiErrorKind::BlockedHost | AiErrorKind::Validation => ErrorCode::InvalidParams,
             AiErrorKind::SecretStore => ErrorCode::AiKeyStoreFailed,
+            AiErrorKind::CliNotFound => ErrorCode::AiCliNotFound,
+            AiErrorKind::CliFailed => ErrorCode::AiCliFailed,
+            AiErrorKind::LocalUnavailable => ErrorCode::AiLocalUnavailable,
+            AiErrorKind::ModelNotFound => ErrorCode::AiModelNotFound,
         }
     }
 
     pub fn details(&self) -> Value {
-        let mut details = json!({ "retryable": self.retryable });
+        let mut map = self.extra.clone();
         if let Some(status) = self.provider_status {
-            details["provider_status"] = json!(status);
+            map.insert("provider_status".to_string(), json!(status));
         }
-        details
+        map.insert("retryable".to_string(), json!(self.retryable));
+        Value::Object(map)
     }
 }
 

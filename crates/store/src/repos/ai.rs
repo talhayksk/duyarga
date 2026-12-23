@@ -173,7 +173,7 @@ pub fn upsert_connection(
     provider: &str,
     model: &str,
     base_url: Option<&str>,
-    masked_hint: &str,
+    masked_hint: Option<&str>,
     connected_at: &str,
 ) -> Result<(), StoreError> {
     conn.execute(

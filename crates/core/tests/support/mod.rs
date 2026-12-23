@@ -4,11 +4,15 @@
 #![allow(dead_code)]
 
 use chrono::Utc;
+use duyarga_ai::cli::{CliExecutor, CliOutput, CliRequest};
+use duyarga_ai::error::{AiError, AiErrorKind};
+use duyarga_ai::local::EndpointProbe;
 use duyarga_ai::secret::{MemorySecretStore, SecretStore};
 use duyarga_ai::transport::{
     AiHttpRequest, AiHttpResponse, AiTransport, AiTransportError, AiTransportErrorKind,
 };
 use duyarga_contract::event::Event;
+use duyarga_contract::vocab::CliAgentId;
 use duyarga_contract::{ApiError, EventSink, Response};
 use duyarga_core::{AiRuntime, Engine, EngineConfig};
 use duyarga_knowledge::devtools::MemoryFetcher;
@@ -17,7 +21,7 @@ use duyarga_store::repos::{ai as ai_repo, approvals, fixes as fixes_repo, snapsh
 use duyarga_store::rows::{AiCallRow, ApprovalRow, FixRow, SnapshotRow};
 use duyarga_store::Database;
 use serde_json::{json, Value};
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -197,6 +201,128 @@ impl EventSink for TestSink {
     }
 }
 
+/// In-memory `/models` prober for #33 local discovery/connection tests.
+#[derive(Default)]
+pub struct FakeEndpointProbe {
+    models: Mutex<HashMap<String, Vec<String>>>,
+    probed: Mutex<Vec<String>>,
+}
+
+impl FakeEndpointProbe {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn set_models(&self, base_url: &str, models: &[&str]) {
+        self.models
+            .lock()
+            .unwrap()
+            .insert(base_url.to_string(), models.iter().map(|m| m.to_string()).collect());
+    }
+
+    pub fn clear(&self) {
+        self.models.lock().unwrap().clear();
+    }
+
+    pub fn probed(&self) -> Vec<String> {
+        self.probed.lock().unwrap().clone()
+    }
+
+    pub fn probe_count(&self) -> usize {
+        self.probed.lock().unwrap().len()
+    }
+}
+
+impl EndpointProbe for FakeEndpointProbe {
+    fn probe(&self, base_url: &str) -> Result<Vec<String>, AiError> {
+        self.probed.lock().unwrap().push(base_url.to_string());
+        match self.models.lock().unwrap().get(base_url) {
+            Some(models) => Ok(models.clone()),
+            None => Err(AiError::new(AiErrorKind::LocalUnavailable, "fake endpoint unreachable")),
+        }
+    }
+}
+
+/// Scripted CLI runner + PATH resolver for #33 tests (never starts a process).
+#[derive(Default)]
+pub struct FakeCliExecutor {
+    available: Mutex<Vec<CliAgentId>>,
+    outputs: Mutex<VecDeque<CliOutput>>,
+    requests: Mutex<Vec<CliRequest>>,
+}
+
+impl FakeCliExecutor {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn set_available(&self, agent: CliAgentId, available: bool) {
+        let mut list = self.available.lock().unwrap();
+        list.retain(|a| *a != agent);
+        if available {
+            list.push(agent);
+        }
+    }
+
+    pub fn is_available(&self, agent: CliAgentId) -> bool {
+        self.available.lock().unwrap().contains(&agent)
+    }
+
+    pub fn push_output(&self, output: CliOutput) {
+        self.outputs.lock().unwrap().push_back(output);
+    }
+
+    pub fn push_stdout(&self, text: &str) {
+        self.push_output(CliOutput {
+            exit_code: Some(0),
+            stdout: text.as_bytes().to_vec(),
+            stderr_bytes: 0,
+            timed_out: false,
+        });
+    }
+
+    pub fn requests(&self) -> Vec<CliRequest> {
+        self.requests.lock().unwrap().clone()
+    }
+
+    pub fn run_count(&self) -> usize {
+        self.requests.lock().unwrap().len()
+    }
+
+    pub fn clear_requests(&self) {
+        self.requests.lock().unwrap().clear();
+    }
+}
+
+impl CliExecutor for FakeCliExecutor {
+    fn locate(&self, agent: CliAgentId) -> Option<PathBuf> {
+        if self.is_available(agent) {
+            Some(
+                std::env::temp_dir()
+                    .join("duyarga-fake-cli-bin")
+                    .join(format!("{}.exe", agent.as_str())),
+            )
+        } else {
+            None
+        }
+    }
+
+    fn run(&self, request: &CliRequest) -> Result<CliOutput, AiError> {
+        self.requests.lock().unwrap().push(request.clone());
+        Ok(self
+            .outputs
+            .lock()
+            .unwrap()
+            .pop_front()
+            .unwrap_or(CliOutput {
+                exit_code: Some(0),
+                stdout: b"{}".to_vec(),
+                stderr_bytes: 0,
+                timed_out: false,
+            }))
+    }
+}
+
 pub struct TestEnv {
     pub data_dir: PathBuf,
     pub workspace: PathBuf,
@@ -205,6 +331,8 @@ pub struct TestEnv {
     pub sink: Arc<TestSink>,
     pub transport: Arc<FakeTransport>,
     pub secrets: Arc<MemorySecretStore>,
+    pub probe: Arc<FakeEndpointProbe>,
+    pub cli: Arc<FakeCliExecutor>,
 }
 
 impl Drop for TestEnv {
@@ -233,7 +361,11 @@ impl TestEnv {
         let sink = Arc::new(TestSink::default());
         let transport = Arc::new(FakeTransport::new());
         let secrets = Arc::new(MemorySecretStore::new());
-        let engine = Arc::new(Self::open_engine(&data_dir, &sink, &transport, &secrets));
+        let probe = Arc::new(FakeEndpointProbe::new());
+        let cli = Arc::new(FakeCliExecutor::new());
+        let engine = Arc::new(Self::open_engine_with(
+            &data_dir, &sink, &transport, &secrets, &probe, &cli,
+        ));
         Self {
             data_dir,
             workspace,
@@ -242,6 +374,8 @@ impl TestEnv {
             sink,
             transport,
             secrets,
+            probe,
+            cli,
         }
     }
 
@@ -250,6 +384,19 @@ impl TestEnv {
         sink: &Arc<TestSink>,
         transport: &Arc<FakeTransport>,
         secrets: &Arc<MemorySecretStore>,
+    ) -> Engine {
+        let probe = Arc::new(FakeEndpointProbe::new());
+        let cli = Arc::new(FakeCliExecutor::new());
+        Self::open_engine_with(data_dir, sink, transport, secrets, &probe, &cli)
+    }
+
+    pub fn open_engine_with(
+        data_dir: &Path,
+        sink: &Arc<TestSink>,
+        transport: &Arc<FakeTransport>,
+        secrets: &Arc<MemorySecretStore>,
+        probe: &Arc<FakeEndpointProbe>,
+        cli: &Arc<FakeCliExecutor>,
     ) -> Engine {
         let fetcher = Arc::new(MemoryFetcher::new());
         let config = EngineConfig {
@@ -265,6 +412,8 @@ impl TestEnv {
             AiRuntime {
                 secrets: secrets.clone() as Arc<dyn SecretStore>,
                 transport: transport.clone() as Arc<dyn AiTransport>,
+                local_probe: probe.clone() as Arc<dyn EndpointProbe>,
+                cli: cli.clone() as Arc<dyn CliExecutor>,
             },
         )
         .expect("engine opens")

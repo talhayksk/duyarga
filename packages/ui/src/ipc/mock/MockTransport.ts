@@ -18,9 +18,13 @@
  */
 import type {
   AiCallDecision,
+  AiConnectCliParams,
+  AiConnectLocalParams,
+  AiConnectionKind,
   AiContextItem,
   AiDecideParams,
   AiDecideResult,
+  AiDiscoveryResult,
   AiKeyRemoveResult,
   AiKeySetParams,
   AiKeyStatusResult,
@@ -32,6 +36,8 @@ import type {
   ApprovalsDecideParams,
   ApprovalsDecideResult,
   ApprovalsGetParams,
+  CliAgentId,
+  CliAgentInfo,
   Consent,
   ConsentGrantParams,
   ConsentRevokeParams,
@@ -57,6 +63,7 @@ import type {
   FixUserEditBaseParams,
   UserEditBase,
   FixUpdatedEvent,
+  LocalEndpointInfo,
   ReportContent,
   ReportExportResult,
   ReportField,
@@ -111,7 +118,7 @@ import {
   SEVERITY_LABELS,
   formatFindingLocation,
 } from '../../domain/labels';
-import { decisionOptionLabel } from '../../domain/decisions';
+import { contextDestinationLabel, decisionOptionLabel } from '../../domain/decisions';
 import { FIX_STATE_LABELS, fixationOutcomeLabel } from '../adapters';
 import { SCAN_TOTAL_STEPS, type ScanStepKey } from '../../domain/scanProgress';
 import {
@@ -122,9 +129,13 @@ import {
 } from '../../domain/findings';
 import {
   AI_PROVIDERS,
+  CLI_AGENT_ORDER,
   DEFAULT_SETTINGS,
   FIRST_SCAN_ID,
   FIRST_SESSION_ID,
+  MOCK_CLI_AGENTS,
+  MOCK_LOCAL_CANDIDATES,
+  MOCK_LOCAL_OLLAMA,
   MOCK_PATHS,
   SAMPLE_FINDING_DETAILS,
   SCAN_DURATION_MS,
@@ -135,10 +146,12 @@ import {
   buildApprovalPayload,
   buildFixProposal,
   buildScanSummary,
+  cliConnectionLabel,
   detectionFromSpec,
   folderSpecFor,
   kbSnapshotOf,
   kbStatus,
+  localConnectionLabel,
   maskApiKey,
   normalizeMockPath,
   packVersionsLabel,
@@ -189,14 +202,24 @@ interface KbUpdateFailurePlan {
 /* Round 3 (#06 / #07 / #08) internal mock rows. */
 
 interface MockAiKey {
+  /** Single active connection kind (`byok` | `cli` | `local`). */
+  kind: AiConnectionKind;
+  /** Wire provider ref: BYOK provider id | `cli:<agent>` | `local:<base_url>`. */
   provider: string;
+  /** Type label: catalog name | "CLI: opencode (kendi oturumu)" | "Yerel model — Ollama". */
+  providerLabel: string;
   model: string;
   baseUrl: string | null;
-  /** Never leaves the mock; responses only carry `maskedHint`. */
-  rawKey: string;
-  maskedHint: string;
+  /** BYOK only; never leaves the mock. */
+  rawKey: string | null;
+  /** BYOK masked hint; null for CLI/local ("anahtar gerekmez"). */
+  maskedHint: string | null;
   connectedAt: string;
   lastUsedAt: string | null;
+  /** CLI only. */
+  agentId?: CliAgentId;
+  /** Local only (endpoint display name, e.g. "Ollama"). */
+  endpointName?: string;
 }
 
 interface MockAiCall {
@@ -336,6 +359,15 @@ export class MockTransport {
   private rescanOutcomeQueue: RescanOutcome[] = [];
   private runningRescan: RunningRescan | null = null;
   private rescanTimer: ReturnType<typeof setInterval> | null = null;
+
+  /* Round 5 (#33) state: discovery config (which allowlisted CLIs are on PATH, reachable local endpoints). */
+  private discoveryCliFound: Record<CliAgentId, boolean> = {
+    opencode: true,
+    claude: true,
+    codex: false,
+    gemini: false,
+  };
+  private discoveryEndpoints: LocalEndpointInfo[] = [clone(MOCK_LOCAL_OLLAMA)];
 
   /* Round 4 (#09) state: mock workspace file overrides (whole-file user edits). */
   private fileOverrides = new Map<string, string>();
@@ -567,12 +599,57 @@ export class MockTransport {
   /* ------------- Round 3 test / preview controls (#06-#08) ------------- */
 
   /** Seeds a connected BYOK key directly (bypasses the E-07 form; tests / preview). */
-  connectAi(options: { provider?: string; apiKey?: string; model?: string; baseUrl?: string } = {}): void {
+  connectAi(
+    options: {
+      provider?: string;
+      apiKey?: string;
+      model?: string;
+      baseUrl?: string;
+      /** #33: seed a CLI/local connection instead of BYOK. */
+      kind?: AiConnectionKind;
+      agentId?: CliAgentId;
+      endpoint?: LocalEndpointInfo;
+    } = {},
+  ): void {
+    if (options.kind === 'cli') {
+      const agent = options.agentId ?? 'opencode';
+      this.aiKey = {
+        kind: 'cli',
+        provider: `cli:${agent}`,
+        providerLabel: cliConnectionLabel(agent),
+        model: 'cli-default',
+        baseUrl: null,
+        rawKey: null,
+        maskedHint: null,
+        connectedAt: this.nowIso(),
+        lastUsedAt: null,
+        agentId: agent,
+      };
+      return;
+    }
+    if (options.kind === 'local') {
+      const endpoint = options.endpoint ?? MOCK_LOCAL_OLLAMA;
+      this.aiKey = {
+        kind: 'local',
+        provider: `local:${endpoint.base_url}`,
+        providerLabel: localConnectionLabel(endpoint.display_name),
+        model: options.model ?? endpoint.models[0] ?? 'llama3.2',
+        baseUrl: endpoint.base_url,
+        rawKey: null,
+        maskedHint: null,
+        connectedAt: this.nowIso(),
+        lastUsedAt: null,
+        endpointName: endpoint.display_name,
+      };
+      return;
+    }
     const provider = options.provider ?? 'openai';
     const info = providerById(provider);
     const apiKey = options.apiKey ?? 'sk-demo-1234567890abcd';
     this.aiKey = {
+      kind: 'byok',
       provider,
+      providerLabel: info?.display_name ?? provider,
       model: options.model ?? info?.default_model ?? 'gpt-4o-mini',
       baseUrl: options.baseUrl ?? null,
       rawKey: apiKey,
@@ -580,6 +657,23 @@ export class MockTransport {
       connectedAt: this.nowIso(),
       lastUsedAt: null,
     };
+  }
+
+  /**
+   * #33: overrides what `ai.discover` reports (tests / preview): which
+   * allowlisted CLI agents are on PATH and which local endpoints answer
+   * `/models`. Defaults mirror UX Ek-10 (opencode + claude; Ollama only).
+   */
+  setDiscoveryConfig(config: {
+    cliFound?: Partial<Record<CliAgentId, boolean>>;
+    localEndpoints?: LocalEndpointInfo[];
+  }): void {
+    if (config.cliFound) {
+      this.discoveryCliFound = { ...this.discoveryCliFound, ...config.cliFound };
+    }
+    if (config.localEndpoints) {
+      this.discoveryEndpoints = clone(config.localEndpoints);
+    }
   }
 
   /**
@@ -710,8 +804,10 @@ export class MockTransport {
     kbUpdating: boolean;
     settings: Record<string, unknown>;
     aiKey: {
+      kind: AiConnectionKind;
       provider: string;
-      maskedKey: string;
+      providerLabel: string;
+      maskedKey: string | null;
       model: string;
       lastUsedAt: string | null;
     } | null;
@@ -737,7 +833,9 @@ export class MockTransport {
       settings: clone(this.settingsValues),
       aiKey: this.aiKey
         ? {
+            kind: this.aiKey.kind,
             provider: this.aiKey.provider,
+            providerLabel: this.aiKey.providerLabel,
             maskedKey: this.aiKey.maskedHint,
             model: this.aiKey.model,
             lastUsedAt: this.aiKey.lastUsedAt,
@@ -814,6 +912,12 @@ export class MockTransport {
         return this.clearFindingDecision(params as unknown as FindingsClearDecisionParams);
       case 'ai.providers.list':
         return this.providersList();
+      case 'ai.discover':
+        return this.aiDiscover();
+      case 'ai.connectCli':
+        return this.aiConnectCli(params as unknown as AiConnectCliParams);
+      case 'ai.connectLocal':
+        return this.aiConnectLocal(params as unknown as AiConnectLocalParams);
       case 'ai.keyStatus':
         return this.aiKeyStatus();
       case 'ai.keySet':
@@ -1642,6 +1746,8 @@ export class MockTransport {
       return {
         connected: false,
         provider: null,
+        connection_kind: null,
+        provider_label: null,
         display_name: null,
         model: null,
         base_url: null,
@@ -1650,15 +1756,19 @@ export class MockTransport {
         last_used_at: null,
       };
     }
+    const key = this.aiKey;
     return {
       connected: true,
-      provider: this.aiKey.provider as AiKeyStatusResult['provider'],
-      display_name: providerById(this.aiKey.provider)?.display_name ?? this.aiKey.provider,
-      model: this.aiKey.model,
-      base_url: this.aiKey.baseUrl,
-      masked_hint: this.aiKey.maskedHint,
-      connected_at: this.aiKey.connectedAt,
-      last_used_at: this.aiKey.lastUsedAt,
+      provider:
+        key.kind === 'byok' ? (key.provider as AiKeyStatusResult['provider']) : null,
+      connection_kind: key.kind,
+      provider_label: key.providerLabel,
+      display_name: key.providerLabel,
+      model: key.model,
+      base_url: key.baseUrl,
+      masked_hint: key.maskedHint,
+      connected_at: key.connectedAt,
+      last_used_at: key.lastUsedAt,
     };
   }
 
@@ -1667,6 +1777,92 @@ export class MockTransport {
   }
 
   private aiKeyStatus(): AiKeyStatusResult {
+    return this.keyStatusView();
+  }
+
+  /** #33 `ai.discover`: allowlisted CLI agents (found flag, not executed) + reachable local endpoints. */
+  private aiDiscover(): AiDiscoveryResult {
+    const cli_agents: CliAgentInfo[] = CLI_AGENT_ORDER.map((id) => {
+      const sample = MOCK_CLI_AGENTS.find((agent) => agent.id === id)!;
+      const found = this.discoveryCliFound[id] === true;
+      return {
+        id,
+        display_name: sample.display_name,
+        found,
+        ...(found && sample.binary_path ? { binary_path: sample.binary_path } : {}),
+      };
+    });
+    const local_endpoints = this.discoveryEndpoints
+      .filter((endpoint) => endpoint.models.length > 0)
+      .map((endpoint) => ({ ...endpoint, models: [...endpoint.models] }));
+    return { cli_agents, local_endpoints };
+  }
+
+  /** #33 `ai.connectCli`: allowlisted + found agent; no keyring entry, replaces the active connection. */
+  private aiConnectCli(p: AiConnectCliParams): AiKeyStatusResult {
+    const agent = String(p.agent_id ?? '');
+    if (!(CLI_AGENT_ORDER as ReadonlyArray<string>).includes(agent)) {
+      throw mockError('INVALID_PARAMS', `Unknown CLI agent: ${agent}`, { field: 'agent_id' });
+    }
+    const id = agent as CliAgentId;
+    if (this.discoveryCliFound[id] !== true) {
+      throw mockError('AI_CLI_NOT_FOUND', `CLI agent ${id} is not on PATH`, {
+        agent_id: id,
+        retryable: false,
+      });
+    }
+    this.aiKey = {
+      kind: 'cli',
+      provider: `cli:${id}`,
+      providerLabel: cliConnectionLabel(id),
+      model: 'cli-default',
+      baseUrl: null,
+      rawKey: null,
+      maskedHint: null,
+      connectedAt: this.nowIso(),
+      lastUsedAt: null,
+      agentId: id,
+    };
+    // Connection-level event (`ai_call_id: null`, no call attached) — §12.2.
+    this.emit(EVENTS.aiUpdated, { ai_call_id: null, status: 'connected' });
+    return this.keyStatusView();
+  }
+
+  /** #33 `ai.connectLocal`: fixed loopback candidate + model from the endpoint's `/models`; replaces the active connection. */
+  private aiConnectLocal(p: AiConnectLocalParams): AiKeyStatusResult {
+    const baseUrl = typeof p.base_url === 'string' ? p.base_url.trim() : '';
+    const candidate = MOCK_LOCAL_CANDIDATES.find((item) => item.base_url === baseUrl);
+    if (!candidate) {
+      throw mockError('INVALID_PARAMS', `Unknown local endpoint: ${baseUrl}`, { field: 'base_url' });
+    }
+    const endpoint = this.discoveryEndpoints.find((item) => item.base_url === candidate.base_url);
+    if (!endpoint) {
+      throw mockError('AI_LOCAL_UNAVAILABLE', `Local endpoint ${candidate.base_url} is not answering`, {
+        base_url: candidate.base_url,
+        retryable: true,
+      });
+    }
+    const model = typeof p.model === 'string' ? p.model : '';
+    if (model === '' || model.length > 128 || !endpoint.models.includes(model)) {
+      throw mockError('AI_MODEL_NOT_FOUND', `Model ${model} is not served by ${endpoint.display_name}`, {
+        base_url: candidate.base_url,
+        model,
+        retryable: false,
+      });
+    }
+    this.aiKey = {
+      kind: 'local',
+      provider: `local:${candidate.base_url}`,
+      providerLabel: localConnectionLabel(endpoint.display_name),
+      model,
+      baseUrl: candidate.base_url,
+      rawKey: null,
+      maskedHint: null,
+      connectedAt: this.nowIso(),
+      lastUsedAt: null,
+      endpointName: endpoint.display_name,
+    };
+    this.emit(EVENTS.aiUpdated, { ai_call_id: null, status: 'connected' });
     return this.keyStatusView();
   }
 
@@ -1704,7 +1900,9 @@ export class MockTransport {
       });
     }
     this.aiKey = {
+      kind: 'byok',
       provider: providerId,
+      providerLabel: info.display_name,
       model,
       baseUrl: info.needs_base_url ? baseUrl : null,
       rawKey: apiKey,
@@ -1718,9 +1916,17 @@ export class MockTransport {
 
   private aiKeyRemove(): AiKeyRemoveResult {
     this.requireConsent();
+    if (this.aiKey === null) return { removed: false, connected: false };
     this.aiKey = null;
     this.emit(EVENTS.aiUpdated, { status: 'disconnected' } satisfies AiUpdatedEvent);
     return { removed: true, connected: false };
+  }
+
+  /** E-13 destination label for the active connection (BYOK catalog name; CLI/local add the fixed disclosure). */
+  private aiCallProviderLabel(key: MockAiKey): string {
+    if (key.kind === 'cli') return contextDestinationLabel('cli', key.providerLabel);
+    if (key.kind === 'local') return contextDestinationLabel('local', key.providerLabel);
+    return key.providerLabel;
   }
 
   private prepareAi(p: FixPrepareAiParams): FixPrepareAiResult {
@@ -1788,12 +1994,16 @@ export class MockTransport {
       decided_at: null,
       instruction,
     };
+    const key = this.aiKey;
+    const providerLabel = this.aiCallProviderLabel(key);
     this.aiCalls.push(call);
     return {
       ai_call_id: call.ai_call_id,
       finding_id: findingId,
-      provider: call.provider as FixPrepareAiResult['provider'],
-      display_name: providerById(call.provider)?.display_name ?? call.provider,
+      provider: key.kind === 'byok' ? (key.provider as FixPrepareAiResult['provider']) : null,
+      connection_kind: key.kind,
+      provider_label: providerLabel,
+      display_name: providerLabel,
       model: call.model,
       context_hash: call.context_hash,
       context_bytes: call.context_bytes,

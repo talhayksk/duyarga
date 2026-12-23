@@ -271,4 +271,19 @@ describe('error code -> Turkish user message mapping (architecture §5.1, UX §8
       'Dosya çok büyük; bu düzenleyicide en fazla 256 KB dosya düzenlenebilir.',
     );
   });
+
+  it('maps the round-5 local AI codes (#33) to their fixed Turkish copy', () => {
+    expect(userMessageForError({ code: 'AI_CLI_NOT_FOUND', message: 'x' })).toBe(
+      'Seçilen CLI ajanı bulunamadı. Kurulu olduğundan emin olup yeniden tarayın.',
+    );
+    expect(userMessageForError({ code: 'AI_CLI_FAILED', message: 'x' })).toBe(
+      'CLI ajanı isteği tamamlayamadı. Oturumunuzun açık olduğunu kontrol edip yeniden deneyin.',
+    );
+    expect(userMessageForError({ code: 'AI_LOCAL_UNAVAILABLE', message: 'x' })).toBe(
+      'Yerel model sunucusuna ulaşılamadı. Sunucunun çalıştığını kontrol edin.',
+    );
+    expect(userMessageForError({ code: 'AI_MODEL_NOT_FOUND', message: 'x' })).toBe(
+      'Seçilen model yerel sunucuda bulunamadı.',
+    );
+  });
 });

@@ -808,3 +808,137 @@ fn round_four_fix_user_edit_base_and_instruction_contract() {
     .unwrap();
     assert_eq!(present.instruction.as_deref(), Some("System.Text.Json kullan"));
 }
+
+#[test]
+fn round_five_local_ai_discovery_contract() {
+    // New error codes (#33).
+    let cases = [
+        (ErrorCode::AiCliNotFound, "AI_CLI_NOT_FOUND"),
+        (ErrorCode::AiCliFailed, "AI_CLI_FAILED"),
+        (ErrorCode::AiLocalUnavailable, "AI_LOCAL_UNAVAILABLE"),
+        (ErrorCode::AiModelNotFound, "AI_MODEL_NOT_FOUND"),
+    ];
+    for (code, wire) in cases {
+        assert_eq!(serde_json::to_value(code).unwrap(), json!(wire));
+        assert_eq!(code.code_str(), wire);
+        let parsed: ErrorCode = serde_json::from_value(json!(wire)).unwrap();
+        assert_eq!(parsed, code);
+    }
+
+    // New vocabularies.
+    assert_eq!(
+        AiConnectionKind::ALL.iter().map(|k| k.as_str()).collect::<Vec<_>>(),
+        vec!["byok", "cli", "local"]
+    );
+    assert_eq!(
+        CliAgentId::ALL.iter().map(|a| a.as_str()).collect::<Vec<_>>(),
+        vec!["opencode", "claude", "codex", "gemini"]
+    );
+    assert_eq!(serde_json::to_value(CliAgentId::Opencode).unwrap(), json!("opencode"));
+    assert!("claude".parse::<CliAgentId>().is_ok());
+    assert!("cursor".parse::<CliAgentId>().is_err());
+
+    // Discovery DTOs.
+    let found = CliAgentInfo {
+        id: CliAgentId::Opencode,
+        display_name: "opencode".into(),
+        found: true,
+        binary_path: Some("C:/bin/opencode.exe".into()),
+    };
+    let missing = CliAgentInfo {
+        id: CliAgentId::Codex,
+        display_name: "codex".into(),
+        found: false,
+        binary_path: None,
+    };
+    assert_eq!(serde_json::to_value(&missing).unwrap().get("binary_path"), None);
+    let local = LocalEndpointInfo {
+        id: "ollama".into(),
+        display_name: "Ollama".into(),
+        base_url: "http://127.0.0.1:11434/v1".into(),
+        models: vec!["llama3.2".into()],
+    };
+    let discovery = AiDiscoveryResult {
+        cli_agents: vec![found, missing],
+        local_endpoints: vec![local],
+    };
+    let wire = serde_json::to_value(&discovery).unwrap();
+    assert_eq!(wire["cli_agents"][0]["id"], "opencode");
+    assert_eq!(wire["cli_agents"][0]["binary_path"], "C:/bin/opencode.exe");
+    assert_eq!(wire["cli_agents"][1]["found"], false);
+    assert_eq!(wire["local_endpoints"][0]["models"][0], "llama3.2");
+    let back: AiDiscoveryResult = serde_json::from_value(wire).unwrap();
+    assert_eq!(back, discovery);
+
+    // Connect params: closed allowlist + deny_unknown_fields.
+    let cli: AiConnectCliParams = serde_json::from_value(json!({ "agent_id": "claude" })).unwrap();
+    assert_eq!(cli.agent_id, CliAgentId::Claude);
+    assert!(serde_json::from_value::<AiConnectCliParams>(json!({ "agent_id": "cursor" })).is_err());
+    assert!(serde_json::from_value::<AiConnectCliParams>(json!({ "agent_id": "claude", "x": 1 })).is_err());
+    let local_params: AiConnectLocalParams = serde_json::from_value(json!({
+        "base_url": "http://127.0.0.1:11434/v1", "model": "llama3.2"
+    }))
+    .unwrap();
+    assert_eq!(local_params.model, "llama3.2");
+    assert!(serde_json::from_value::<AiConnectLocalParams>(json!({
+        "base_url": "http://127.0.0.1:11434/v1", "model": "llama3.2", "extra": true
+    }))
+    .is_err());
+
+    // Additive keyStatus fields: present (null) when disconnected, populated for cli/local.
+    let status = AiKeyStatusResult {
+        connected: false,
+        provider: None,
+        connection_kind: None,
+        provider_label: None,
+        display_name: None,
+        model: None,
+        base_url: None,
+        masked_hint: None,
+        connected_at: None,
+        last_used_at: None,
+    };
+    let wire = serde_json::to_value(&status).unwrap();
+    assert!(wire.as_object().unwrap().contains_key("connection_kind"));
+    assert!(wire.as_object().unwrap().contains_key("provider_label"));
+    assert_eq!(wire["connection_kind"], Value::Null);
+    let cli_status = AiKeyStatusResult {
+        connected: true,
+        provider: None,
+        connection_kind: Some(AiConnectionKind::Cli),
+        provider_label: Some("CLI: opencode (kendi oturumu)".into()),
+        display_name: Some("CLI: opencode (kendi oturumu)".into()),
+        model: Some("cli-default".into()),
+        base_url: None,
+        masked_hint: None,
+        connected_at: Some("2026-12-22T10:00:00.000Z".into()),
+        last_used_at: None,
+    };
+    let wire = serde_json::to_value(&cli_status).unwrap();
+    assert_eq!(wire["connection_kind"], "cli");
+    assert_eq!(wire["provider"], Value::Null);
+    assert_eq!(wire["masked_hint"], Value::Null);
+    assert_eq!(wire["display_name"], wire["provider_label"]);
+
+    // FixPrepareAiResult: provider is nullable, connection_kind + provider_label always present.
+    let prepared = FixPrepareAiResult {
+        ai_call_id: "c1".into(),
+        finding_id: "f1".into(),
+        provider: None,
+        connection_kind: AiConnectionKind::Local,
+        provider_label: "Yerel model — Ollama (veri cihazdan çıkmaz)".into(),
+        display_name: "Yerel model — Ollama (veri cihazdan çıkmaz)".into(),
+        model: "llama3.2".into(),
+        context_hash: "a".repeat(64),
+        context_bytes: 10,
+        status: "awaiting_approval".into(),
+        items: vec![],
+        not_sent: vec![],
+    };
+    let wire = serde_json::to_value(&prepared).unwrap();
+    assert_eq!(wire["provider"], Value::Null);
+    assert_eq!(wire["connection_kind"], "local");
+    assert_eq!(wire["display_name"], wire["provider_label"]);
+    let back: FixPrepareAiResult = serde_json::from_value(wire).unwrap();
+    assert_eq!(back, prepared);
+}

@@ -6,6 +6,8 @@ use crate::kb_cmd::{load_effective_rule_packs, KbRuntime, KB_RUNTIME_KEY};
 use crate::mapping::*;
 use crate::settings;
 use chrono::{DateTime, Utc};
+use duyarga_ai::cli::{CliExecutor, ProcessCliExecutor};
+use duyarga_ai::local::{EndpointProbe, ReqwestEndpointProbe, UnavailableEndpointProbe};
 use duyarga_ai::secret::KeyringSecretStore;
 use duyarga_ai::transport::{HttpAiTransport, UnavailableAiTransport};
 use duyarga_ai::{AiTransport, SecretStore};
@@ -93,11 +95,14 @@ impl Default for EngineConfig {
     }
 }
 
-/// Injectable AI runtime (OS secret store + HTTP transport). Production uses the
-/// OS keychain and blocking reqwest; tests inject in-memory fakes.
+/// Injectable AI runtime (OS secret store + HTTP transport + local `/models`
+/// prober + CLI executor). Production uses the OS keychain, blocking reqwest
+/// and the allowlisted process executor; tests inject in-memory fakes.
 pub struct AiRuntime {
     pub secrets: Arc<dyn SecretStore>,
     pub transport: Arc<dyn AiTransport>,
+    pub local_probe: Arc<dyn EndpointProbe>,
+    pub cli: Arc<dyn CliExecutor>,
 }
 
 impl AiRuntime {
@@ -106,9 +111,15 @@ impl AiRuntime {
             Ok(t) => Arc::new(t),
             Err(_) => Arc::new(UnavailableAiTransport),
         };
+        let local_probe: Arc<dyn EndpointProbe> = match ReqwestEndpointProbe::new() {
+            Ok(p) => Arc::new(p),
+            Err(_) => Arc::new(UnavailableEndpointProbe),
+        };
         Self {
             secrets: Arc::new(KeyringSecretStore::new()),
             transport,
+            local_probe,
+            cli: Arc::new(ProcessCliExecutor),
         }
     }
 }
@@ -224,7 +235,7 @@ pub struct Engine {
     pub(crate) update_lock: Mutex<()>,
     /// Persisted update state (mirrored in `settings` under `internal.kb_runtime`).
     pub(crate) kb_runtime: Mutex<KbRuntime>,
-    /// AI secrets + transport (#07/#08).
+    /// AI secrets + transports (#07/#08, #33: local probe + CLI executor).
     pub(crate) ai_runtime: AiRuntime,
 }
 
@@ -538,9 +549,12 @@ impl Engine {
             "findings.decide" => self.cmd_findings_decide(params),
             "findings.clearDecision" => self.cmd_findings_clear_decision(params),
             "ai.providers.list" => self.cmd_ai_providers_list(),
+            "ai.discover" => to_value(self.cmd_ai_discover()),
             "ai.keyStatus" => self.cmd_ai_key_status(),
             "ai.keySet" => self.cmd_ai_key_set(params),
             "ai.keyRemove" => self.cmd_ai_key_remove(),
+            "ai.connectCli" => self.cmd_ai_connect_cli(params),
+            "ai.connectLocal" => self.cmd_ai_connect_local(params),
             "ai.decide" => self.cmd_ai_decide(params),
             "fix.prepareAi" => self.cmd_fix_prepare_ai(params),
             "fix.getUserEditBase" => self.cmd_fix_get_user_edit_base(params),

@@ -139,7 +139,7 @@ fn finding(
 #[test]
 fn open_configures_pragmas_and_records_migrations() {
     let (db, _dir) = open_db("pragmas");
-    assert_eq!(db.schema_version(), 5);
+    assert_eq!(db.schema_version(), 6);
     let conn = db.conn();
     let journal: String = conn
         .query_row("PRAGMA journal_mode", [], |r| r.get(0))
@@ -168,6 +168,7 @@ fn open_configures_pragmas_and_records_migrations() {
             (3, "kb_update_runs".to_string(), NOW.to_string()),
             (4, "decisions_ai_fixes".to_string(), NOW.to_string()),
             (5, "reports".to_string(), NOW.to_string()),
+            (6, "ai_local_connections".to_string(), NOW.to_string()),
         ]
     );
 }
@@ -451,7 +452,7 @@ fn reopening_an_up_to_date_database_is_a_noop() {
         settings::set(&db.conn(), "telemetry_enabled", &serde_json::json!(false), NOW).unwrap();
     }
     let db = Database::open(&path, NOW2).unwrap();
-    assert_eq!(db.schema_version(), 5);
+    assert_eq!(db.schema_version(), 6);
     assert!(!dir.join("backups").exists(), "no backup when nothing is pending");
     let value = settings::get(&db.conn(), "telemetry_enabled").unwrap();
     assert_eq!(value, Some(serde_json::json!(false)));
@@ -468,7 +469,7 @@ fn pending_migration_takes_a_backup_first_and_prunes_old_ones() {
     }
     // Same database opened by the newer build -> pending migrations + backup.
     let db = Database::open(&path, NOW2).unwrap();
-    assert_eq!(db.schema_version(), 5);
+    assert_eq!(db.schema_version(), 6);
     let backups: Vec<PathBuf> = std::fs::read_dir(dir.join("backups"))
         .unwrap()
         .map(|e| e.unwrap().path())
@@ -493,11 +494,13 @@ fn newer_schema_is_rejected_with_schema_too_new() {
             version: MIGRATIONS[0].version,
             name: MIGRATIONS[0].name,
             sql: MIGRATIONS[0].sql,
+            foreign_keys_off: MIGRATIONS[0].foreign_keys_off,
         },
         Migration {
             version: 99,
             name: "future",
             sql: "CREATE TABLE future_table (id TEXT PRIMARY KEY);",
+            foreign_keys_off: false,
         },
     ];
     {
@@ -1145,4 +1148,226 @@ fn round_four_reports_table_enforces_check_fk_and_cascade() {
     // Deleting the session cascades to its report rows.
     conn.execute("DELETE FROM sessions WHERE id = ?1", ["sess-r4"]).unwrap();
     assert!(duyarga_store::repos::reports::get(&conn, "rep-1").unwrap().is_none());
+}
+
+#[test]
+fn migration_0006_preserves_ai_rows_fk_links_and_extends_the_provider_check() {
+    let dir = temp_dir("round5-migration-0006");
+    let path = dir.join("duyarga.db");
+    let manifest = r#"{"schema":"duyarga.ai_context/v1"}"#;
+
+    // Build a schema-5 database (migrations 1..=5, the state shipped before #33).
+    {
+        let db = Database::open_with_migrations(&path, &MIGRATIONS[..5], NOW).unwrap();
+        assert_eq!(db.schema_version(), 5);
+        let conn = db.conn();
+        insert_workspace(&conn, "ws-6", "C:/work/r6");
+        insert_session(&conn, "sess-6", "ws-6");
+        insert_scan(&conn, "scan-6", "sess-6", "ws-6", NOW);
+        findings::insert_many(
+            &conn,
+            &[finding(
+                "f-6",
+                "sess-6",
+                "ws-6",
+                "scan-6",
+                Origin::Code,
+                Severity::High,
+                "fp-6",
+                Some("src/A.cs"),
+                None,
+            )],
+            NOW,
+        )
+        .unwrap();
+        // BYOK connection row + BYOK ai_call + fixes/finding_decisions links to it.
+        duyarga_store::repos::ai::upsert_connection(
+            &conn,
+            "openai",
+            "gpt-4o-mini",
+            None,
+            Some("••••••••7kQ2"),
+            NOW,
+        )
+        .unwrap();
+        duyarga_store::repos::ai::insert_call(
+            &conn,
+            &NewAiCallRow {
+                id: "call-6",
+                session_id: Some("sess-6"),
+                workspace_id: Some("ws-6"),
+                provider: "openai",
+                model: "gpt-4o-mini",
+                base_url: None,
+                purpose: "finding_fix",
+                linked_entity_type: Some("finding"),
+                linked_entity_id: Some("f-6"),
+                context_manifest_json: manifest,
+                context_hash: "hash-6",
+                context_bytes: 42,
+                status: "awaiting_approval",
+                decided_at: None,
+                decided_by: None,
+                client_request_id: None,
+                created_at: NOW,
+            },
+        )
+        .unwrap();
+        duyarga_store::repos::fixes::insert(
+            &conn,
+            &NewFixRow {
+                id: "fix-6",
+                session_id: "sess-6",
+                finding_id: Some("f-6"),
+                origin: "ai_solve",
+                ai_call_id: Some("call-6"),
+                state: "proposed",
+                base_manifest_json: "[]",
+                files_json: "[]",
+                diff_json: "{}",
+                summary_added: 1,
+                summary_removed: 1,
+                guard_result: "ok",
+                touches_tests: false,
+                test_expectation_changed: false,
+                created_at: NOW,
+            },
+        )
+        .unwrap();
+        duyarga_store::repos::decisions::insert(
+            &conn,
+            &NewDecisionRow {
+                id: "dec-6",
+                finding_id: "f-6",
+                session_id: "sess-6",
+                option: "solve",
+                status_before: FindingStatus::Open,
+                status_after: FindingStatus::Open,
+                user_note: None,
+                own_proposal_text: None,
+                ai_call_id: Some("call-6"),
+                fix_id: Some("fix-6"),
+                approval_id: None,
+                rescan_scan_id: None,
+                outcome: Some("not_applicable"),
+                is_bulk: false,
+                decided_by: "yerel kullanıcı",
+                decided_at: NOW,
+                client_request_id: None,
+            },
+        )
+        .unwrap();
+    }
+
+    // Upgrade to schema 6: migration 0006 rebuilds both tables with foreign keys off.
+    let db = Database::open(&path, NOW2).unwrap();
+    assert_eq!(db.schema_version(), 6);
+    assert!(dir.join("backups").exists(), "pre-5 backup was taken");
+    let mut backup_names: Vec<String> = std::fs::read_dir(dir.join("backups"))
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().to_string())
+        .collect();
+    backup_names.sort();
+    assert!(backup_names.iter().any(|n| n.starts_with("duyarga-pre-5-")), "backup names: {backup_names:?}");
+
+    let conn = db.conn();
+    // Foreign keys are re-enabled after the migration.
+    let fk: i64 = conn.query_row("PRAGMA foreign_keys", [], |r| r.get(0)).unwrap();
+    assert_eq!(fk, 1);
+
+    // All rows survived and the links into ai_calls were NOT nulled.
+    let call = duyarga_store::repos::ai::get_call(&conn, "call-6").unwrap().expect("ai_calls row preserved");
+    assert_eq!(call.provider, "openai");
+    assert_eq!(call.model, "gpt-4o-mini");
+    assert_eq!(call.context_hash, "hash-6");
+    assert_eq!(call.context_bytes, 42);
+    let connection = duyarga_store::repos::ai::get_connection(&conn)
+        .unwrap()
+        .expect("ai_connections row preserved");
+    assert_eq!(connection.provider, "openai");
+    assert_eq!(connection.masked_hint.as_deref(), Some("••••••••7kQ2"));
+    let fix = duyarga_store::repos::fixes::get(&conn, "fix-6").unwrap().unwrap();
+    assert_eq!(fix.ai_call_id.as_deref(), Some("call-6"), "fixes.ai_call_id must survive the rebuild");
+    let decisions = duyarga_store::repos::decisions::for_finding(&conn, "f-6").unwrap();
+    assert_eq!(decisions.len(), 1);
+    assert_eq!(decisions[0].ai_call_id.as_deref(), Some("call-6"), "finding_decisions.ai_call_id must survive");
+
+    // Extended provider CHECK on ai_connections: cli:/local: accepted, others rejected.
+    let insert_connection = |provider: &str, masked: Option<&str>, now: &str| {
+        conn.execute(
+            "INSERT INTO ai_connections (id, provider, model, base_url, masked_hint, connected_at, last_used_at)
+             VALUES (1, ?1, 'm', NULL, ?2, ?3, NULL)
+             ON CONFLICT(id) DO UPDATE SET provider = excluded.provider, masked_hint = excluded.masked_hint",
+            rusqlite::params![provider, masked, now],
+        )
+    };
+    insert_connection("cli:opencode", None, NOW2).unwrap();
+    insert_connection("local:http://127.0.0.1:11434/v1", None, NOW2).unwrap();
+    assert!(insert_connection("foo", None, NOW2).is_err(), "unknown provider must be rejected");
+    assert!(insert_connection("cli:", None, NOW2).is_ok(), "GLOB cli:* is the coarse CHECK (validated in code)");
+    assert!(
+        insert_connection("local:http://localhost:11434/v1", None, NOW2).is_err(),
+        "local endpoints must be literal 127.0.0.1"
+    );
+    assert!(
+        insert_connection("local:http://127.0.0.1:9999/v1", None, NOW2).is_ok(),
+        "the CHECK only covers the 127.0.0.1 prefix; candidates are validated in code"
+    );
+    // masked_hint is nullable now (cli/local have no key).
+    let masked: Option<String> = conn
+        .query_row("SELECT masked_hint FROM ai_connections WHERE id = 1", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(masked, None);
+    let stored = duyarga_store::repos::ai::get_connection(&conn).unwrap().unwrap();
+    assert_eq!(stored.masked_hint, None);
+    // BYOK masked_hint still round-trips through the Option field.
+    duyarga_store::repos::ai::upsert_connection(&conn, "openai", "gpt-4o-mini", None, Some("••••••••7kQ2"), NOW2).unwrap();
+    assert_eq!(
+        duyarga_store::repos::ai::get_connection(&conn).unwrap().unwrap().masked_hint.as_deref(),
+        Some("••••••••7kQ2")
+    );
+
+    // Extended provider CHECK on ai_calls (same rule as ai_connections).
+    let insert_call = |id: &str, provider: &str| {
+        duyarga_store::repos::ai::insert_call(
+            &conn,
+            &NewAiCallRow {
+                id,
+                session_id: Some("sess-6"),
+                workspace_id: Some("ws-6"),
+                provider,
+                model: "cli-default",
+                base_url: None,
+                purpose: "finding_fix",
+                linked_entity_type: Some("finding"),
+                linked_entity_id: Some("f-6"),
+                context_manifest_json: manifest,
+                context_hash: "h",
+                context_bytes: 1,
+                status: "awaiting_approval",
+                decided_at: None,
+                decided_by: None,
+                client_request_id: None,
+                created_at: NOW2,
+            },
+        )
+    };
+    insert_call("call-cli", "cli:opencode").unwrap();
+    insert_call("call-local", "local:http://127.0.0.1:11434/v1").unwrap();
+    assert!(insert_call("call-bad", "foo").is_err(), "unknown provider must be rejected on ai_calls");
+    assert!(
+        insert_call("call-bad-local", "local:http://localhost:11434/v1").is_err(),
+        "local:http://localhost:... must be rejected on ai_calls"
+    );
+
+    // The indexes of ai_calls exist after the rebuild.
+    let index_names: Vec<String> = {
+        let mut stmt = conn
+            .prepare("SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'ai_calls'")
+            .unwrap();
+        let rows = stmt.query_map([], |r| r.get(0)).unwrap();
+        rows.map(|r| r.unwrap()).collect()
+    };
+    assert!(index_names.iter().any(|n| n == "idx_ai_calls_session"), "indexes: {index_names:?}");
+    assert!(index_names.iter().any(|n| n == "idx_ai_calls_client_req"), "indexes: {index_names:?}");
 }

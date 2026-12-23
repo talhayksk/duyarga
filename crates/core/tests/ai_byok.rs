@@ -8,7 +8,6 @@ use duyarga_ai::secret::SecretStore;
 use duyarga_ai::transport::AiTransportErrorKind;
 use duyarga_ai::{AiError, AiErrorKind};
 use duyarga_contract::ErrorCode;
-use duyarga_contract::vocab::AiProvider;
 use serde_json::{json, Value};
 use std::sync::Arc;
 use support::*;
@@ -208,6 +207,7 @@ fn secret_store_failure_prevents_connection_and_leaks_nothing() {
         duyarga_core::AiRuntime {
             secrets: Arc::new(FailingSecretStore),
             transport: transport.clone(),
+            ..duyarga_core::AiRuntime::production()
         },
     )
     .expect("engine opens");
@@ -372,7 +372,7 @@ fn ai_approve_sends_exactly_the_approved_manifest_body() {
     let ctx: StoredContext = serde_json::from_str(&call.context_manifest_json).unwrap();
     let (hash, _) = compute_hash(&ctx).unwrap();
     assert_eq!(hash, call.context_hash);
-    assert_eq!(ctx.provider, AiProvider::OpenAi);
+    assert_eq!(ctx.provider, "openai");
     assert_eq!(ctx.model, "gpt-4o-mini");
     let rendered = render_context(&ctx).unwrap();
     let req = env.transport.last_request();

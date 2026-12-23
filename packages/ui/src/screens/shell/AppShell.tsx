@@ -4,9 +4,15 @@
  * AI status, KB status and offline note. Onboarding screens render outside it.
  */
 import { useCallback, useEffect, useState } from 'react';
+import { useQuery } from '@tanstack/react-query';
 import { NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
 import type { ShellData } from '../../ipc/adapters';
-import { aiProviderLabel, errorMessage, kbErrorHeadline } from '../../ipc/adapters';
+import {
+  aiStatusBarLabel,
+  errorMessage,
+  kbErrorHeadline,
+  toAiKeyStatusView,
+} from '../../ipc/adapters';
 import { useIpc } from '../../app/ipcContext';
 import { useOffline } from '../../app/useOffline';
 import { deriveScanProgress } from '../../domain/scanProgress';
@@ -41,6 +47,21 @@ export function AppShell({ shell }: { shell: ShellData }) {
   const kbActiveVersion = useKbStore((s) => s.activeVersion);
   const hydrateKbStatus = useKbStore((s) => s.hydrateFromStatus);
   const [menuOpen, setMenuOpen] = useState(false);
+
+  // #33: BYOK/CLI/local status label comes from `ai.keyStatus` (connection_kind
+  // + provider_label). Only fetched while the bootstrap reports a connection,
+  // so a disconnected app issues no extra request; `evt.ai.updated` and the
+  // E-07 connect/disconnect handlers invalidate this shared query.
+  const keyStatusQuery = useQuery({
+    queryKey: ['ai-key-status'],
+    enabled: shell.ai.connected,
+    queryFn: async () => toAiKeyStatusView(await client.request('ai.keyStatus', {})),
+  });
+  const aiText = aiStatusBarLabel(
+    shell.ai.connected,
+    keyStatusQuery.data,
+    shell.ai.provider,
+  );
 
   // Seed the KB runtime (banner, status bar, B-31 cards) from the persisted
   // `kb.status` runtime fields on boot; live events take over afterwards.
@@ -203,9 +224,7 @@ export function AppShell({ shell }: { shell: ShellData }) {
             ) : null}
 
             <span className={styles.statusItem}>
-              {shell.ai.connected
-                ? `AI: Bağlı (${aiProviderLabel(shell.ai.provider)})`
-                : 'AI: Bağlı değil —'}
+              {aiText}
               {!shell.ai.connected ? <AiKeyLink /> : null}
             </span>
 

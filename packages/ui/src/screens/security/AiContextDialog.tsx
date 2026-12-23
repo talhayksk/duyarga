@@ -1,12 +1,18 @@
 /**
- * E-13 — AI context approval dialog (#07/#08).
+ * E-13 — AI context approval dialog (#07/#08 + #33 connection kinds).
  *
- * Shows the provider, the exact "Gönderilecek" items (label + size + optional
- * preview toggle) and the "Gönderilmeyecek" list, states that the approval is
- * valid for this call only and offers [Vazgeç] / [Onayla ve gönder]. There is
- * deliberately no "remember" option (UX K2). After approval the dialog shows
- * "Yanıt bekleniyor…" with [İptal] (records a denial/cancel; nothing else is
- * sent). Esc = Vazgeç / İptal; focus starts on the heading.
+ * Shows the provider/destination, the exact "Gönderilecek" items (label +
+ * size + optional preview toggle) and the "Gönderilmeyecek" list, states that
+ * the approval is valid for this call only and offers [Vazgeç] / [Onayla ve
+ * gönder]. There is deliberately no "remember" option (UX K2). After approval
+ * the dialog shows "Yanıt bekleniyor…" with [İptal] (records a denial/cancel;
+ * nothing else is sent). Esc = Vazgeç / İptal; focus starts on the heading.
+ *
+ * #33: the destination line comes from the connection kind + provider label
+ * (BYOK unchanged; CLI "CLI: opencode (kendi oturumu — opencode'un
+ * yapılandırdığı sağlayıcı)" + its note; local "Yerel model — Ollama (veri
+ * cihazdan çıkmaz)"). The CLI note is linked to the dialog via
+ * aria-describedby.
  */
 import { useState } from 'react';
 import type { ContextPhase } from '../../state/fixFlowStore';
@@ -21,7 +27,10 @@ import {
   CONTEXT_PREVIEW_SHOW,
   CONTEXT_SENT_HEADING,
   CONTEXT_WAITING,
+  cliAgentFromLabel,
+  cliContextNote,
   contextBody,
+  contextDestinationLabel,
 } from '../../domain/decisions';
 import { Button } from '../../components/Button';
 import { ErrorBox } from '../../components/Feedback';
@@ -48,6 +57,11 @@ export function AiContextDialog({
   onCloseError,
 }: AiContextDialogProps) {
   const [expanded, setExpanded] = useState<Set<number>>(() => new Set());
+
+  const destination = contextDestinationLabel(call.connectionKind, call.providerLabel);
+  const body = contextBody(call.connectionKind, destination);
+  const cliAgent = call.connectionKind === 'cli' ? cliAgentFromLabel(call.providerLabel) : null;
+  const cliNote = cliAgent !== null ? cliContextNote(cliAgent) : null;
 
   function togglePreview(index: number) {
     setExpanded((prev) => {
@@ -90,7 +104,12 @@ export function AiContextDialog({
         <p role="status" className={styles.guidanceTitle}>
           {CONTEXT_WAITING}
         </p>
-        <p>{contextBody(call.providerLabel)}</p>
+        <p id="context-destination">{body}</p>
+        {cliNote ? (
+          <p id="context-cli-note" className={styles.noticeStatus}>
+            {cliNote}
+          </p>
+        ) : null}
       </ModalDialog>
     );
   }
@@ -99,6 +118,7 @@ export function AiContextDialog({
     <ModalDialog
       title={CONTEXT_DIALOG_TITLE}
       eyebrow={call.providerLabel}
+      describedBy={cliNote ? 'context-destination context-cli-note' : 'context-destination'}
       onClose={() => {
         if (!busy) onDeny();
       }}
@@ -114,7 +134,12 @@ export function AiContextDialog({
         </>
       }
     >
-      <p>{contextBody(call.providerLabel)}</p>
+      <p id="context-destination">{body}</p>
+      {cliNote ? (
+        <p id="context-cli-note" className={styles.noticeStatus}>
+          {cliNote}
+        </p>
+      ) : null}
 
       <section className={styles.detailSection} aria-labelledby="context-sent-heading">
         <h3 id="context-sent-heading" className={styles.detailHeading}>

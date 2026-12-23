@@ -112,6 +112,13 @@ const MESSAGES: Record<string, string> = {
     'Bu dosya ikili (binary) veya geçersiz kodlamada olduğu için metin olarak düzenlenemez.',
   FIX_FILE_TOO_LARGE:
     'Dosya çok büyük; bu düzenleyicide en fazla 256 KB dosya düzenlenebilir.',
+  /* --- round 5 (#33 local AI discovery) codes from crates/contract ErrorCode --- */
+  AI_CLI_NOT_FOUND: 'Seçilen CLI ajanı bulunamadı. Kurulu olduğundan emin olup yeniden tarayın.',
+  AI_CLI_FAILED:
+    'CLI ajanı isteği tamamlayamadı. Oturumunuzun açık olduğunu kontrol edip yeniden deneyin.',
+  AI_LOCAL_UNAVAILABLE:
+    'Yerel model sunucusuna ulaşılamadı. Sunucunun çalıştığını kontrol edin.',
+  AI_MODEL_NOT_FOUND: 'Seçilen model yerel sunucuda bulunamadı.',
 };
 
 const FALLBACK = 'Beklenmeyen bir hata oluştu. Yeniden deneyin.';

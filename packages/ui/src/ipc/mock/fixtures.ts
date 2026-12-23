@@ -12,12 +12,14 @@ import type {
   AiProviderInfo,
   AngularDetection,
   AppInfo,
+  CliAgentInfo,
   DetectionNote,
   DotnetDetection,
   FileCounts,
   FindingDetail,
   FixDetail,
   KbStatus,
+  LocalEndpointInfo,
   ModulesAvailability,
   RulePackStatus,
   SkippedFile,
@@ -1066,6 +1068,73 @@ export function providerById(id: string): AiProviderInfo | null {
 
 export function providerDisplayName(id: string): string {
   return providerById(id)?.display_name ?? id;
+}
+
+/* ------------------------------------------------------------------ */
+/* Round 5 (#33) fixtures: local AI discovery (UX Ek-10)               */
+/* ------------------------------------------------------------------ */
+
+/** Fixed CLI allowlist order (BE `CliAgentId`: opencode, claude, codex, gemini). */
+export const CLI_AGENT_ORDER: ReadonlyArray<CliAgentInfo['id']> = [
+  'opencode',
+  'claude',
+  'codex',
+  'gemini',
+];
+
+/** `ai.discover` sample `cli_agents`: opencode + claude installed; codex/gemini not found. */
+export const MOCK_CLI_AGENTS: CliAgentInfo[] = [
+  {
+    id: 'opencode',
+    display_name: 'opencode',
+    found: true,
+    binary_path: 'C:\\Users\\kullanici\\.bun\\bin\\opencode.exe',
+  },
+  {
+    id: 'claude',
+    display_name: 'claude',
+    found: true,
+    binary_path: 'C:\\Users\\kullanici\\AppData\\Roaming\\npm\\claude.cmd',
+  },
+  { id: 'codex', display_name: 'codex', found: false },
+  { id: 'gemini', display_name: 'gemini', found: false },
+];
+
+/** Default reachable local endpoint: Ollama with three models (UX Ek-10). */
+export const MOCK_LOCAL_OLLAMA: LocalEndpointInfo = {
+  id: 'ollama',
+  display_name: 'Ollama',
+  base_url: 'http://127.0.0.1:11434/v1',
+  models: ['llama3.2', 'qwen2.5-coder:7b', 'deepseek-r1:8b'],
+};
+
+/** Second endpoint for multi-row layout tests (injectable; not reachable by default). */
+export const MOCK_LOCAL_LMSTUDIO: LocalEndpointInfo = {
+  id: 'lmstudio',
+  display_name: 'LM Studio',
+  base_url: 'http://127.0.0.1:1234/v1',
+  models: ['local-model'],
+};
+
+/** Fixed loopback candidates `connectLocal` accepts (BE `validate_local_base_url`). */
+export const MOCK_LOCAL_CANDIDATES: ReadonlyArray<{
+  id: string;
+  display_name: string;
+  base_url: string;
+}> = [
+  { id: 'ollama', display_name: 'Ollama', base_url: 'http://127.0.0.1:11434/v1' },
+  { id: 'lmstudio', display_name: 'LM Studio', base_url: 'http://127.0.0.1:1234/v1' },
+  { id: 'llamacpp', display_name: 'llama.cpp', base_url: 'http://127.0.0.1:8080/v1' },
+  { id: 'vllm', display_name: 'vLLM', base_url: 'http://127.0.0.1:8000/v1' },
+];
+
+/** Connection labels for `ai.keyStatus` / `ai.keyStatus`-backed views. */
+export function cliConnectionLabel(agent: string): string {
+  return `CLI: ${agent} (kendi oturumu)`;
+}
+
+export function localConnectionLabel(displayName: string): string {
+  return `Yerel model — ${displayName}`;
 }
 
 /** Last label segment of a file path (`OrderImportService.cs`). */

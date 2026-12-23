@@ -10,9 +10,9 @@
 
 use crate::finding::{DependencyInfo, FixGuidance, Location};
 use crate::vocab::{
-    AiCallDecision, AiProvider, ApprovalDecision, Confidence, ConsentKind, FindingDecisionOption,
-    FindingStatus, FixPrepareMode, ModuleStatus, Origin, ReportFormat, ScanKind, ScanStatus,
-    ScanTrigger, Severity, WorkspaceKind,
+    AiCallDecision, AiConnectionKind, AiProvider, ApprovalDecision, CliAgentId, Confidence,
+    ConsentKind, FindingDecisionOption, FindingStatus, FixPrepareMode, ModuleStatus, Origin,
+    ReportFormat, ScanKind, ScanStatus, ScanTrigger, Severity, WorkspaceKind,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -729,19 +729,76 @@ pub struct AiKeySetParams {
     pub base_url: Option<String>,
 }
 
-/// Connection status returned by `ai.keyStatus`, `ai.keySet` and embedded in `app.bootstrap`.
-/// Never contains the raw key: only the masked hint (`••••••••7kQ2`).
+/// Connection status returned by `ai.keyStatus`, `ai.keySet`, `ai.connectCli`,
+/// `ai.connectLocal` and embedded in `app.bootstrap`. Never contains the raw
+/// key: only the masked hint (`••••••••7kQ2`, BYOK only; `null` for cli/local).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[ts(export)]
 pub struct AiKeyStatusResult {
     pub connected: bool,
     pub provider: Option<AiProvider>,
+    /// `byok` | `cli` | `local`; `null` when no connection exists (#33).
+    pub connection_kind: Option<AiConnectionKind>,
+    /// Human label of the active connection (catalog label, `CLI: <agent> (kendi oturumu)`,
+    /// `Yerel model — <name>`); `null` when not connected (#33).
+    pub provider_label: Option<String>,
     pub display_name: Option<String>,
     pub model: Option<String>,
     pub base_url: Option<String>,
     pub masked_hint: Option<String>,
     pub connected_at: Option<String>,
     pub last_used_at: Option<String>,
+}
+
+/// One allowlisted CLI agent found by `ai.discover` (PATH lookup only; the
+/// binary is never executed and `binary_path` is display-only, never persisted).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct CliAgentInfo {
+    pub id: CliAgentId,
+    pub display_name: String,
+    pub found: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub binary_path: Option<String>,
+}
+
+/// One reachable fixed loopback OpenAI-compatible endpoint found by `ai.discover`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct LocalEndpointInfo {
+    /// Fixed candidate id: `ollama` | `lmstudio` | `llamacpp` | `vllm`.
+    pub id: String,
+    pub display_name: String,
+    pub base_url: String,
+    pub models: Vec<String>,
+}
+
+/// Result of `ai.discover`: all four allowlisted CLI agents (found or not) and
+/// only the reachable fixed local endpoints.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct AiDiscoveryResult {
+    pub cli_agents: Vec<CliAgentInfo>,
+    pub local_endpoints: Vec<LocalEndpointInfo>,
+}
+
+/// `ai.connectCli` params: one agent of the closed allowlist (#33).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+#[serde(deny_unknown_fields)]
+pub struct AiConnectCliParams {
+    pub agent_id: CliAgentId,
+}
+
+/// `ai.connectLocal` params: one of the four fixed loopback base URLs and a
+/// model from its `/models` list (#33).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+#[serde(deny_unknown_fields)]
+pub struct AiConnectLocalParams {
+    pub base_url: String,
+    pub model: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
@@ -816,7 +873,12 @@ pub struct FixPrepareAiParams {
 pub struct FixPrepareAiResult {
     pub ai_call_id: String,
     pub finding_id: String,
-    pub provider: AiProvider,
+    /// BYOK provider; `null` for CLI / local connections (#33).
+    pub provider: Option<AiProvider>,
+    /// `byok` | `cli` | `local` (#33).
+    pub connection_kind: AiConnectionKind,
+    /// E-13 target label; `display_name` equals this value (#33).
+    pub provider_label: String,
     pub display_name: String,
     pub model: String,
     pub context_hash: String,

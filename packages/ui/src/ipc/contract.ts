@@ -19,6 +19,9 @@
  */
 import {
   EVENT_NAMES,
+  type AiConnectCliParams,
+  type AiConnectLocalParams,
+  type AiDiscoveryResult,
   type AppBootstrap,
   type AppInfo,
   type ApiError,
@@ -181,6 +184,9 @@ export interface MethodMap {
   'findings.decide': { params: FindingsDecideParams; result: FindingsDecideResult };
   'findings.clearDecision': { params: FindingsClearDecisionParams; result: FindingDetail };
   'ai.providers.list': { params: NoParams; result: AiProvidersListResult };
+  'ai.discover': { params: NoParams; result: AiDiscoveryResult };
+  'ai.connectCli': { params: AiConnectCliParams; result: AiKeyStatusResult };
+  'ai.connectLocal': { params: AiConnectLocalParams; result: AiKeyStatusResult };
   'ai.keyStatus': { params: NoParams; result: AiKeyStatusResult };
   'ai.keySet': { params: AiKeySetParams; result: AiKeyStatusResult };
   'ai.keyRemove': { params: NoParams; result: AiKeyRemoveResult };

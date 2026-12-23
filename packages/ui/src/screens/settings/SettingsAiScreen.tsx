@@ -1,5 +1,5 @@
 /**
- * E-07 — Ayarlar → AI anahtarı (BYOK, #07).
+ * E-07 — Ayarlar → AI anahtarı (BYOK, #07) + #33 "Sistemde bulunanlar".
  *
  * Provider select (`ai.providers.list`), API key (password field + show/hide),
  * model and base URL for Azure OpenAI / OpenAI-compatible endpoints. [Bağlan ve
@@ -8,8 +8,15 @@
  * and [Bağlantıyı kes] (confirmation → `ai.keyRemove`). Error states: 401,
  * offline and timeout copy; the key is never saved on failure and never shown
  * in clear after saving.
+ *
+ * #33: the connected card is the single connection card for all kinds (BYOK
+ * unchanged, CLI "Bağlı: CLI: opencode (kendi oturumu) • Anahtar: gerekmez",
+ * local with address + model); disconnect confirmation copy depends on the
+ * kind. The "Sistemde bulunanlar" section lives below and runs discovery on
+ * open. A successful discovery connect focuses the card heading and announces
+ * "Bağlandı: …"; a disconnect focuses the page heading.
  */
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useIpc } from '../../app/ipcContext';
 import { useOffline } from '../../app/useOffline';
@@ -26,7 +33,6 @@ import {
 } from '../../ipc/adapters';
 import {
   AI_BASE_URL_REQUIRED_ERROR,
-  AI_DISCONNECT_BODY,
   AI_DISCONNECT_TITLE,
   AI_DISCONNECTED_NOTICE,
   AI_KEY_REQUIRED_ERROR,
@@ -34,12 +40,19 @@ import {
   AI_MODEL_REQUIRED_ERROR,
   AI_OFFLINE_NOTE,
   AI_SETTINGS_EMPTY_COPY,
+  LOCAL_CARD_NOTE,
+  aiDisconnectBody,
+  cliAgentFromLabel,
+  cliCardNote,
+  connectedAnnouncement,
+  localServerName,
 } from '../../domain/decisions';
 import { useAppStore } from '../../state/appStore';
 import { Button } from '../../components/Button';
 import { ErrorBox } from '../../components/Feedback';
 import { ModalDialog } from '../../components/ModalDialog';
 import { ScreenTitle } from '../../components/ScreenTitle';
+import { AiDiscoverySection } from './AiDiscoverySection';
 import styles from '../screens.module.css';
 import comp from '../../components/components.module.css';
 
@@ -82,6 +95,9 @@ export function SettingsAiScreen({ shell }: { shell: ShellData }) {
   const [disconnectOpen, setDisconnectOpen] = useState(false);
   const [disconnectBusy, setDisconnectBusy] = useState(false);
   const [disconnectError, setDisconnectError] = useState<string | null>(null);
+  const connectedTitleRef = useRef<HTMLParagraphElement>(null);
+  const pendingConnectFocusRef = useRef(false);
+  const pendingTitleFocusRef = useRef(false);
 
   // Default to the first provider once the list arrives (and keep the model in sync).
   useEffect(() => {
@@ -93,6 +109,23 @@ export function SettingsAiScreen({ shell }: { shell: ShellData }) {
 
   const selected = providers.find((provider) => provider.id === providerId) ?? null;
   const connected = keyStatus?.connected === true;
+  const connectionKind = keyStatus?.connectionKind ?? null;
+  const isByok = connected && (connectionKind === null || connectionKind === 'byok');
+  const cliAgent = cliAgentFromLabel(keyStatus?.providerLabel);
+
+  // #33: after a successful discovery connect focus moves to the connected
+  // card heading (type label); after a disconnect focus moves to the page h1.
+  useEffect(() => {
+    if (!pendingConnectFocusRef.current || !connected || !connectedTitleRef.current) return;
+    pendingConnectFocusRef.current = false;
+    connectedTitleRef.current.focus();
+  }, [connected, keyStatus]);
+
+  useEffect(() => {
+    if (!pendingTitleFocusRef.current || connected || keyStatusQuery.isPending) return;
+    pendingTitleFocusRef.current = false;
+    document.getElementById('ai-screen-title')?.focus();
+  }, [connected, keyStatusQuery.isPending]);
 
   function handleProviderChange(nextId: string) {
     const previous = selected;
@@ -154,6 +187,7 @@ export function SettingsAiScreen({ shell }: { shell: ShellData }) {
       await client.request('ai.keyRemove', {});
       queryClient.setQueryData<AiKeyStatusView>(['ai-key-status'], toAiKeyStatusView({ connected: false }));
       setDisconnectOpen(false);
+      pendingTitleFocusRef.current = true;
       setNotice(AI_DISCONNECTED_NOTICE);
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: ['ai-key-status'] }),
@@ -166,6 +200,17 @@ export function SettingsAiScreen({ shell }: { shell: ShellData }) {
     }
   }
 
+  /** #33: a discovery connect succeeded — update the shared status, announce and focus the card. */
+  function handleDiscoveryConnected(status: AiKeyStatusView) {
+    pendingConnectFocusRef.current = true;
+    setNotice(connectedAnnouncement(status.providerLabel ?? 'AI bağlantısı'));
+    queryClient.setQueryData<AiKeyStatusView>(['ai-key-status'], status);
+    void Promise.all([
+      queryClient.invalidateQueries({ queryKey: ['ai-key-status'] }),
+      queryClient.invalidateQueries({ queryKey: ['shell'] }),
+    ]);
+  }
+
   const keyStatusLine =
     keyStatus?.line ||
     (shell.ai.connected
@@ -174,7 +219,7 @@ export function SettingsAiScreen({ shell }: { shell: ShellData }) {
 
   return (
     <div className={styles.page}>
-      <ScreenTitle>AI anahtarı</ScreenTitle>
+      <ScreenTitle id="ai-screen-title">AI anahtarı</ScreenTitle>
 
       {notice ? (
         <p role="status" className={styles.noticeStatus}>
@@ -195,14 +240,34 @@ export function SettingsAiScreen({ shell }: { shell: ShellData }) {
           <h2 id="ai-connected-title" className={styles.cardTitle}>
             AI bağlantısı
           </h2>
-          <p className={styles.guidanceTitle} data-testid="ai-key-status">
-            {keyStatusLine}
+          <p
+            ref={connectedTitleRef}
+            tabIndex={-1}
+            className={styles.guidanceTitle}
+            data-testid="ai-key-status"
+          >
+            {isByok ? keyStatusLine : (keyStatus?.titleLine ?? '')}
           </p>
-          {keyStatus?.model ? <p className={styles.muted}>Model: {keyStatus.model}</p> : null}
-          <p className={styles.muted}>
-            Anahtar yalnızca işletim sisteminin kimlik bilgisi kasasında saklanır; arayüzde,
-            raporlarda ve kayıtlarda açık metin olarak görünmez.
-          </p>
+          {isByok ? (
+            <>
+              {keyStatus?.model ? <p className={styles.muted}>Model: {keyStatus.model}</p> : null}
+              <p className={styles.muted}>
+                Anahtar yalnızca işletim sisteminin kimlik bilgisi kasasında saklanır; arayüzde,
+                raporlarda ve kayıtlarda açık metin olarak görünmez.
+              </p>
+            </>
+          ) : (
+            <>
+              {keyStatus?.details.map((detail) => (
+                <p key={detail} className={styles.muted}>
+                  {detail}
+                </p>
+              ))}
+              <p className={styles.muted}>
+                {connectionKind === 'cli' ? cliCardNote(cliAgent ?? 'CLI') : LOCAL_CARD_NOTE}
+              </p>
+            </>
+          )}
           <div className={styles.consentActions}>
             <Button
               variant="secondary"
@@ -388,6 +453,8 @@ export function SettingsAiScreen({ shell }: { shell: ShellData }) {
         </>
       )}
 
+      <AiDiscoverySection keyStatus={keyStatus} onConnected={handleDiscoveryConnected} />
+
       {disconnectOpen ? (
         <ModalDialog
           title={AI_DISCONNECT_TITLE}
@@ -415,7 +482,12 @@ export function SettingsAiScreen({ shell }: { shell: ShellData }) {
             </>
           }
         >
-          <p>{AI_DISCONNECT_BODY}</p>
+          <p>
+            {aiDisconnectBody(connectionKind, {
+              agent: cliAgent,
+              serverName: localServerName(keyStatus?.providerLabel),
+            })}
+          </p>
           {disconnectError ? <ErrorBox message={disconnectError} /> : null}
         </ModalDialog>
       ) : null}

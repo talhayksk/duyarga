@@ -380,6 +380,7 @@ fn rescan_tool_error_marks_the_fix_fixed_unverified_never_verified_and_revert_st
         AiRuntime {
             secrets: secrets.clone(),
             transport: transport.clone(),
+            ..AiRuntime::production()
         },
     )
     .expect("engine opens");

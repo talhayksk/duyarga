@@ -1,20 +1,27 @@
-//! `ai.*` commands (#07): provider catalog, BYOK key lifecycle and the per-call
-//! context approval gate.
+//! `ai.*` commands (#07, #33): provider catalog, BYOK key lifecycle, local AI
+//! discovery/connections (allowlisted CLI agents + fixed loopback endpoints)
+//! and the per-call context approval gate.
 //!
 //! Key handling rules: the raw API key is validated with a tiny provider call
 //! first, then written ONLY to the injected OS secret store; SQLite, events,
-//! errors and responses only ever see the masked hint (`••••••••7kQ2`).
+//! errors and responses only ever see the masked hint (`••••••••7kQ2`). CLI and
+//! local connections have no key at all (keyring is never written; masked_hint
+//! is NULL) and no live call is made when connecting.
 
 use crate::engine::{new_id, now_utc, parse_params, to_value, Engine, LOCAL_USER};
 use crate::fix_cmd::{call_own_instruction, finish_fix_ai_call};
 use crate::mapping::{ai_connection_to_status, map_ai_error, map_store_error, map_write_error};
+use duyarga_ai::canonical::sha256_hex;
+use duyarga_ai::cli::run_with;
 use duyarga_ai::context::{
-    build_item, compute_hash, render_context, verify_manifest, StoredContext, CONTEXT_SCHEMA,
+    build_item, compute_hash, render_cli_prompt, render_context, verify_manifest, StoredContext,
+    CONTEXT_SCHEMA,
 };
+use duyarga_ai::local::{self, validate_local_base_url, MAX_MODEL_CHARS};
 use duyarga_ai::provider::{auth_header, build_http_request, validate_base_url, validate_model};
 use duyarga_ai::secret::{account_for, mask_key, redact_secret, validate_api_key};
 use duyarga_ai::transport::{execute, AiHttpRequest};
-use duyarga_ai::{AiError, AiErrorKind};
+use duyarga_ai::{AiError, AiErrorKind, ProviderRef};
 use duyarga_contract::commands::*;
 use duyarga_contract::error::{ApiError, ErrorCode};
 use duyarga_contract::event::{AiUpdatedEvent, Event, FindingsUpdatedEvent};
@@ -55,9 +62,10 @@ pub(crate) fn ai_key_missing(provider: Option<&str>) -> ApiError {
     )
 }
 
-pub(crate) fn parse_provider(wire: &str) -> Result<AiProvider, ApiError> {
-    wire.parse::<AiProvider>()
-        .map_err(|e| ApiError::internal(format!("stored AI provider is invalid: {e}")))
+/// Parses the stored provider wire string into a `ProviderRef` for display
+/// paths; a corrupt stored value is an internal error (same as before #33).
+pub(crate) fn parse_provider_ref(wire: &str) -> Result<ProviderRef, ApiError> {
+    ProviderRef::parse(wire).map_err(|e| ApiError::internal(e.message))
 }
 
 /// Serializable manifest JSON plus its canonical hash and canonical byte length.
@@ -78,7 +86,7 @@ pub(crate) fn build_provider_request(
     expected_hash: &str,
 ) -> Result<AiHttpRequest, AiError> {
     verify_manifest(ctx, expected_hash)?;
-    if ctx.provider != provider || ctx.model != model {
+    if ctx.provider != provider.as_str() || ctx.model != model {
         return Err(AiError::new(
             AiErrorKind::BadResponse,
             "context manifest provider/model does not match the AI call",
@@ -91,7 +99,7 @@ pub(crate) fn build_provider_request(
     Ok(request)
 }
 
-fn verify_call_context(call: &AiCallRow) -> Result<StoredContext, AiError> {
+fn verify_call_context(call: &AiCallRow) -> Result<(StoredContext, ProviderRef), AiError> {
     let ctx: StoredContext = serde_json::from_str(&call.context_manifest_json).map_err(|e| {
         AiError::new(
             AiErrorKind::BadResponse,
@@ -99,16 +107,14 @@ fn verify_call_context(call: &AiCallRow) -> Result<StoredContext, AiError> {
         )
     })?;
     verify_manifest(&ctx, &call.context_hash)?;
-    let provider = call.provider.parse::<AiProvider>().map_err(|e| {
-        AiError::new(AiErrorKind::BadResponse, format!("stored provider is invalid: {e}"))
-    })?;
-    if ctx.provider != provider || ctx.model != call.model {
+    let provider = ProviderRef::parse(&call.provider)?;
+    if ctx.provider != call.provider || ctx.model != call.model {
         return Err(AiError::new(
             AiErrorKind::BadResponse,
             "stored context manifest provider/model does not match the AI call",
         ));
     }
-    Ok(ctx)
+    Ok((ctx, provider))
 }
 
 fn context_changed_error(call_id: &str, message: impl Into<String>) -> ApiError {
@@ -142,6 +148,122 @@ impl Engine {
         to_value(ai_connection_to_status(row.as_ref()))
     }
 
+    /// `ai.discover` (#33): PATH lookup of the four allowlisted CLI agents and
+    /// `/models` probing of the four fixed loopback candidates. No privacy
+    /// consent gate, no approval, no project data sent, no binary executed.
+    pub(crate) fn cmd_ai_discover(&self) -> AiDiscoveryResult {
+        duyarga_ai::discover::discover(self.ai_runtime.cli.as_ref(), self.ai_runtime.local_probe.as_ref())
+    }
+
+    /// Deletes a replaced BYOK key from the secret store (cli/local rows have
+    /// no key; replacing any other kind is a no-op). Failures are ignored like
+    /// the provider switch in `ai.keySet`: the connection row is authoritative.
+    fn delete_replaced_byok_key(&self, old_provider: &str, new_provider: &str) {
+        if old_provider == new_provider {
+            return;
+        }
+        if let Ok(ProviderRef::Byok(old)) = ProviderRef::parse(old_provider) {
+            let _ = self.ai_runtime.secrets.delete(&account_for(old));
+        }
+    }
+
+    fn connection_status(&self) -> Result<AiKeyStatusResult, ApiError> {
+        let conn = self.db.conn();
+        Ok(ai_connection_to_status(
+            ai_repo::get_connection(&conn).map_err(map_store_error)?.as_ref(),
+        ))
+    }
+
+    /// `ai.connectCli` (#33): connects one allowlisted CLI agent as the single
+    /// active connection. No live call, no keyring write; replacing a BYOK
+    /// connection removes its key from the secret store.
+    pub(crate) fn cmd_ai_connect_cli(&self, params: Value) -> Result<Value, ApiError> {
+        let p: AiConnectCliParams = parse_params(params)?;
+        let agent = p.agent_id;
+        if self.ai_runtime.cli.locate(agent).is_none() {
+            let err = AiError::new(
+                AiErrorKind::CliNotFound,
+                "The selected CLI agent was not found on PATH.",
+            )
+            .with_detail("agent_id", json!(agent.as_str()));
+            return Err(map_ai_error(err));
+        }
+        let now = now_utc();
+        let provider_wire = format!("cli:{}", agent.as_str());
+        let existing = {
+            let conn = self.db.conn();
+            ai_repo::get_connection(&conn).map_err(map_store_error)?
+        };
+        {
+            let conn = self.db.conn();
+            ai_repo::upsert_connection(&conn, &provider_wire, "cli-default", None, None, &now)
+                .map_err(map_write_error)?;
+        }
+        if let Some(old) = existing {
+            self.delete_replaced_byok_key(&old.provider, &provider_wire);
+        }
+        self.emit(Event::AiUpdated(AiUpdatedEvent {
+            ai_call_id: None,
+            status: "connected".to_string(),
+            fix_id: None,
+        }));
+        to_value(self.connection_status()?)
+    }
+
+    /// `ai.connectLocal` (#33): re-probes one fixed loopback candidate, checks
+    /// the model against its `/models` list and stores the connection. No
+    /// keyring write; replacing a BYOK connection removes its key.
+    pub(crate) fn cmd_ai_connect_local(&self, params: Value) -> Result<Value, ApiError> {
+        let p: AiConnectLocalParams = parse_params(params)?;
+        let endpoint = validate_local_base_url(&p.base_url)
+            .map_err(|e| ApiError::param("base_url", e.message))?;
+        let (endpoint, models) =
+            local::probe_endpoint(self.ai_runtime.local_probe.as_ref(), endpoint.base_url)
+                .map_err(map_ai_error)?;
+        let model = p.model;
+        if model.is_empty()
+            || model.chars().count() > MAX_MODEL_CHARS
+            || !models.iter().any(|m| m == &model)
+        {
+            return Err(ApiError::with_details(
+                ErrorCode::AiModelNotFound,
+                format!("The model '{}' is not offered by the local endpoint.", model),
+                json!({
+                    "base_url": endpoint.base_url,
+                    "model": model,
+                    "retryable": false,
+                }),
+            ));
+        }
+        let now = now_utc();
+        let provider_wire = format!("local:{}", endpoint.base_url);
+        let existing = {
+            let conn = self.db.conn();
+            ai_repo::get_connection(&conn).map_err(map_store_error)?
+        };
+        {
+            let conn = self.db.conn();
+            ai_repo::upsert_connection(
+                &conn,
+                &provider_wire,
+                &model,
+                Some(endpoint.base_url),
+                None,
+                &now,
+            )
+            .map_err(map_write_error)?;
+        }
+        if let Some(old) = existing {
+            self.delete_replaced_byok_key(&old.provider, &provider_wire);
+        }
+        self.emit(Event::AiUpdated(AiUpdatedEvent {
+            ai_call_id: None,
+            status: "connected".to_string(),
+            fix_id: None,
+        }));
+        to_value(self.connection_status()?)
+    }
+
     pub(crate) fn cmd_ai_key_set(&self, params: Value) -> Result<Value, ApiError> {
         self.require_privacy_consent()?;
         let p: AiKeySetParams = parse_params(params)?;
@@ -155,7 +277,7 @@ impl Engine {
         let call_id = new_id();
         let ctx = StoredContext {
             schema: CONTEXT_SCHEMA.to_string(),
-            provider: p.provider,
+            provider: p.provider.as_str().to_string(),
             model: model.clone(),
             request_kind: "key_verify".to_string(),
             items: vec![build_item("prompt", "Sağlayıcı doğrulama", "prompt", KEY_VERIFY_PROMPT)],
@@ -227,7 +349,7 @@ impl Engine {
 
         let account = account_for(p.provider);
         if let Err(err) = self.ai_runtime.secrets.set(&account, &p.api_key) {
-            let http_status = Some(sent.http_status as i64);
+            let http_status = sent.http_status.map(|s| s as i64);
             return Err(fail_call(&err, http_status, Some(&sent.body_sha256)));
         }
         let existing = {
@@ -241,7 +363,7 @@ impl Engine {
                 &conn,
                 &call_id,
                 &finished,
-                Some(sent.http_status as i64),
+                sent.http_status.map(|s| s as i64),
                 Some(&sent.body_sha256),
             )
             .map_err(map_write_error)?;
@@ -250,7 +372,7 @@ impl Engine {
                 p.provider.as_str(),
                 &model,
                 base_url.as_deref(),
-                &masked,
+                Some(&masked),
                 &finished,
             )
             .map_err(map_write_error)?;
@@ -292,11 +414,13 @@ impl Engine {
                 connected: false,
             });
         };
-        let provider = parse_provider(&row.provider)?;
-        self.ai_runtime
-            .secrets
-            .delete(&account_for(provider))
-            .map_err(map_ai_error)?;
+        // Only BYOK connections hold a keyring entry; cli/local rows have none.
+        if let Ok(ProviderRef::Byok(provider)) = ProviderRef::parse(&row.provider) {
+            self.ai_runtime
+                .secrets
+                .delete(&account_for(provider))
+                .map_err(map_ai_error)?;
+        }
         {
             let conn = self.db.conn();
             ai_repo::delete_connection(&conn).map_err(map_write_error)?;
@@ -396,113 +520,266 @@ impl Engine {
                 })
             }
             AiCallDecision::Approve => {
-                let provider = parse_provider(&call.provider)?;
+                let provider_ref = parse_provider_ref(&call.provider)?;
                 let connection = {
                     let conn = self.db.conn();
                     ai_repo::get_connection(&conn).map_err(map_store_error)?
                 };
-                let Some(connection) = connection.filter(|c| c.provider == call.provider) else {
+                if connection.filter(|c| c.provider == call.provider).is_none() {
                     return Err(ai_key_missing(Some(call.provider.as_str())));
-                };
-                let api_key = self
-                    .ai_runtime
-                    .secrets
-                    .get(&account_for(provider))
-                    .map_err(map_ai_error)?;
-                let Some(api_key) = api_key else {
-                    return Err(ai_key_missing(Some(call.provider.as_str())));
-                };
-                let ctx = match verify_call_context(&call) {
-                    Ok(ctx) => ctx,
-                    Err(err) => {
-                        self.fail_ai_call(&call.id, ErrorCode::ApprovalContextChanged, &err.message, None);
-                        return Err(context_changed_error(&call.id, err.message));
-                    }
-                };
-                let request = match build_provider_request(
-                    provider,
-                    &call.model,
-                    call.base_url.as_deref(),
-                    &api_key,
-                    &ctx,
-                    &call.context_hash,
-                ) {
-                    Ok(req) => req,
-                    Err(err) => {
-                        self.fail_ai_call(&call.id, ErrorCode::ApprovalContextChanged, &err.message, None);
-                        return Err(context_changed_error(&call.id, err.message));
-                    }
-                };
-                // Consume the single-use approval only after every local check passed.
-                let approved = {
-                    let conn = self.db.conn();
-                    ai_repo::mark_approved(&conn, &call.id, &now, LOCAL_USER).map_err(map_write_error)?
-                };
-                if !approved {
-                    let current = {
-                        let conn = self.db.conn();
-                        ai_repo::get_call(&conn, &call.id).map_err(map_store_error)?
-                    }
-                    .ok_or_else(|| ai_call_not_found(&call.id))?;
-                    return Err(ai_call_already_decided(&current));
                 }
-                let sent_at = now_utc();
+                match provider_ref {
+                    ProviderRef::Byok(provider) => self.decide_approve_byok(&call, provider, &now),
+                    ProviderRef::Cli(agent) => self.decide_approve_cli(&call, agent, &now),
+                    ProviderRef::Local(endpoint) => self.decide_approve_local(&call, endpoint, &now),
+                }
+            }
+        }
+    }
+
+    /// Consumes the single-use approval (awaiting_approval → approved) and marks
+    /// the call sent; returns `AI_CALL_ALREADY_DECIDED` when it was consumed
+    /// concurrently. Called only after every local check passed.
+    fn consume_approval_and_mark_sent(&self, call_id: &str, now: &str) -> Result<(), ApiError> {
+        let approved = {
+            let conn = self.db.conn();
+            ai_repo::mark_approved(&conn, call_id, now, LOCAL_USER).map_err(map_write_error)?
+        };
+        if !approved {
+            let current = {
+                let conn = self.db.conn();
+                ai_repo::get_call(&conn, call_id).map_err(map_store_error)?
+            }
+            .ok_or_else(|| ai_call_not_found(call_id))?;
+            return Err(ai_call_already_decided(&current));
+        }
+        let sent_at = now_utc();
+        {
+            let conn = self.db.conn();
+            ai_repo::mark_sent(&conn, call_id, &sent_at).map_err(map_write_error)?;
+        }
+        Ok(())
+    }
+
+    /// Completes an approved AI call whose provider/runner response arrived:
+    /// touches `last_used_at`, then finishes the fix flow or records success.
+    /// `http_status` is `None` for CLI calls (`ai_calls.http_status` NULL).
+    fn finish_ai_call_outcome(
+        &self,
+        call: &AiCallRow,
+        response_text: &str,
+        http_status: Option<i64>,
+        response_sha256: &str,
+        finished: &str,
+    ) -> Result<Value, ApiError> {
+        {
+            let conn = self.db.conn();
+            ai_repo::touch_last_used(&conn, finished).map_err(map_write_error)?;
+        }
+        match call.purpose.as_str() {
+            "finding_fix" | "own_proposal_to_diff" => finish_fix_ai_call(
+                self,
+                call,
+                response_text,
+                http_status,
+                response_sha256,
+                finished,
+            ),
+            _ => {
                 {
                     let conn = self.db.conn();
-                    ai_repo::mark_sent(&conn, &call.id, &sent_at).map_err(map_write_error)?;
+                    ai_repo::mark_succeeded(
+                        &conn,
+                        &call.id,
+                        finished,
+                        http_status,
+                        Some(response_sha256),
+                    )
+                    .map_err(map_write_error)?;
                 }
-                match execute(self.ai_runtime.transport.as_ref(), &request, provider, &api_key) {
-                    Err(err) => {
-                        let msg = redact_secret(&err.message, &api_key);
-                        let code = err.error_code();
-                        self.fail_ai_call(&call.id, code, &msg, err.provider_status.map(|s| s as i64));
-                        Err(ApiError::with_details(code, msg, err.details()))
-                    }
-                    Ok(sent) => {
-                        let finished = now_utc();
-                        {
-                            let conn = self.db.conn();
-                            ai_repo::touch_last_used(&conn, &finished).map_err(map_write_error)?;
-                        }
-                        match call.purpose.as_str() {
-                            "finding_fix" | "own_proposal_to_diff" => finish_fix_ai_call(
-                                self,
-                                &call,
-                                &connection,
-                                &sent.text,
-                                sent.http_status,
-                                &sent.body_sha256,
-                                &finished,
-                            ),
-                            _ => {
-                                {
-                                    let conn = self.db.conn();
-                                    ai_repo::mark_succeeded(
-                                        &conn,
-                                        &call.id,
-                                        &finished,
-                                        Some(sent.http_status as i64),
-                                        Some(&sent.body_sha256),
-                                    )
-                                    .map_err(map_write_error)?;
-                                }
-                                self.emit(Event::AiUpdated(AiUpdatedEvent {
-                                    ai_call_id: Some(call.id.clone()),
-                                    status: "succeeded".to_string(),
-                                    fix_id: None,
-                                }));
-                                to_value(AiDecideResult {
-                                    ai_call_id: call.id,
-                                    status: "succeeded".to_string(),
-                                    decision: AiCallDecision::Approve,
-                                    fix_id: None,
-                                    guard_result: None,
-                                    summary: None,
-                                })
-                            }
-                        }
-                    }
+                self.emit(Event::AiUpdated(AiUpdatedEvent {
+                    ai_call_id: Some(call.id.clone()),
+                    status: "succeeded".to_string(),
+                    fix_id: None,
+                }));
+                to_value(AiDecideResult {
+                    ai_call_id: call.id.clone(),
+                    status: "succeeded".to_string(),
+                    decision: AiCallDecision::Approve,
+                    fix_id: None,
+                    guard_result: None,
+                    summary: None,
+                })
+            }
+        }
+    }
+
+    /// BYOK approval path (unchanged from #08): the key is required and the
+    /// body is built from the approved manifest only.
+    fn decide_approve_byok(
+        &self,
+        call: &AiCallRow,
+        provider: AiProvider,
+        now: &str,
+    ) -> Result<Value, ApiError> {
+        let api_key = self
+            .ai_runtime
+            .secrets
+            .get(&account_for(provider))
+            .map_err(map_ai_error)?;
+        let Some(api_key) = api_key else {
+            return Err(ai_key_missing(Some(call.provider.as_str())));
+        };
+        let (ctx, _) = match verify_call_context(call) {
+            Ok(ctx) => ctx,
+            Err(err) => {
+                self.fail_ai_call(&call.id, ErrorCode::ApprovalContextChanged, &err.message, None);
+                return Err(context_changed_error(&call.id, err.message));
+            }
+        };
+        let request = match build_provider_request(
+            provider,
+            &call.model,
+            call.base_url.as_deref(),
+            &api_key,
+            &ctx,
+            &call.context_hash,
+        ) {
+            Ok(req) => req,
+            Err(err) => {
+                self.fail_ai_call(&call.id, ErrorCode::ApprovalContextChanged, &err.message, None);
+                return Err(context_changed_error(&call.id, err.message));
+            }
+        };
+        self.consume_approval_and_mark_sent(&call.id, now)?;
+        match execute(self.ai_runtime.transport.as_ref(), &request, provider, &api_key) {
+            Err(err) => {
+                let msg = redact_secret(&err.message, &api_key);
+                let code = err.error_code();
+                self.fail_ai_call(&call.id, code, &msg, err.provider_status.map(|s| s as i64));
+                Err(ApiError::with_details(code, msg, err.details()))
+            }
+            Ok(sent) => {
+                let finished = now_utc();
+                self.finish_ai_call_outcome(
+                    call,
+                    &sent.text,
+                    sent.http_status.map(|s| s as i64),
+                    &sent.body_sha256,
+                    &finished,
+                )
+            }
+        }
+    }
+
+    /// CLI approval path (#33): only after approval, the approved manifest body
+    /// (`<system>\n\n<user>`, or user only) is piped to the allowlisted agent's
+    /// stdin. The binary is re-resolved from PATH at call time. `ai_calls`
+    /// records `http_status = NULL` and the stdout SHA-256.
+    fn decide_approve_cli(
+        &self,
+        call: &AiCallRow,
+        agent: duyarga_contract::vocab::CliAgentId,
+        now: &str,
+    ) -> Result<Value, ApiError> {
+        let Some(binary) = self.ai_runtime.cli.locate(agent) else {
+            let err = AiError::new(
+                AiErrorKind::CliNotFound,
+                "The selected CLI agent was not found on PATH.",
+            )
+            .with_detail("agent_id", json!(agent.as_str()));
+            let api = map_ai_error(err);
+            self.fail_ai_call(&call.id, api.code, &api.message, None);
+            return Err(api);
+        };
+        let (ctx, _) = match verify_call_context(call) {
+            Ok(ctx) => ctx,
+            Err(err) => {
+                self.fail_ai_call(&call.id, ErrorCode::ApprovalContextChanged, &err.message, None);
+                return Err(context_changed_error(&call.id, err.message));
+            }
+        };
+        let prompt = match render_context(&ctx) {
+            Ok(rendered) => render_cli_prompt(&rendered),
+            Err(err) => {
+                self.fail_ai_call(&call.id, ErrorCode::ApprovalContextChanged, &err.message, None);
+                return Err(context_changed_error(&call.id, err.message));
+            }
+        };
+        self.consume_approval_and_mark_sent(&call.id, now)?;
+        match run_with(
+            self.ai_runtime.cli.as_ref(),
+            agent,
+            binary,
+            &prompt,
+            &call.id,
+            &self.data_dir,
+        ) {
+            Err(err) => {
+                let api = map_ai_error(err);
+                self.fail_ai_call(&call.id, api.code, &api.message, None);
+                Err(api)
+            }
+            Ok(text) => {
+                let finished = now_utc();
+                let sha = sha256_hex(text.as_bytes());
+                self.finish_ai_call_outcome(call, &text, None, &sha, &finished)
+            }
+        }
+    }
+
+    /// Local loopback approval path (#33): `build_local_request` (same body as
+    /// BYOK, no auth header) sent through the injected transport. Only the four
+    /// fixed candidates are accepted at call time.
+    fn decide_approve_local(
+        &self,
+        call: &AiCallRow,
+        endpoint: duyarga_ai::LocalEndpoint,
+        now: &str,
+    ) -> Result<Value, ApiError> {
+        let (ctx, _) = match verify_call_context(call) {
+            Ok(ctx) => ctx,
+            Err(err) => {
+                self.fail_ai_call(&call.id, ErrorCode::ApprovalContextChanged, &err.message, None);
+                return Err(context_changed_error(&call.id, err.message));
+            }
+        };
+        let rendered = match render_context(&ctx) {
+            Ok(rendered) => rendered,
+            Err(err) => {
+                self.fail_ai_call(&call.id, ErrorCode::ApprovalContextChanged, &err.message, None);
+                return Err(context_changed_error(&call.id, err.message));
+            }
+        };
+        let request = match local::build_local_request(endpoint.base_url, &call.model, &rendered) {
+            Ok(req) => req,
+            Err(err) => {
+                let api = map_ai_error(err);
+                self.fail_ai_call(&call.id, api.code, &api.message, None);
+                return Err(api);
+            }
+        };
+        self.consume_approval_and_mark_sent(&call.id, now)?;
+        match execute(self.ai_runtime.transport.as_ref(), &request, AiProvider::OpenAiCompatible, "") {
+            Err(err) => {
+                let mut err = err;
+                if err.kind == AiErrorKind::Timeout {
+                    err = err.with_detail("base_url", json!(endpoint.base_url));
                 }
+                let msg = err.message.clone();
+                let code = err.error_code();
+                self.fail_ai_call(&call.id, code, &msg, err.provider_status.map(|s| s as i64));
+                Err(ApiError::with_details(code, msg, err.details()))
+            }
+            Ok(sent) => {
+                let finished = now_utc();
+                self.finish_ai_call_outcome(
+                    call,
+                    &sent.text,
+                    sent.http_status.map(|s| s as i64),
+                    &sent.body_sha256,
+                    &finished,
+                )
             }
         }
     }

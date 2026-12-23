@@ -30,6 +30,9 @@ const PROVIDER_LABELS = [
   'OpenAI uyumlu',
 ];
 
+// Test helper: the E-07 page now always renders the #33 "Sistemde bulunanlar"
+// section, which also has a visible "Model" label (per-endpoint select), so
+// BYOK model field lookups select the text input explicitly.
 async function openAiSettings(mock?: MockTransport) {
   const m = mock ?? createMock();
   if (!mock) await seedReady(m);
@@ -66,7 +69,7 @@ describe('#07 E-07 settings section and empty state', () => {
     expect(within(provider).getAllByRole('option').map((o) => o.textContent)).toEqual(
       PROVIDER_LABELS,
     );
-    expect(screen.getByLabelText('Model')).toHaveValue('gpt-4o-mini');
+    expect(screen.getByLabelText('Model', { selector: 'input' })).toHaveValue('gpt-4o-mini');
     expect(screen.getByLabelText('API anahtarı')).toHaveAttribute('type', 'password');
     expect(screen.queryByLabelText(/Temel adres/)).not.toBeInTheDocument();
 
@@ -87,7 +90,7 @@ describe('#07 E-07 settings section and empty state', () => {
 
   it('validates required fields with visible inline errors and sends no request when invalid', async () => {
     const { mock, user } = await openAiSettings();
-    await user.clear(screen.getByLabelText('Model'));
+    await user.clear(screen.getByLabelText('Model', { selector: 'input' }));
     await user.click(screen.getByRole('button', { name: 'Bağlan ve doğrula' }));
 
     expect(await screen.findByText(AI_KEY_REQUIRED_ERROR)).toBeInTheDocument();
@@ -149,8 +152,8 @@ describe('#07 E-07 connect / verify', () => {
     const { mock, user } = await openAiSettings();
     await user.selectOptions(screen.getByLabelText('Sağlayıcı'), 'azure_openai');
     // Azure OpenAI has no default model (BE catalog): the user types one.
-    expect(screen.getByLabelText('Model')).toHaveValue('');
-    await user.type(screen.getByLabelText('Model'), 'gpt-4o-mini');
+    expect(screen.getByLabelText('Model', { selector: 'input' })).toHaveValue('');
+    await user.type(screen.getByLabelText('Model', { selector: 'input' }), 'gpt-4o-mini');
     await user.type(screen.getByLabelText(/Temel adres/), 'https://ornek.openai.azure.com');
     await user.type(screen.getByLabelText('API anahtarı'), 'sk-azure-0000-abcd');
     expect(screen.getByLabelText('API anahtarı')).toHaveAttribute('type', 'password');

@@ -181,6 +181,21 @@ string_enum!(ReportFormat {
     Markdown => "markdown",
 });
 
+// #33 local AI discovery: the kind of the single active AI connection.
+string_enum!(AiConnectionKind {
+    Byok => "byok",
+    Cli => "cli",
+    Local => "local",
+});
+
+// #33 fixed CLI agent allowlist (the only CLI binaries Duyarga can connect to).
+string_enum!(CliAgentId {
+    Opencode => "opencode",
+    Claude => "claude",
+    Codex => "codex",
+    Gemini => "gemini",
+});
+
 impl AiProvider {
     pub fn display_name(self) -> &'static str {
         match self {

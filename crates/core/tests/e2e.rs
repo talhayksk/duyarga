@@ -177,7 +177,7 @@ fn app_info_and_bootstrap_report_the_documented_initial_state() {
     let (engine, _sink, _dir) = open_engine("bootstrap");
     let info = ok(engine.call("app.info", json!({})));
     assert_eq!(info["contract_version"], 1);
-    assert_eq!(info["db_schema"], 5);
+    assert_eq!(info["db_schema"], 6);
     assert_eq!(info["app_version"], env!("CARGO_PKG_VERSION"));
     assert_eq!(info["platform"], std::env::consts::OS);
 
@@ -1189,9 +1189,10 @@ fn kb_status_and_offline_guarantee() {
     assert!(packs.iter().all(|p| p["signature_status"] == "bundled_seed"));
     assert!(engine.kb_db_path().exists(), "bundled seed kb.db is materialised under the data dir");
 
-    // Offline guarantee (updated for #05 and #07/#08): the only network clients
-    // in the workspace are `reqwest` in crates/knowledge (public KB updates) and
-    // `reqwest` + `keyring` in crates/ai (BYOK provider calls and the OS secret
+    // Offline guarantee (updated for #05, #07/#08 and #33): the only network
+    // clients in the workspace are `reqwest` in crates/knowledge (public KB
+    // updates) and `reqwest` in crates/ai (BYOK provider calls + loopback local
+    // candidate probes/requests); `keyring` lives only in crates/ai (OS secret
     // store). The scan path (scan/wsops/fix/store/contract/kbgen) and core's
     // scan/decision/fix/approval modules never reference them; every other
     // member manifest declares no HTTP client or keychain dependency.
@@ -1285,6 +1286,57 @@ fn kb_status_and_offline_guarantee() {
     assert!(kb_cmd_src.contains("download_channel_packs"));
     let ai_cmd_src = fs::read_to_string(root.join("crates/core/src/ai_cmd.rs")).unwrap();
     assert!(ai_cmd_src.contains("self.ai_runtime.transport"));
+
+    // #33 process boundary: `std::process::Command` (and `Command::new`) exists
+    // ONLY in crates/ai/src/cli.rs across the whole workspace source tree.
+    let member_src_dirs = [
+        "contract", "store", "wsops", "knowledge", "scan", "ai", "fix", "report", "core", "kbgen",
+        "app",
+    ];
+    let mut command_files: Vec<String> = Vec::new();
+    let mut loopback_literal_files: Vec<String> = Vec::new();
+    for member in member_src_dirs {
+        for file in rs_files(&root.join("crates").join(member).join("src")) {
+            let text = fs::read_to_string(&file).unwrap();
+            let rel = file
+                .strip_prefix(&root)
+                .unwrap()
+                .to_string_lossy()
+                .replace('\\', "/");
+            if text.contains("process::Command") || text.contains("Command::new") {
+                command_files.push(rel.clone());
+            }
+            if text.contains("http://127.0.0.1") {
+                loopback_literal_files.push(rel.clone());
+            }
+            // Direct use of the HTTP client / keychain crates is confined to
+            // crates/ai (reqwest + keyring) and crates/knowledge (reqwest only).
+            if member != "ai" {
+                assert!(
+                    !text.contains("keyring::"),
+                    "{rel} must not use the keychain crate directly"
+                );
+            }
+            if member != "ai" && member != "knowledge" {
+                assert!(
+                    !text.contains("reqwest::"),
+                    "{rel} must not use the HTTP client directly"
+                );
+            }
+        }
+    }
+    command_files.sort();
+    loopback_literal_files.sort();
+    assert_eq!(
+        command_files,
+        vec!["crates/ai/src/cli.rs"],
+        "std::process::Command is allowed only in crates/ai/src/cli.rs"
+    );
+    assert_eq!(
+        loopback_literal_files,
+        vec!["crates/ai/src/local.rs"],
+        "the loopback literal is allowed only in crates/ai/src/local.rs"
+    );
 
     // No shell/fs/http plugin permissions are granted in the Tauri capability file.
     let capability = include_str!("../../app/capabilities/default.json");

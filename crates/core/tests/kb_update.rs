@@ -170,7 +170,9 @@ fn choose(engine: &Engine, fixture_name: &str) -> Value {
 
 #[test]
 fn nothing_is_fetched_before_consent_or_before_the_schedule_is_due() {
-    let today_owned = Utc::now().format("%Y.%m.%d").to_string();
+    // The update below is driven by the injected clock, so its snapshot
+    // version is derived from that clock, not from the wall clock.
+    let today_owned = (t0() + Duration::minutes(10)).format("%Y.%m.%d").to_string();
     let today = today_owned.as_str();
     let feeds = standard_feeds(PACK_VERSION, RULE_PACK_CHANNEL_BASE_URL, 11);
     let h = open_harness("gates", &feeds, t0());
@@ -243,7 +245,8 @@ fn nothing_is_fetched_before_consent_or_before_the_schedule_is_due() {
 
 #[test]
 fn auto_update_settings_control_kb_and_rule_updates_separately() {
-    let today_owned = Utc::now().format("%Y.%m.%d").to_string();
+    // Injected-clock update: version comes from the tick time passed to the engine.
+    let today_owned = (t0() + Duration::minutes(10)).format("%Y.%m.%d").to_string();
     let today = today_owned.as_str();
     // auto_update_kb=false, auto_update_rules=true -> only the rule channel is fetched
     let feeds = standard_feeds(PACK_VERSION, RULE_PACK_CHANNEL_BASE_URL, 11);
@@ -557,6 +560,16 @@ fn tampered_rule_packs_are_rejected_and_last_good_versions_survive() {
     h.fetcher.add_route(&tampered_url, bytes);
 
     h.sink.clear();
+    // Snapshot directories present before the tampered attempt (the first
+    // update already created today's snapshot; the failed attempt must add none).
+    let snapshot_dirs_before = {
+        let mut names: Vec<String> = fs::read_dir(h.dir.join("kb").join("snapshots"))
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().to_string())
+            .collect();
+        names.sort();
+        names
+    };
     let failure = err(h.engine.call("kb.updateNow", json!({})));
     assert_eq!(failure.code, ErrorCode::RulePackBadSignature);
     assert_eq!(failure.details.as_ref().unwrap()["source"], "rule_channel");
@@ -570,7 +583,18 @@ fn tampered_rule_packs_are_rejected_and_last_good_versions_survive() {
     assert!(packs.iter().all(|p| p["version"] == PACK_VERSION), "previous rule packs stay active");
     assert_eq!(read_active_pointer(&h.dir.join("kb")).unwrap(), pointer_before);
     assert!(!h.dir.join("kb").join("rules").join("dotnet_csharp-2026.12.4.rulepack.json").exists());
-    assert!(!h.dir.join("kb").join("snapshots").join("2026.12.23").exists());
+    let snapshot_dirs_after = {
+        let mut names: Vec<String> = fs::read_dir(h.dir.join("kb").join("snapshots"))
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().to_string())
+            .collect();
+        names.sort();
+        names
+    };
+    assert_eq!(
+        snapshot_dirs_after, snapshot_dirs_before,
+        "the tampered update created no snapshot directory"
+    );
     assert_eq!(
         h.sink.kb_events(),
         vec![
@@ -737,7 +761,7 @@ fn check_now_reports_newer_feeds_and_changes_without_installing() {
     assert_eq!(checked["active_version"], "2026.12.21");
     assert_eq!(checked["kb_update_available"], true);
     assert_eq!(checked["rules_update_available"], true);
-    assert_eq!(checked["available_version"], "2026-12-22".replace('-', "."));
+    assert_eq!(checked["available_version"], today);
     assert_eq!(checked["newer_rule_packs"], json!(["dotnet_csharp", "angular_ts"]));
     assert!(checked["checked_at"].is_string());
     // a check never downloads the bulk zips / packs; it only installs nothing

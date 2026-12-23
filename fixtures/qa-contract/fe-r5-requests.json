@@ -1,0 +1,55 @@
+{
+  "round": 5,
+  "tickets": ["#33"],
+  "note": "Cross-layer contract fixture for round 5 (#33 local AI discovery). Request shapes the UI sends for discovery (ai.discover), CLI/local connection (ai.connectCli, ai.connectLocal), status/removal (ai.keyStatus, ai.keyRemove) and the approved fix flow's fix.prepareAi under a CLI connection (plus its ai.decide deny). Placeholders: <FINDING_ID>, <AI_CALL_ID>. Consumed by packages/ui/src/r5-cross-layer.test.tsx (FE emits these shapes) and crates/core/tests/qa_r5_cross_layer.rs (real core accepts them and returns expectKeys).",
+  "steps": [
+    {
+      "step": "ai-discover",
+      "method": "ai.discover",
+      "params": {},
+      "expectKeys": ["cli_agents", "local_endpoints"]
+    },
+    {
+      "step": "ai-connect-cli",
+      "method": "ai.connectCli",
+      "params": { "agent_id": "opencode" },
+      "expectKeys": ["connected", "provider", "connection_kind", "provider_label", "display_name", "model", "base_url", "masked_hint", "connected_at", "last_used_at"]
+    },
+    {
+      "step": "fix-prepare-ai-cli",
+      "method": "fix.prepareAi",
+      "params": { "finding_id": "<FINDING_ID>", "mode": "solve" },
+      "expectKeys": ["ai_call_id", "finding_id", "provider", "connection_kind", "provider_label", "display_name", "model", "context_hash", "context_bytes", "status", "items", "not_sent"]
+    },
+    {
+      "step": "ai-decide-deny",
+      "method": "ai.decide",
+      "params": { "ai_call_id": "<AI_CALL_ID>", "decision": "deny" },
+      "expectKeys": ["ai_call_id", "status", "decision"]
+    },
+    {
+      "step": "ai-key-status-cli",
+      "method": "ai.keyStatus",
+      "params": {},
+      "expectKeys": ["connected", "provider", "connection_kind", "provider_label", "display_name", "model", "base_url", "masked_hint", "connected_at", "last_used_at"]
+    },
+    {
+      "step": "ai-connect-local",
+      "method": "ai.connectLocal",
+      "params": { "base_url": "http://127.0.0.1:11434/v1", "model": "llama3.2" },
+      "expectKeys": ["connected", "provider", "connection_kind", "provider_label", "display_name", "model", "base_url", "masked_hint", "connected_at", "last_used_at"]
+    },
+    {
+      "step": "ai-key-status-local",
+      "method": "ai.keyStatus",
+      "params": {},
+      "expectKeys": ["connected", "provider", "connection_kind", "provider_label", "display_name", "model", "base_url", "masked_hint", "connected_at", "last_used_at"]
+    },
+    {
+      "step": "ai-key-remove",
+      "method": "ai.keyRemove",
+      "params": {},
+      "expectKeys": ["removed", "connected"]
+    }
+  ]
+}

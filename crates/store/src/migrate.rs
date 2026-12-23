@@ -18,6 +18,11 @@ pub struct Migration {
     pub version: u32,
     pub name: &'static str,
     pub sql: &'static str,
+    /// When true the runner sets `PRAGMA foreign_keys=OFF` before the migration
+    /// transaction and runs `PRAGMA foreign_key_check` inside it before COMMIT.
+    /// Needed by table rebuilds that must not trigger `ON DELETE SET NULL`
+    /// cascades — only migration 0006 (`ai_calls` rebuild) sets this.
+    pub foreign_keys_off: bool,
 }
 
 pub const MIGRATIONS: &[Migration] = &[
@@ -25,30 +30,41 @@ pub const MIGRATIONS: &[Migration] = &[
         version: 1,
         name: "core_onboarding",
         sql: include_str!("../migrations/0001_core_onboarding.sql"),
+        foreign_keys_off: false,
     },
     Migration {
         version: 2,
         name: "module_a_scan",
         sql: include_str!("../migrations/0002_module_a_scan.sql"),
+        foreign_keys_off: false,
     },
     Migration {
         version: 3,
         name: "kb_update_runs",
         sql: include_str!("../migrations/0003_kb_update_runs.sql"),
+        foreign_keys_off: false,
     },
     Migration {
         version: 4,
         name: "decisions_ai_fixes",
         sql: include_str!("../migrations/0004_decisions_ai_fixes.sql"),
+        foreign_keys_off: false,
     },
     Migration {
         version: 5,
         name: "reports",
         sql: include_str!("../migrations/0005_reports.sql"),
+        foreign_keys_off: false,
+    },
+    Migration {
+        version: 6,
+        name: "ai_local_connections",
+        sql: include_str!("../migrations/0006_ai_local_connections.sql"),
+        foreign_keys_off: true,
     },
 ];
 
-pub const LATEST_SCHEMA_VERSION: u32 = 5;
+pub const LATEST_SCHEMA_VERSION: u32 = 6;
 pub const BACKUP_KEEP: usize = 2;
 
 pub fn latest_version(migrations: &[Migration]) -> u32 {
@@ -151,23 +167,56 @@ pub fn run_migrations(
     }
 
     for migration in pending {
-        let tx = conn
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(|e| StoreError::migration(e.to_string()))?;
-        tx.execute_batch(migration.sql)
-            .map_err(|e| {
-                StoreError::migration(format!(
-                    "migration {} ({}) failed: {}",
-                    migration.version, migration.name, e
-                ))
-            })?;
-        tx.execute(
-            "INSERT INTO schema_migrations (version, name, applied_at) VALUES (?1, ?2, ?3)",
-            params![migration.version, migration.name, now],
-        )
-        .map_err(|e| StoreError::migration(e.to_string()))?;
-        tx.commit()
-            .map_err(|e| StoreError::migration(e.to_string()))?;
+        if migration.foreign_keys_off {
+            conn.execute_batch("PRAGMA foreign_keys=OFF;")
+                .map_err(|e| StoreError::migration(e.to_string()))?;
+        }
+        let result = apply_migration(conn, migration, now);
+        if migration.foreign_keys_off {
+            let restore = conn.execute_batch("PRAGMA foreign_keys=ON;");
+            if result.is_ok() {
+                restore.map_err(|e| StoreError::migration(e.to_string()))?;
+            }
+        }
+        result?;
     }
     Ok(latest)
+}
+
+fn apply_migration(conn: &mut Connection, migration: &Migration, now: &str) -> Result<(), StoreError> {
+    let tx = conn
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(|e| StoreError::migration(e.to_string()))?;
+    tx.execute_batch(migration.sql).map_err(|e| {
+        StoreError::migration(format!(
+            "migration {} ({}) failed: {}",
+            migration.version, migration.name, e
+        ))
+    })?;
+    if migration.foreign_keys_off {
+        // Foreign-key integrity must hold before COMMIT (architecture §12.3-3).
+        {
+            let mut stmt = tx
+                .prepare("PRAGMA foreign_key_check")
+                .map_err(|e| StoreError::migration(e.to_string()))?;
+            let mut rows = stmt.query([]).map_err(|e| StoreError::migration(e.to_string()))?;
+            if let Some(row) = rows.next().map_err(|e| StoreError::migration(e.to_string()))? {
+                let table: String = row.get(0).map_err(|e| StoreError::migration(e.to_string()))?;
+                let rowid: Option<i64> = row.get(1).map_err(|e| StoreError::migration(e.to_string()))?;
+                let parent: String = row.get(2).map_err(|e| StoreError::migration(e.to_string()))?;
+                return Err(StoreError::migration(format!(
+                    "migration {} ({}) foreign_key_check failed: table {table} row {rowid:?} references {parent}",
+                    migration.version, migration.name
+                )));
+            }
+        }
+    }
+    tx.execute(
+        "INSERT INTO schema_migrations (version, name, applied_at) VALUES (?1, ?2, ?3)",
+        params![migration.version, migration.name, now],
+    )
+    .map_err(|e| StoreError::migration(e.to_string()))?;
+    tx.commit()
+        .map_err(|e| StoreError::migration(e.to_string()))?;
+    Ok(())
 }

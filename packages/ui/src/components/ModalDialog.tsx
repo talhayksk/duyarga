@@ -39,6 +39,7 @@ export function ModalDialog({
   onClose,
   dismissable = true,
   className,
+  describedBy,
 }: {
   title: string;
   eyebrow?: string;
@@ -48,6 +49,8 @@ export function ModalDialog({
   /** When false, Esc/outside click do not call onClose (e.g. while an approval is in flight). */
   dismissable?: boolean;
   className?: string;
+  /** Optional ids of describing content (e.g. E-13 destination line + CLI note). */
+  describedBy?: string;
 }) {
   const headingRef = useRef<HTMLHeadingElement>(null);
   const dialogRef = useRef<HTMLElement | null>(null);
@@ -73,7 +76,7 @@ export function ModalDialog({
       }}
     >
       <Modal className={cx(styles.modal, className)}>
-        <Dialog ref={dialogRef} className={styles.modalDialog}>
+        <Dialog ref={dialogRef} aria-describedby={describedBy} className={styles.modalDialog}>
           <div className={styles.modalHeader}>
             {eyebrow ? <p className={styles.modalEyebrow}>{eyebrow}</p> : null}
             <Heading slot="title" level={2} tabIndex={-1} ref={headingRef} className={styles.modalTitle}>

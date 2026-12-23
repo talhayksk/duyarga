@@ -3,6 +3,7 @@
  * flows (#06 / #07 / #08). Strings follow UX §8.5 verbatim where the spec fixes
  * them; screens never invent synonyms for the finding status dictionary.
  */
+import type { AiConnectionKind } from '../ipc/contract';
 
 /* ----------------------------- #06 decisions ----------------------------- */
 
@@ -180,8 +181,41 @@ export const CONTEXT_DENIED_TOAST = 'Gönderim iptal edildi; hiçbir bağlam gö
 export const CONTEXT_PREVIEW_SHOW = 'Önizlemeyi göster';
 export const CONTEXT_PREVIEW_HIDE = 'Önizlemeyi gizle';
 
-export function contextBody(providerLabel: string): string {
-  return `Aşağıdaki içerik ${providerLabel} sağlayıcısına gönderilecek. Bu onay yalnızca bu çağrı için geçerlidir.`;
+export function contextBody(connectionKind: AiConnectionKind, destinationLabel: string): string {
+  if (connectionKind === 'cli') {
+    return `Aşağıdaki içerik ${destinationLabel} üzerinden gönderilecek. Bu onay yalnızca bu çağrı için geçerlidir.`;
+  }
+  if (connectionKind === 'local') {
+    return `Aşağıdaki içerik ${destinationLabel} sunucusuna gönderilecek. Bu onay yalnızca bu çağrı için geçerlidir.`;
+  }
+  return `Aşağıdaki içerik ${destinationLabel} sağlayıcısına gönderilecek. Bu onay yalnızca bu çağrı için geçerlidir.`;
+}
+
+/**
+ * E-13 destination label per connection kind (UX Ek-7). BYOK labels are the
+ * catalog name unchanged; CLI/local add the fixed disclosure to the
+ * server-sent provider label (tolerates an already-disclosed label).
+ */
+export function contextDestinationLabel(
+  connectionKind: AiConnectionKind | null,
+  providerLabel: string,
+): string {
+  if (connectionKind === 'cli') {
+    if (providerLabel.includes('yapılandırdığı sağlayıcı')) return providerLabel;
+    const agent = cliAgentFromLabel(providerLabel);
+    if (agent === null) return providerLabel;
+    return `CLI: ${agent} (kendi oturumu — ${cliPossessive(agent)} yapılandırdığı sağlayıcı)`;
+  }
+  if (connectionKind === 'local') {
+    if (providerLabel.includes('veri cihazdan çıkmaz')) return providerLabel;
+    return `${providerLabel} (veri cihazdan çıkmaz)`;
+  }
+  return providerLabel;
+}
+
+/** E-13 CLI info note (shown only for a CLI connection; UX Ek-7). */
+export function cliContextNote(agent: string): string {
+  return `Bu çağrı ${agent} CLI'si ile yapılır; yalnız onayladığınız içerik ${agent}'a verilir, ${agent} kendi yapılandırdığınız sağlayıcıyı kullanır.`;
 }
 
 /* --------------------------- #08 fix approval ---------------------------- */
@@ -249,4 +283,145 @@ export function outcomeHeadline(outcome: 'verified' | 'still_open' | 'unverified
   if (outcome === 'still_open') return E21_STILL_OPEN_HEADLINE;
   if (outcome === 'unverified') return E21_UNVERIFIED_MESSAGE;
   return 'Doğrulandı';
+}
+
+/* ------------------- #33 local AI discovery (UX Ek-1..Ek-10) ------------ */
+
+export const AI_DISCOVER_HEADING = 'Sistemde bulunanlar';
+export const AI_DISCOVER_INTRO =
+  'Bu cihazda kurulu AI araçları ve yerel modeller. Keşif hiçbir proje verisi göndermez ve hiçbir aracı çalıştırmaz; yalnız bu cihazdaki araçlara ve yerel adreslere bakar.';
+export const AI_DISCOVER_RESCAN = 'Yeniden tara';
+export const AI_DISCOVER_SCANNING = 'Sistemdeki AI araçları taranıyor…';
+export const AI_DISCOVER_NONE_LEAD =
+  'Bu cihazda kurulu bir AI aracı veya yanıt veren bir yerel model bulunamadı. Duyarga şu komut satırı araçlarına bakar:';
+export const AI_DISCOVER_NONE_MID =
+  'Yerel modeller için Ollama, LM Studio, llama.cpp ve vLLM gibi sunucuların bu cihazdaki adresleri denenir. Bir aracı yeni kurduysanız veya yerel sunucuyu başlattıysanız Yeniden tara\'yı kullanın.';
+export const AI_DISCOVER_NONE_BYOK =
+  'Yukarıdan kendi API anahtarınızla (BYOK) bağlanmaya devam edebilirsiniz.';
+export const AI_DISCOVER_GROUP_CLI = 'Komut satırı araçları';
+export const AI_DISCOVER_GROUP_LOCAL = 'Yerel modeller';
+export const AI_DISCOVER_SECTION_NOTE =
+  'Duyarga diğer araçların oturum veya anahtar dosyalarını okumaz. CLI bağlandığında kendi oturumunuz ve yapılandırmanız kullanılır.';
+export const AI_DISCOVER_CLI_META = 'Kurulu — CLI, kendi oturumunuz';
+export const AI_DISCOVER_CLI_CONNECTED_META = 'Bağlı — CLI, kendi oturumunuz';
+export const AI_DISCOVER_LOCAL_NOTE =
+  'Bağlanınca çağrılar yalnız bu cihazdaki sunucuya gider; veri cihazdan çıkmaz.';
+export const AI_DISCOVER_CONNECT = 'Bağlan';
+export const AI_DISCOVER_CONNECTING = 'Bağlanıyor…';
+export const AI_DISCOVER_CONNECTED_CHIP = 'Bağlı';
+export const AI_DISCOVER_MODEL_LABEL = 'Model';
+
+/** Accessible names include the visible label + destination (WCAG 2.5.3). */
+export function cliConnectAriaLabel(agent: string): string {
+  return `Bağlan: ${agent} CLI`;
+}
+export function localConnectAriaLabel(displayName: string, model: string): string {
+  return `Bağlan: ${displayName} (${model})`;
+}
+export function localModelAriaLabel(displayName: string): string {
+  return `Model: ${displayName}`;
+}
+
+/** "Bağlanıyor… CLI: opencode" / "Bağlanıyor… Yerel model — Ollama (llama3.2)" */
+export function connectingStatusText(target: string): string {
+  return `${AI_DISCOVER_CONNECTING} ${target}`;
+}
+
+/** "Bağlandı: CLI: opencode (kendi oturumu)" / "Bağlandı: Yerel model — Ollama" */
+export function connectedAnnouncement(label: string): string {
+  return `Bağlandı: ${label}`;
+}
+
+/** Single-sentence scan summary announced once (UX Ek-8). */
+export function discoverySummary(cliCount: number, localCount: number): string {
+  if (cliCount === 0 && localCount === 0) {
+    return 'Tarama bitti: kurulu AI aracı veya yerel model bulunamadı.';
+  }
+  const parts: string[] = [];
+  if (cliCount > 0) parts.push(`${cliCount} komut satırı aracı`);
+  if (localCount > 0) parts.push(`${localCount} yerel model`);
+  return `Tarama bitti: ${parts.join(', ')} bulundu.`;
+}
+
+/** Agent id parsed from a `CLI: <agent> (kendi oturumu…)` label (null if absent). */
+export function cliAgentFromLabel(label: string | null | undefined): string | null {
+  if (!label) return null;
+  const match = /^CLI:\s*([^\s(]+)/.exec(label.trim());
+  return match ? match[1]! : null;
+}
+
+/** Turkish possessive used by the fixed E-13/note copy for allowlisted agents. */
+export function cliPossessive(agent: string): string {
+  switch (agent) {
+    case 'opencode':
+      return "opencode'un";
+    case 'claude':
+      return "claude'un";
+    case 'codex':
+      return "codex'in";
+    case 'gemini':
+      return "gemini'nin";
+    default:
+      return `${agent}'un`;
+  }
+}
+
+/** Server display name parsed from "Yerel model — Ollama" (tolerates an ASCII hyphen; fallback: label). */
+export function localServerName(label: string | null | undefined): string {
+  if (!label) return 'Yerel sunucu';
+  const trimmed = label.trim();
+  const match = /^Yerel model\s*[—–-]\s*(.+)$/.exec(trimmed);
+  if (match) return match[1]!.trim();
+  const index = trimmed.indexOf('—');
+  if (index >= 0) return trimmed.slice(index + 1).trim() || trimmed;
+  return trimmed;
+}
+
+/** CLI card note (UX Ek-6): agent-specific, fixed template. */
+export function cliCardNote(agent: string): string {
+  return `Çağrılar ${agent} CLI'si ile, sizin oturumunuzla yapılır. Duyarga ${cliPossessive(agent)} oturum veya anahtar dosyalarını okumaz; ${agent} kendi yapılandırdığınız sağlayıcıyı kullanır.`;
+}
+export const LOCAL_CARD_NOTE =
+  'Çağrılar yalnız bu cihazdaki sunucuya gider; veri cihazdan çıkmaz.';
+
+/** Disconnect confirmation body per connection kind (UX Ek-6; BYOK unchanged). */
+export function aiDisconnectBody(
+  kind: AiConnectionKind | null,
+  opts: { agent?: string | null; serverName?: string | null } = {},
+): string {
+  if (kind === 'cli') {
+    const agent = opts.agent ?? 'CLI';
+    return `AI bağlantısı kesilsin mi? Kesildikten sonra yeni AI çağrısı yapılmaz; AI gerektiren eylemler kapanır. ${agent} CLI'si ve kendi oturumunuz değişmez; Duyarga yalnız kendi bağlantısını keser.`;
+  }
+  if (kind === 'local') {
+    const server = opts.serverName ?? 'Yerel sunucu';
+    return `AI bağlantısı kesilsin mi? Kesildikten sonra yeni AI çağrısı yapılmaz; AI gerektiren eylemler kapanır. Yerel sunucu (${server}) durdurulmaz; Duyarga yalnız kendi bağlantısını keser.`;
+  }
+  return AI_DISCONNECT_BODY;
+}
+
+/* ---- E-07 connect errors (UX Ek-5 table; what happened + what didn't change) ---- */
+
+export function aiConnectCliNotFoundError(agent: string): string {
+  return `Bağlanamadı: ${agent} bu cihazda artık bulunamıyor (kaldırılmış veya PATH'ten çıkarılmış olabilir). Bağlantı kurulmadı; mevcut AI ayarlarınız değişmedi.`;
+}
+export function aiConnectCliFailedError(agent: string): string {
+  return `Bağlanamadı: ${agent} CLI'si başlatılamadı. Bağlantı kurulmadı; mevcut AI ayarlarınız değişmedi. CLI'yi bir terminalde çalıştırmayı deneyin.`;
+}
+export function aiConnectLocalUnavailableError(displayName: string, baseUrl: string): string {
+  return `Bağlanamadı: ${displayName} sunucusu ${baseUrl} adresinde artık yanıt vermiyor. Sunucunun çalıştığını kontrol edin. Bağlantı kurulmadı; mevcut AI ayarlarınız değişmedi.`;
+}
+export function aiConnectModelNotFoundError(displayName: string, model: string): string {
+  return `Bağlanamadı: ${model} modeli ${displayName} sunucusunda artık bulunmuyor; model listesi değişmiş olabilir. Bağlantı kurulmadı. Yeniden tarayıp güncel listeden bir model seçin.`;
+}
+export const AI_CONNECT_INVALID_PARAMS_ERROR =
+  'Bağlanamadı: seçilen araç veya adres geçersiz. Bağlantı kurulmadı; mevcut AI ayarlarınız değişmedi.';
+export const AI_CONNECT_UNEXPECTED_ERROR =
+  'Bağlanamadı: beklenmeyen bir hata oluştu. Bağlantı kurulmadı; mevcut AI ayarlarınız değişmedi.';
+
+/* ---- Connection switch confirmation (UX Ek-5) ---- */
+
+export const AI_SWITCH_TITLE = 'AI bağlantısı değiştirilsin mi?';
+export function aiSwitchBody(currentLabel: string, nextLabel: string): string {
+  return `Şu anki bağlantı: ${currentLabel}. Bunun yerine ${nextLabel} bağlanacak; Duyarga tek seferde tek AI bağlantısı kullanır. Her AI çağrısı için bağlam onayı yine ayrıca istenir.`;
 }

@@ -730,7 +730,8 @@ pub struct AiConnectionRow {
     pub provider: String,
     pub model: String,
     pub base_url: Option<String>,
-    pub masked_hint: String,
+    /// `None` for cli/local connections (no key; architecture §12.2/§12.3).
+    pub masked_hint: Option<String>,
     pub connected_at: String,
     pub last_used_at: Option<String>,
 }

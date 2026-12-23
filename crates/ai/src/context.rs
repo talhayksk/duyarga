@@ -8,7 +8,6 @@
 
 use crate::canonical::{canonical_json, sha256_hex};
 use crate::error::{AiError, AiErrorKind};
-use duyarga_contract::vocab::AiProvider;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
@@ -31,7 +30,9 @@ pub struct StoredItem {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct StoredContext {
     pub schema: String,
-    pub provider: AiProvider,
+    /// Wire provider string (`openai`, `cli:opencode`, `local:http://…`), see
+    /// `ProviderRef`. Kept as a string so BYOK manifest hashes are unchanged.
+    pub provider: String,
     pub model: String,
     pub request_kind: String,
     pub items: Vec<StoredItem>,
@@ -168,6 +169,16 @@ pub fn render_context(ctx: &StoredContext) -> Result<RenderedContext, AiError> {
         ));
     }
     Ok(RenderedContext { system, user })
+}
+
+/// Renders the CLI prompt from the manifest: `<system>\n\n<user>`, or only
+/// `<user>` when the manifest has no system item (architecture §12.4-C).
+pub fn render_cli_prompt(rendered: &RenderedContext) -> String {
+    if rendered.system.is_empty() {
+        rendered.user.clone()
+    } else {
+        format!("{}\n\n{}", rendered.system, rendered.user)
+    }
 }
 
 /// Public (UI) view of the manifest items.

@@ -3,8 +3,8 @@
 
 use duyarga_ai::canonical::{canonical_json, hash_canonical, sha256_hex};
 use duyarga_ai::context::{
-    build_item, compute_hash, public_items, render_context, verify_manifest, StoredContext,
-    CONTEXT_SCHEMA,
+    build_item, compute_hash, context_document, public_items, render_context, verify_manifest,
+    StoredContext, CONTEXT_SCHEMA,
 };
 use duyarga_ai::provider::{
     auth_header, build_http_request, catalog, parse_response, validate_base_url, validate_model,
@@ -199,7 +199,7 @@ fn execute_maps_provider_and_transport_failures_to_typed_errors() {
     let ok_body = br#"{"choices":[{"message":{"content":"hi"},"finish_reason":"stop"}]}"#.to_vec();
     let t = FakeTransport::new(Reply::Response(200, ok_body.clone()));
     let sent = execute(&t, &request(), AiProvider::OpenAi, "sk-secret-key").unwrap();
-    assert_eq!(sent.http_status, 200);
+    assert_eq!(sent.http_status, Some(200));
     assert_eq!(sent.text, "hi");
     assert_eq!(sent.body_sha256, sha256_hex(&ok_body));
 
@@ -241,7 +241,7 @@ fn execute_maps_provider_and_transport_failures_to_typed_errors() {
 fn sample_context() -> StoredContext {
     StoredContext {
         schema: CONTEXT_SCHEMA.to_string(),
-        provider: AiProvider::OpenAi,
+        provider: "openai".to_string(),
         model: "gpt-4o-mini".to_string(),
         request_kind: "finding_fix".to_string(),
         items: vec![
@@ -274,6 +274,20 @@ fn context_hash_is_stable_and_tampering_is_detected() {
 
     // Wrong approved hash is refused.
     assert!(verify_manifest(&ctx, &"0".repeat(64)).is_err());
+}
+
+#[test]
+fn byok_manifest_hash_is_unchanged_by_the_string_provider_type() {
+    // #33: `StoredContext.provider` is now a wire string. This digest was
+    // computed from the pre-change manifest (provider serialized as "openai");
+    // it must stay byte-identical so existing BYOK `context_hash` values
+    // (and approvals tied to them) remain valid.
+    let ctx = sample_context();
+    let (hash, bytes) = compute_hash(&ctx).unwrap();
+    assert_eq!(hash, "0c36e8dc28de624043b7a71a9036f2ba1f28bf6adcc3f14da4176b075e8f60f4");
+    assert!(bytes > 0);
+    let doc = context_document(&ctx);
+    assert_eq!(doc["provider"], "openai");
 }
 
 #[test]

@@ -127,6 +127,14 @@ pub enum ErrorCode {
     FixUnsupportedFile,
     /// The finding's file exceeds the 256 KiB user-edit base limit.
     FixFileTooLarge,
+    /// The selected CLI agent binary is not on PATH (connect or approved call).
+    AiCliNotFound,
+    /// The CLI agent could not be spawned, exited non-zero or produced empty/invalid output.
+    AiCliFailed,
+    /// A fixed loopback local endpoint is not a candidate or did not answer `/models`.
+    AiLocalUnavailable,
+    /// The requested model is empty, too long or not in the endpoint's `/models` list.
+    AiModelNotFound,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
@@ -243,6 +251,10 @@ impl ErrorCode {
             FixFileUnreadable => "FIX_FILE_UNREADABLE",
             FixUnsupportedFile => "FIX_UNSUPPORTED_FILE",
             FixFileTooLarge => "FIX_FILE_TOO_LARGE",
+            AiCliNotFound => "AI_CLI_NOT_FOUND",
+            AiCliFailed => "AI_CLI_FAILED",
+            AiLocalUnavailable => "AI_LOCAL_UNAVAILABLE",
+            AiModelNotFound => "AI_MODEL_NOT_FOUND",
         }
     }
 }

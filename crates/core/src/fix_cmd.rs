@@ -3,7 +3,7 @@
 //! rescan verification and approval rows live in `approval_cmd`.
 
 use crate::ai_cmd::{
-    ai_call_already_decided, build_provider_request, manifest_json_and_hash, parse_provider,
+    ai_call_already_decided, build_provider_request, manifest_json_and_hash, parse_provider_ref,
 };
 use crate::approval_cmd::{approval_already_decided, fix_prepare_apply_result_from_row};
 use crate::engine::{
@@ -12,7 +12,10 @@ use crate::engine::{
 };
 use crate::mapping::{map_ai_error, map_store_error, map_write_error};
 use duyarga_ai::canonical::hash_canonical;
-use duyarga_ai::context::{build_item, public_items, StoredContext, CONTEXT_SCHEMA};
+use duyarga_ai::context::{
+    build_item, public_items, render_context, StoredContext, CONTEXT_SCHEMA,
+};
+use duyarga_ai::{local, ProviderRef};
 use duyarga_contract::commands::*;
 use duyarga_contract::error::{ApiError, ErrorCode};
 use duyarga_contract::event::{AiUpdatedEvent, Event, FindingsUpdatedEvent, FixUpdatedEvent};
@@ -23,7 +26,7 @@ use duyarga_store::repos::{
     ai as ai_repo, approvals, decisions, findings, fixes as fixes_repo, snapshots, workspaces,
 };
 use duyarga_store::rows::{
-    AiCallRow, AiConnectionRow, FindingRow, FixRow, NewApprovalRow, NewDecisionRow, NewFixRow,
+    AiCallRow, FindingRow, FixRow, NewApprovalRow, NewDecisionRow, NewFixRow,
 };
 use duyarga_wsops::snapshot::{restore_snapshot, verify_files, VerifyPhase};
 use duyarga_wsops::{file_sha256, normalize_rel_path, read_text, sha256_hex, WsError, WsErrorKind};
@@ -185,12 +188,15 @@ pub(crate) fn fix_row_to_detail(row: &FixRow) -> Result<FixDetail, ApiError> {
 fn public_manifest_result(call: &AiCallRow) -> Result<FixPrepareAiResult, ApiError> {
     let ctx: StoredContext = serde_json::from_str(&call.context_manifest_json)
         .map_err(|e| ApiError::internal(format!("ai_calls.context_manifest_json invalid: {e}")))?;
-    let provider = parse_provider(&call.provider)?;
+    let provider_ref = parse_provider_ref(&call.provider)?;
+    let provider_label = provider_ref.e13_label();
     Ok(FixPrepareAiResult {
         ai_call_id: call.id.clone(),
         finding_id: call.linked_entity_id.clone().unwrap_or_default(),
-        provider,
-        display_name: provider.display_name().to_string(),
+        provider: provider_ref.byok(),
+        connection_kind: provider_ref.kind(),
+        provider_label: provider_label.clone(),
+        display_name: provider_label,
         model: call.model.clone(),
         context_hash: call.context_hash.clone(),
         context_bytes: call.context_bytes.max(0) as u32,
@@ -303,9 +309,8 @@ fn fail_fix_call(
 pub(crate) fn finish_fix_ai_call(
     engine: &Engine,
     call: &AiCallRow,
-    _connection: &AiConnectionRow,
     response_text: &str,
-    http_status: u16,
+    http_status: Option<i64>,
     response_sha256: &str,
     finished: &str,
 ) -> Result<Value, ApiError> {
@@ -320,7 +325,7 @@ pub(crate) fn finish_fix_ai_call(
             &call.id,
             ErrorCode::FixNotApplicable,
             "The finding of this AI call no longer exists.",
-            Some(http_status as i64),
+            http_status,
             Some(response_sha256),
             None,
         ));
@@ -333,7 +338,7 @@ pub(crate) fn finish_fix_ai_call(
                 &call.id,
                 ErrorCode::FixBadResponse,
                 &err.message,
-                Some(http_status as i64),
+                http_status,
                 Some(response_sha256),
                 None,
             ))
@@ -349,7 +354,7 @@ pub(crate) fn finish_fix_ai_call(
             &call.id,
             ErrorCode::FixNotApplicable,
             "The workspace of this finding no longer exists.",
-            Some(http_status as i64),
+            http_status,
             Some(response_sha256),
             None,
         ));
@@ -366,7 +371,7 @@ pub(crate) fn finish_fix_ai_call(
                 &call.id,
                 code,
                 &err.message,
-                Some(http_status as i64),
+                http_status,
                 Some(response_sha256),
                 None,
             ));
@@ -418,7 +423,7 @@ pub(crate) fn finish_fix_ai_call(
                     created_at: finished,
                 },
             )?;
-            ai_repo::mark_succeeded(tx, &call.id, finished, Some(http_status as i64), Some(response_sha256))?;
+            ai_repo::mark_succeeded(tx, &call.id, finished, http_status, Some(response_sha256))?;
             Ok(())
         })
         .map_err(map_write_error)?;
@@ -481,7 +486,7 @@ impl Engine {
         let Some(connection) = connection else {
             return Err(crate::ai_cmd::ai_key_missing(None));
         };
-        let provider = parse_provider(&connection.provider)?;
+        let provider_ref = ProviderRef::parse(&connection.provider).map_err(map_ai_error)?;
         let finding = {
             let conn = self.db.conn();
             findings::get(&conn, finding_id).map_err(map_store_error)?
@@ -564,7 +569,7 @@ impl Engine {
         items.push(build_item("file", &file_label, "file", &file_content));
         let ctx = StoredContext {
             schema: CONTEXT_SCHEMA.to_string(),
-            provider,
+            provider: connection.provider.clone(),
             model: connection.model.clone(),
             request_kind: purpose.to_string(),
             items,
@@ -575,16 +580,28 @@ impl Engine {
             ],
         };
         let (manifest_json, hash, bytes) = manifest_json_and_hash(&ctx)?;
-        // Sanity: the body can be built from the approved manifest before showing consent.
-        let _ = build_provider_request(
-            provider,
-            &connection.model,
-            connection.base_url.as_deref(),
-            "manifest-only",
-            &ctx,
-            &hash,
-        )
-        .map_err(map_ai_error)?;
+        // Sanity (architecture §12.9-1): BYOK builds the provider request and
+        // local builds the loopback request from the approved manifest before
+        // showing consent. CLI requests are built only at approval time.
+        match provider_ref {
+            ProviderRef::Byok(provider) => {
+                let _ = build_provider_request(
+                    provider,
+                    &connection.model,
+                    connection.base_url.as_deref(),
+                    "manifest-only",
+                    &ctx,
+                    &hash,
+                )
+                .map_err(map_ai_error)?;
+            }
+            ProviderRef::Local(endpoint) => {
+                let rendered = render_context(&ctx).map_err(map_ai_error)?;
+                local::build_local_request(endpoint.base_url, &connection.model, &rendered)
+                    .map_err(map_ai_error)?;
+            }
+            ProviderRef::Cli(_) => {}
+        }
         let call_id = new_id();
         let now = now_utc();
         {
@@ -595,7 +612,7 @@ impl Engine {
                     id: &call_id,
                     session_id: Some(&finding.session_id),
                     workspace_id: Some(&finding.workspace_id),
-                    provider: provider.as_str(),
+                    provider: &connection.provider,
                     model: &connection.model,
                     base_url: connection.base_url.as_deref(),
                     purpose,
