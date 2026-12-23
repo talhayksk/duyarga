@@ -349,26 +349,77 @@ fn local_call_failure_modes_are_typed_and_requests_stay_minimal() {
         .to_string();
     let original = original_service();
 
-    // (1) Documented limitation (07-build.md §12.3): a `/models` id containing
-    // `/` (typical for LM Studio / vLLM) is accepted by `connectLocal` but the
-    // shared `validate_model` rejects it when preparing the call. Nothing is
-    // sent and no file changes. If local model validation is widened later,
-    // replace this block with the success path.
-    env.probe
-        .set_models(OLLAMA, &["org/model-v1:latest", "llama3.2"]);
+    // (1) QA-R5-02 fixed (07-build.md §12.4): a `/models` id containing `/`
+    // (typical for LM Studio / vLLM) is accepted by `connectLocal`, can be
+    // prepared and, after approval, called; nothing is sent before or on deny.
+    // (The previous boundary — prepareAi rejecting INVALID_PARAMS — is the
+    // behaviour this block used to characterise; it now checks the fix.)
+    env.probe.set_models(
+        OLLAMA,
+        &[
+            "org/model-v1:latest",
+            "llama3.2",
+            "bad model",
+            "bad\"quote",
+            "bad\\slash",
+            "bad\u{0007}ctrl",
+            "bad\nnewline",
+        ],
+    );
     let status = ok(env.engine.call(
         "ai.connectLocal",
         json!({ "base_url": OLLAMA, "model": "org/model-v1:latest" }),
     ));
     assert_eq!(status["connected"], true, "connectLocal accepts a listed model id");
     assert_eq!(status["model"], "org/model-v1:latest");
-    let e = prepare_solving(&env, &finding_id).unwrap_err();
-    assert_eq!(e.code, ErrorCode::InvalidParams);
-    assert_eq!(count_rows(&env, "ai_calls"), 0, "no AI call row is created");
-    assert_eq!(count_rows(&env, "fixes"), 0);
-    assert_eq!(env.transport.request_count(), 0);
+    let prepared = prepare_solving(&env, &finding_id).expect("slash model now prepares");
+    assert_eq!(prepared["status"], "awaiting_approval");
+    assert_eq!(prepared["connection_kind"], "local");
+    assert_eq!(prepared["provider_label"], "Yerel model — Ollama (veri cihazdan çıkmaz)");
+    assert_eq!(prepared["model"], "org/model-v1:latest");
+    let slash_call_id = prepared["ai_call_id"].as_str().unwrap().to_string();
+    let call = env.ai_call(&slash_call_id);
+    assert_eq!(call.provider, "local:http://127.0.0.1:11434/v1");
+    assert_eq!(call.model, "org/model-v1:latest");
+    assert_eq!(call.base_url.as_deref(), Some(OLLAMA));
+    assert_eq!(env.transport.request_count(), 0, "prepareAi never sends");
+    let denied = ok(env.engine.call(
+        "ai.decide",
+        json!({ "ai_call_id": slash_call_id, "decision": "deny" }),
+    ));
+    assert_eq!(denied["status"], "denied");
+    assert_eq!(env.transport.request_count(), 0, "deny sends nothing");
     assert_eq!(env.cli.run_count(), 0);
+    assert_eq!(count_rows(&env, "fixes"), 0);
     assert_eq!(workspace_service(&env), original);
+    assert_eq!(count_rows(&env, "ai_calls"), 1, "the denied call row exists");
+
+    // Characters outside the local allowlist (space, quote, backslash, control
+    // character, newline) are still refused at prepare time: INVALID_PARAMS,
+    // no call row, no request, no fix, file untouched.
+    for bad_model in ["bad model", "bad\"quote", "bad\\slash", "bad\u{0007}ctrl", "bad\nnewline"] {
+        let status = ok(env.engine.call(
+            "ai.connectLocal",
+            json!({ "base_url": OLLAMA, "model": bad_model }),
+        ));
+        assert_eq!(status["connected"], true, "case {bad_model:?}");
+        assert_eq!(status["model"], bad_model, "case {bad_model:?}");
+        let e = prepare_solving(&env, &finding_id).unwrap_err();
+        assert_eq!(e.code, ErrorCode::InvalidParams, "case {bad_model:?}");
+        assert_eq!(count_rows(&env, "ai_calls"), 1, "case {bad_model:?}: no call row created");
+        assert_eq!(count_rows(&env, "fixes"), 0, "case {bad_model:?}");
+        assert_eq!(env.transport.request_count(), 0, "case {bad_model:?}");
+        assert_eq!(env.cli.run_count(), 0, "case {bad_model:?}");
+        assert_eq!(workspace_service(&env), original, "case {bad_model:?}");
+    }
+    // connectLocal model bounds unchanged: empty and >128 chars are not found.
+    for bad_model in ["", &"m".repeat(129)] {
+        let e = err(env.engine.call(
+            "ai.connectLocal",
+            json!({ "base_url": OLLAMA, "model": bad_model }),
+        ));
+        assert_eq!(e.code, ErrorCode::AiModelNotFound, "model {bad_model:?}");
+    }
 
     // Reconnect with a compatible model id.
     let status = ok(env.engine.call(
@@ -398,7 +449,7 @@ fn local_call_failure_modes_are_typed_and_requests_stay_minimal() {
         assert_eq!(e.details.unwrap()["field"], "base_url");
     }
     assert_eq!(env.probe.probe_count(), probes_before, "rejected URLs are never probed");
-    assert_eq!(count_rows(&env, "ai_calls"), 0);
+    assert_eq!(count_rows(&env, "ai_calls"), 1, "still only the denied slash call");
 
     // (3) Malformed proposal text from the local endpoint: FIX_BAD_RESPONSE.
     env.transport.push_text("this is not a proposal");
@@ -416,6 +467,7 @@ fn local_call_failure_modes_are_typed_and_requests_stay_minimal() {
     assert_eq!(count_rows(&env, "fixes"), 0);
     assert_eq!(workspace_service(&env), original, "malformed proposal never touches the file");
     assert_eq!(env.transport.request_count(), 1);
+    assert_eq!(count_rows(&env, "ai_calls"), 2, "the malformed-proposal call was recorded");
 
     // (4) HTTP 500 from the local endpoint: AI_BAD_RESPONSE, call failed with status.
     env.transport.push(Reply::Status(500));
@@ -434,6 +486,7 @@ fn local_call_failure_modes_are_typed_and_requests_stay_minimal() {
     assert_eq!(count_rows(&env, "fixes"), 0);
     assert_eq!(workspace_service(&env), original);
     assert_eq!(env.transport.request_count(), 2);
+    assert_eq!(count_rows(&env, "ai_calls"), 3, "the HTTP-500 call was recorded");
 
     // Both local requests went only to the fixed chat-completions URL, carried
     // only Content-Type + User-Agent (never an auth header) and only manifest
