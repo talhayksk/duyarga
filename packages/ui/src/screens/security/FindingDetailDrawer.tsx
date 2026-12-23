@@ -17,6 +17,14 @@ import {
   formatFindingLocation,
   formatSuggestedVersion,
 } from '../../domain/labels';
+import {
+  ACTIVE_EVIDENCE_MASK_NOTE,
+  ACTIVE_EVIDENCE_REQUEST_LABEL,
+  ACTIVE_EVIDENCE_RESPONSE_LABEL,
+  ACTIVE_EVIDENCE_SECTION_TITLE,
+  ACTIVE_EVIDENCE_STEPS_LABEL,
+  toActiveEvidenceView,
+} from '../../domain/activeTest';
 import { SeverityBadge, StatusBadge } from '../../components/Badges';
 import { Drawer } from '../../components/Drawer';
 import { ErrorBox } from '../../components/Feedback';
@@ -75,6 +83,12 @@ function FindingDetailContent({
   const exploit = dep ? formatDependencyExploit(dep) : null;
   const history = toDecisionHistoryViews(finding.decision_history);
   const stillOpen = finding.status === 'open' && finding.status_note === 'hâlâ açık';
+  // #11/#12 additive evidence on FindingDetail (`active_evidence`).
+  const rawEvidence = (finding as FindingDetail & { active_evidence?: unknown }).active_evidence;
+  const activeEvidence =
+    rawEvidence && typeof rawEvidence === 'object'
+      ? toActiveEvidenceView(rawEvidence as Parameters<typeof toActiveEvidenceView>[0])
+      : null;
 
   function handleSolve() {
     if (!decision) return;
@@ -178,7 +192,34 @@ function FindingDetailContent({
         <h3 id="detail-kanit" className={styles.detailHeading}>
           Kanıtlı?
         </h3>
-        {dep && exploit ? (
+        {activeEvidence ? (
+          <>
+            <p>{ACTIVE_EVIDENCE_SECTION_TITLE}: istek/yanıt özeti ve yeniden üretim adımları.</p>
+            <div className={styles.activeEvidencePanel}>
+              <div className={styles.activeEvidenceRow}>
+                <p className={styles.detailSubLabel}>{ACTIVE_EVIDENCE_REQUEST_LABEL}</p>
+                <p className={styles.activeEvidenceCode}>
+                  <code>{activeEvidence.requestSummary}</code>
+                </p>
+              </div>
+              <div className={styles.activeEvidenceRow}>
+                <p className={styles.detailSubLabel}>{ACTIVE_EVIDENCE_RESPONSE_LABEL}</p>
+                <p className={styles.activeEvidenceCode}>
+                  <code>{activeEvidence.responseSummary}</code>
+                </p>
+              </div>
+              <div className={styles.activeEvidenceRow}>
+                <p className={styles.detailSubLabel}>{ACTIVE_EVIDENCE_STEPS_LABEL}</p>
+                <ol className={styles.activeStepList}>
+                  {activeEvidence.reproductionSteps.map((step, index) => (
+                    <li key={`${step}-${index}`}>{step}</li>
+                  ))}
+                </ol>
+              </div>
+              <p className={styles.muted}>{ACTIVE_EVIDENCE_MASK_NOTE}</p>
+            </div>
+          </>
+        ) : dep && exploit ? (
           <>
             <p>
               Pasif tarama bulgusudur; sömürü kanıtı (aktif test) yoktur. Bilinen açık:{' '}

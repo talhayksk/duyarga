@@ -70,6 +70,21 @@ fn filter_sql(query: &FindingQuery) -> (String, Vec<SqlValue>) {
 }
 
 pub fn insert_many(conn: &Connection, rows: &[NewFindingRow], now: &str) -> Result<(), StoreError> {
+    insert_many_inner(conn, rows, now, true)
+}
+
+/// Active-test findings have no scan: `first_scan_id`/`last_scan_id` stay NULL
+/// (`findings.scan_id` of `NewFindingRow` is ignored).
+pub fn insert_active(conn: &Connection, rows: &[NewFindingRow], now: &str) -> Result<(), StoreError> {
+    insert_many_inner(conn, rows, now, false)
+}
+
+fn insert_many_inner(
+    conn: &Connection,
+    rows: &[NewFindingRow],
+    now: &str,
+    with_scan: bool,
+) -> Result<(), StoreError> {
     if rows.is_empty() {
         return Ok(());
     }
@@ -81,9 +96,14 @@ pub fn insert_many(conn: &Connection, rows: &[NewFindingRow], now: &str) -> Resu
                                verified_by_scan_id, supersedes_finding_id, first_seen_at, last_seen_at, verified_at,
                                fixed_at, created_at, updated_at)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22,
-                 ?23, ?24, 'open', NULL, ?25, ?25, NULL, ?26, ?27, ?27, NULL, NULL, ?27, ?27)",
+                 ?23, ?24, 'open', NULL, ?25, ?26, NULL, ?27, ?28, ?28, NULL, NULL, ?28, ?28)",
     )?;
     for r in rows {
+        let (first_scan, last_scan): (Option<&str>, Option<&str>) = if with_scan {
+            (Some(r.scan_id.as_str()), Some(r.scan_id.as_str()))
+        } else {
+            (None, None)
+        };
         stmt.execute(rusqlite::params![
             r.id,
             r.session_id,
@@ -109,7 +129,8 @@ pub fn insert_many(conn: &Connection, rows: &[NewFindingRow], now: &str) -> Resu
             r.snippet_sha256,
             r.dependency_json,
             r.fingerprint,
-            r.scan_id,
+            first_scan,
+            last_scan,
             r.supersedes_finding_id,
             now,
         ])?;

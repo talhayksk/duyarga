@@ -4,7 +4,7 @@
  * AI status, KB status and offline note. Onboarding screens render outside it.
  */
 import { useCallback, useEffect, useState } from 'react';
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
 import type { ShellData } from '../../ipc/adapters';
 import {
@@ -14,9 +14,17 @@ import {
   toAiKeyStatusView,
 } from '../../ipc/adapters';
 import { useIpc } from '../../app/ipcContext';
+import { useActiveRuns } from '../../app/queries';
 import { useOffline } from '../../app/useOffline';
 import { deriveScanProgress } from '../../domain/scanProgress';
+import {
+  activeStoppedMessage,
+  activeTopbarLabel,
+  isActiveRunRunning,
+} from '../../domain/activeTest';
 import { useAppStore } from '../../state/appStore';
+import { useActiveStore } from '../../state/activeStore';
+import { recallActiveRunSession } from '../../state/activeRunHint';
 import { useKbStore } from '../../state/kbStore';
 import { AiKeyLink } from '../../components/AiKeyLink';
 import { BrandLockup } from '../../components/Brand';
@@ -37,15 +45,30 @@ const NAV_ITEMS = [
 
 export function AppShell({ shell }: { shell: ShellData }) {
   const { client } = useIpc();
+  const queryClient = useQueryClient();
   const navigate = useNavigate();
   const location = useLocation();
   const offline = useOffline();
   const activeScan = useAppStore((s) => s.activeScan);
   const setAnnouncement = useAppStore((s) => s.setAnnouncement);
+  const trackedActiveRun = useActiveStore((s) => s.run);
+  const trackedSessionId = trackedActiveRun?.session_id ?? null;
+  // `run.list` is scoped to one session: prefer the tracked/known session, else
+  // the newest session from `scan.list` (shell scans are newest first), else a
+  // session remembered when an active run existed before the reload. The query
+  // only runs when an active run is possible (reload recovery), so apps that
+  // never ran an active test do not call `run.list`.
+  const latestScanSessionId = shell.scans[0]?.session_id ?? null;
+  const rememberedSessionId = recallActiveRunSession();
+  const activeRunsSessionId = trackedSessionId ?? rememberedSessionId ?? latestScanSessionId;
+  const activeRunsEnabled =
+    rememberedSessionId !== null ||
+    (trackedActiveRun !== null && isActiveRunRunning(trackedActiveRun.status));
   const kbPhase = useKbStore((s) => s.phase);
   const kbErrorCode = useKbStore((s) => s.errorCode);
   const kbActiveVersion = useKbStore((s) => s.activeVersion);
   const hydrateKbStatus = useKbStore((s) => s.hydrateFromStatus);
+  const activeRunsQuery = useActiveRuns(activeRunsEnabled ? activeRunsSessionId : null);
   const [menuOpen, setMenuOpen] = useState(false);
 
   // #33: BYOK/CLI/local status label comes from `ai.keyStatus` (connection_kind
@@ -89,6 +112,65 @@ export function AppShell({ shell }: { shell: ShellData }) {
       setAnnouncement(errorMessage(error));
     }
   }, [client, running, setAnnouncement]);
+
+  // Round 6 (#11/#12): active-test run indicator. `run.list` recovers a run
+  // after a reload; live counters arrive through `evt.active.progress` into
+  // activeStore. [Durdur] is a single action without approval (`run.stop`).
+  const listedActiveRun =
+    activeRunsQuery.data?.runs.find((item) => isActiveRunRunning(item.status)) ?? null;
+  const activeRun =
+    trackedActiveRun && isActiveRunRunning(trackedActiveRun.status) ? trackedActiveRun : listedActiveRun;
+
+  useEffect(() => {
+    if (!listedActiveRun) return;
+    const stored = useActiveStore.getState().run;
+    if (!stored || stored.id !== listedActiveRun.id) {
+      useActiveStore.getState().adoptRun(listedActiveRun);
+    }
+  }, [listedActiveRun]);
+
+  const stopActiveRun = useCallback(
+    async (runId: string) => {
+      try {
+        const result = await client.request('run.stop', { run_id: runId });
+        if (result.run) {
+          if (isActiveRunRunning(result.run.status)) {
+            useActiveStore.getState().adoptRun(result.run);
+          } else {
+            useActiveStore
+              .getState()
+              .markStopped(
+                result.run,
+                result.run.status === 'stopped' ? activeStoppedMessage(result.run.requests_sent) : null,
+              );
+          }
+        }
+        await Promise.all([
+          queryClient.invalidateQueries({ queryKey: ['active-runs'] }),
+          queryClient.invalidateQueries({ queryKey: ['active-run', runId] }),
+          queryClient.invalidateQueries({ queryKey: ['active-run'] }),
+        ]);
+      } catch (error) {
+        setAnnouncement(errorMessage(error));
+      }
+    },
+    [client, queryClient, setAnnouncement],
+  );
+
+  // Ctrl+Shift+X / Cmd+Shift+X stops a running active test (onaysız).
+  useEffect(() => {
+    if (!activeRun || running) return;
+    const runId = activeRun.id;
+    function onKeyDown(event: KeyboardEvent) {
+      const modifier = event.ctrlKey || event.metaKey;
+      if (modifier && event.shiftKey && event.key.toLowerCase() === 'x') {
+        event.preventDefault();
+        void stopActiveRun(runId);
+      }
+    }
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [activeRun, running, stopActiveRun]);
 
   // Global single-action stop shortcut (UX §6.1). Esc only closes dialogs.
   useEffect(() => {
@@ -215,6 +297,26 @@ export function AppShell({ shell }: { shell: ShellData }) {
                   variant="danger"
                   small
                   onClick={() => void stopRunning()}
+                  aria-keyshortcuts="Control+Shift+X Meta+Shift+X"
+                  title="Durdur (Ctrl+Shift+X / ⌘⇧X)"
+                >
+                  Durdur
+                </Button>
+              </div>
+            ) : null}
+
+            {activeRun ? (
+              <div
+                className={cx(styles.runningBox, styles.activeRunBox)}
+                data-testid="active-run-indicator"
+              >
+                <span role="status" className={styles.activeRunLabel}>
+                  {activeTopbarLabel(activeRun.requests_sent, activeRun.budget_requests)}
+                </span>
+                <Button
+                  variant="danger"
+                  small
+                  onClick={() => void stopActiveRun(activeRun.id)}
                   aria-keyshortcuts="Control+Shift+X Meta+Shift+X"
                   title="Durdur (Ctrl+Shift+X / ⌘⇧X)"
                 >

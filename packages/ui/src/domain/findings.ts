@@ -52,6 +52,7 @@ export function compareText(a: string, b: string): number {
 }
 
 function locationKey(location: FindingLocation): string {
+  if ('url' in location) return location.url;
   return isCodeLocation(location) ? location.file : location.package;
 }
 

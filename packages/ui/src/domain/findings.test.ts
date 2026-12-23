@@ -155,7 +155,7 @@ describe('findings sorting (architecture §5.4 default order, mirrors BE SQL)', 
     expect(sortFindings(findings, 'severity_rank:asc')[0]!.severity).toBe('low');
     const byFile = sortFindings(findings, 'file:asc');
     const fileOrder = byFile.map((f) =>
-      'file' in f.location ? f.location.file : f.location.package,
+      'file' in f.location ? f.location.file : 'url' in f.location ? f.location.url : f.location.package,
     );
     expect(fileOrder).toEqual([
       'Newtonsoft.Json',

@@ -26,27 +26,29 @@ pub enum Location {
         ecosystem: String,
         version: String,
     },
+    /// Active-test finding location: the tested URL (no file or package).
+    Active { url: String, host: String },
 }
 
 impl Location {
     pub fn file_path(&self) -> Option<&str> {
         match self {
             Location::File { file, .. } => Some(file),
-            Location::Package { .. } => None,
+            Location::Package { .. } | Location::Active { .. } => None,
         }
     }
 
     pub fn start_line(&self) -> Option<u32> {
         match self {
             Location::File { start_line, .. } => Some(*start_line),
-            Location::Package { .. } => None,
+            Location::Package { .. } | Location::Active { .. } => None,
         }
     }
 
     pub fn end_line(&self) -> Option<u32> {
         match self {
             Location::File { end_line, .. } => Some(*end_line),
-            Location::Package { .. } => None,
+            Location::Package { .. } | Location::Active { .. } => None,
         }
     }
 }

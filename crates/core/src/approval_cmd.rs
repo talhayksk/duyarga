@@ -304,17 +304,24 @@ impl Engine {
                 .ok_or_else(|| approval_not_found(&row.id))?;
                 to_value(ApprovalsDecideResult {
                     approval: approval_row_to_dto(&updated)?,
+                    active_run_id: None,
                 })
             }
             ApprovalDecision::Approve => {
-                if row.kind != "fix_apply" {
-                    return Err(ApiError::with_details(
-                        ErrorCode::Unsupported,
-                        format!("Approval kind '{}' is not executable in this build.", row.kind),
-                        json!({ "approval_id": row.id, "kind": row.kind }),
-                    ));
-                }
-                self.approve_fix_apply(&row, &merged, &now)?;
+                let active_run_id = match row.kind.as_str() {
+                    "fix_apply" => {
+                        self.approve_fix_apply(&row, &merged, &now)?;
+                        None
+                    }
+                    "active_run" => Some(self.approve_active_run(&row, &payload, &now)?),
+                    other => {
+                        return Err(ApiError::with_details(
+                            ErrorCode::Unsupported,
+                            format!("Approval kind '{}' is not executable in this build.", other),
+                            json!({ "approval_id": row.id, "kind": row.kind }),
+                        ));
+                    }
+                };
                 let updated = {
                     let conn = self.db.conn();
                     approvals::get(&conn, &row.id).map_err(map_store_error)?
@@ -322,6 +329,7 @@ impl Engine {
                 .ok_or_else(|| approval_not_found(&row.id))?;
                 to_value(ApprovalsDecideResult {
                     approval: approval_row_to_dto(&updated)?,
+                    active_run_id,
                 })
             }
         }

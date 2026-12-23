@@ -21,7 +21,8 @@ pub struct Migration {
     /// When true the runner sets `PRAGMA foreign_keys=OFF` before the migration
     /// transaction and runs `PRAGMA foreign_key_check` inside it before COMMIT.
     /// Needed by table rebuilds that must not trigger `ON DELETE SET NULL`
-    /// cascades — only migration 0006 (`ai_calls` rebuild) sets this.
+    /// cascades — only migrations 0006 (`ai_calls`/`ai_connections` rebuild) and
+    /// 0007 (`approvals` rebuild) set this.
     pub foreign_keys_off: bool,
 }
 
@@ -62,9 +63,15 @@ pub const MIGRATIONS: &[Migration] = &[
         sql: include_str!("../migrations/0006_ai_local_connections.sql"),
         foreign_keys_off: true,
     },
+    Migration {
+        version: 7,
+        name: "active_testing",
+        sql: include_str!("../migrations/0007_active_testing.sql"),
+        foreign_keys_off: true,
+    },
 ];
 
-pub const LATEST_SCHEMA_VERSION: u32 = 6;
+pub const LATEST_SCHEMA_VERSION: u32 = 7;
 pub const BACKUP_KEEP: usize = 2;
 
 pub fn latest_version(migrations: &[Migration]) -> u32 {

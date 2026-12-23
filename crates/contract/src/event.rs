@@ -1,7 +1,7 @@
 //! Core → UI events (architecture §5.2): `evt.<area>.<event>`.
 //! Events carry invalidation, not bulk data; the UI refetches queries.
 
-use crate::vocab::{ScanStatus, ScanStep};
+use crate::vocab::{ActiveRunStatus, ScanStatus, ScanStep};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use ts_rs::TS;
@@ -69,6 +69,24 @@ pub struct FixUpdatedEvent {
     pub rescan_outcome: Option<String>,
 }
 
+/// `evt.active.progress`: live counters of a running active test (E-24).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct ActiveProgressEvent {
+    pub run_id: String,
+    pub requests_sent: u32,
+    pub budget_requests: u32,
+    pub last_request_summary: String,
+}
+
+/// `evt.active.updated`: an active run changed status (invalidation; UI refetches `run.get`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct ActiveUpdatedEvent {
+    pub run_id: String,
+    pub status: ActiveRunStatus,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum Event {
     ScanProgress(ScanProgressEvent),
@@ -77,6 +95,8 @@ pub enum Event {
     KbUpdated(KbUpdatedEvent),
     AiUpdated(AiUpdatedEvent),
     FixUpdated(FixUpdatedEvent),
+    ActiveProgress(ActiveProgressEvent),
+    ActiveUpdated(ActiveUpdatedEvent),
 }
 
 impl Event {
@@ -86,6 +106,8 @@ impl Event {
     pub const KB_UPDATED: &'static str = "evt.kb.updated";
     pub const AI_UPDATED: &'static str = "evt.ai.updated";
     pub const FIX_UPDATED: &'static str = "evt.fix.updated";
+    pub const ACTIVE_PROGRESS: &'static str = "evt.active.progress";
+    pub const ACTIVE_UPDATED: &'static str = "evt.active.updated";
 
     pub fn name(&self) -> &'static str {
         match self {
@@ -95,6 +117,8 @@ impl Event {
             Event::KbUpdated(_) => Self::KB_UPDATED,
             Event::AiUpdated(_) => Self::AI_UPDATED,
             Event::FixUpdated(_) => Self::FIX_UPDATED,
+            Event::ActiveProgress(_) => Self::ACTIVE_PROGRESS,
+            Event::ActiveUpdated(_) => Self::ACTIVE_UPDATED,
         }
     }
 
@@ -106,6 +130,8 @@ impl Event {
             Event::KbUpdated(e) => serde_json::to_value(e).unwrap_or(Value::Null),
             Event::AiUpdated(e) => serde_json::to_value(e).unwrap_or(Value::Null),
             Event::FixUpdated(e) => serde_json::to_value(e).unwrap_or(Value::Null),
+            Event::ActiveProgress(e) => serde_json::to_value(e).unwrap_or(Value::Null),
+            Event::ActiveUpdated(e) => serde_json::to_value(e).unwrap_or(Value::Null),
         }
     }
 

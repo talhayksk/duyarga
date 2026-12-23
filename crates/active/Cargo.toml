@@ -1,0 +1,20 @@
+[package]
+name = "duyarga-active"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+duyarga-contract = { path = "../contract" }
+serde = { workspace = true }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+chrono = { workspace = true }
+uuid = { workspace = true }
+# The ONLY crate besides `knowledge`/`ai` allowed to use the HTTP client: every
+# active-test request goes through `ScopedClient` in this crate (architecture A6).
+reqwest = { workspace = true }
+# TLS handshake basics for the `tls_basics` control class (rustls stack shared
+# with reqwest; system root store via rustls-native-certs).
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
+rustls-native-certs = "0.8"

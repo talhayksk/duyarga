@@ -32,3 +32,8 @@ pub const DOTNET_EOL_TFMS: &[(&str, &str)] = &[
     ("net9.0", "10.11.2026"),
 ];
 pub const ANGULAR_SUPPORTED_MAJORS: &[u32] = &[21, 22];
+
+/// Version of the active-test written-authorization statement / terms the
+/// backend accepts (`authorization.save` must echo it; `authorization.get`
+/// returns it so the UI sends the same value).
+pub const ACTIVE_STATEMENT_VERSION: &str = "duyarga-active-terms-v1";

@@ -207,6 +207,9 @@ fn empty_data() -> SessionReportData {
         ai_calls: Vec::new(),
         snapshots: Vec::new(),
         update_runs: Vec::new(),
+        active_runs: Vec::new(),
+        active_authorizations: Vec::new(),
+        active_evidence: Vec::new(),
     }
 }
 

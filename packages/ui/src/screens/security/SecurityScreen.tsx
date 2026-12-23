@@ -4,7 +4,7 @@
  * and package tabs are visibly disabled with "yakında" until later tickets.
  */
 import { Tab, TabList, TabPanel, Tabs } from 'react-aria-components';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import type { ScanSummary } from '../../ipc/contract';
 import {
   buildKbCardModel,
@@ -20,16 +20,20 @@ import { Button } from '../../components/Button';
 import { EmptyState } from '../../components/Feedback';
 import { KbCardContent } from '../../components/KbCardContent';
 import { ScreenTitle } from '../../components/ScreenTitle';
+import { ActiveTestPanel } from './ActiveTestPanel';
 import styles from '../screens.module.css';
 
 export function SecurityScreen({ shell }: { shell: ShellData }) {
   const navigate = useNavigate();
+  const [searchParams, setSearchParams] = useSearchParams();
   const offline = useOffline();
   const setReportTarget = useAppStore((s) => s.setReportTarget);
   const scanNotice = useAppStore((s) => s.scanNotice);
   const kbPhase = useKbStore((s) => s.phase);
   const kbErrorCode = useKbStore((s) => s.errorCode);
   const { start } = useStartScan();
+
+  const selectedTab = searchParams.get('tab') === 'active' ? 'active' : 'passive';
 
   const unsupported = shell.activeWorkspace?.kind === 'unsupported';
   const lastScan: ScanSummary | null = shell.lastScan;
@@ -45,13 +49,20 @@ export function SecurityScreen({ shell }: { shell: ShellData }) {
     <div className={styles.page}>
       <ScreenTitle>Güvenlik</ScreenTitle>
 
-      <Tabs defaultSelectedKey="passive" className={styles.stack}>
+      <Tabs
+        selectedKey={selectedTab}
+        onSelectionChange={(key) => {
+          if (key === 'active') setSearchParams({ tab: 'active' }, { replace: true });
+          else setSearchParams({}, { replace: true });
+        }}
+        className={styles.stack}
+      >
         <TabList aria-label="Güvenlik sekmeleri" className={styles.tabList}>
           <Tab id="passive" className={styles.tab}>
             Pasif tarama
           </Tab>
-          <Tab id="active" isDisabled className={styles.tab}>
-            Yetkili aktif test <span className={styles.soonTag}>yakında</span>
+          <Tab id="active" className={styles.tab}>
+            Yetkili aktif test
           </Tab>
           <Tab id="packages" isDisabled className={styles.tab}>
             Sürüm ve paketler <span className={styles.soonTag}>yakında</span>
@@ -123,7 +134,9 @@ export function SecurityScreen({ shell }: { shell: ShellData }) {
           </div>
         </TabPanel>
 
-        <TabPanel id="active" className={styles.tabPanel} />
+        <TabPanel id="active" className={styles.tabPanel}>
+          <ActiveTestPanel shell={shell} />
+        </TabPanel>
         <TabPanel id="packages" className={styles.tabPanel} />
       </Tabs>
     </div>

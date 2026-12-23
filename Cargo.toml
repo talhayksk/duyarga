@@ -9,6 +9,7 @@ members = [
   "crates/ai",
   "crates/fix",
   "crates/report",
+  "crates/active",
   "crates/core",
   "crates/kbgen",
   "crates/app",
@@ -42,3 +43,6 @@ ed25519-dalek = "2"
 zip = { version = "2", default-features = false, features = ["deflate"] }
 # OS keychain access for BYOK AI keys (crates/ai only).
 keyring = { version = "=3.6.3", default-features = false, features = ["windows-native", "apple-native", "linux-native"] }
+# TLS handshake probe for the active-testing `tls_basics` class (crates/active only).
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
+rustls-native-certs = "0.8"

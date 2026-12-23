@@ -19,6 +19,16 @@
  */
 import {
   EVENT_NAMES,
+  type ActiveRunDetail,
+  type ActiveRunIdParams,
+  type ActiveRunListParams,
+  type ActiveRunListResult,
+  type ActiveRunPrepareParams,
+  type ActiveRunPrepareResult,
+  type Authorization,
+  type AuthorizationGetParams,
+  type AuthorizationGetResult,
+  type AuthorizationSaveParams,
   type AiConnectCliParams,
   type AiConnectLocalParams,
   type AiDiscoveryResult,
@@ -65,6 +75,8 @@ import {
   type AiKeyStatusResult,
   type AiProvidersListResult,
   type Approval,
+  type ApprovalsCancelParams,
+  type ApprovalsCancelResult,
   type ApprovalsDecideParams,
   type ApprovalsDecideResult,
   type ApprovalsGetParams,
@@ -87,10 +99,10 @@ import {
   type WorkspacePathParams,
   type WorkspaceSetActiveParams,
 } from '../generated';
-
 export type * from '../generated';
 export type { DiffLineKind, FixState, RescanOutcome } from './round3Contract';
 export {
+  ACTIVE_STATEMENT_VERSION,
   CONTRACT_VERSION,
   EVENT_NAMES,
   PRIVACY_TEXT_ID,
@@ -150,7 +162,7 @@ export interface Transport {
   subscribe(listener: EventListener): () => void;
 }
 
-/** Core -> UI event names (from the generated barrel, incl. `evt.ai.updated` / `evt.fix.updated`). */
+/** Core -> UI event names (from the generated barrel, incl. active-test events). */
 export const EVENTS = EVENT_NAMES;
 
 /* ------------------------------------------------------------------ */
@@ -202,5 +214,12 @@ export interface MethodMap {
   'reports.export': { params: ReportsExportParams; result: ReportExportResult };
   'approvals.get': { params: ApprovalsGetParams; result: Approval };
   'approvals.decide': { params: ApprovalsDecideParams; result: ApprovalsDecideResult };
+  'approvals.cancel': { params: ApprovalsCancelParams; result: ApprovalsCancelResult };
+  'authorization.save': { params: AuthorizationSaveParams; result: Authorization };
+  'authorization.get': { params: AuthorizationGetParams; result: AuthorizationGetResult };
+  'run.prepare': { params: ActiveRunPrepareParams; result: ActiveRunPrepareResult };
+  'run.get': { params: ActiveRunIdParams; result: ActiveRunDetail };
+  'run.list': { params: ActiveRunListParams; result: ActiveRunListResult };
+  'run.stop': { params: ActiveRunIdParams; result: ActiveRunDetail };
   'runtime.stopAll': { params: NoParams; result: RuntimeStopAllResult };
 }

@@ -10,6 +10,9 @@
  * raw wire shapes.
  */
 import type {
+  ActiveEvidence,
+  ActiveRun,
+  ActiveRunDetail,
   AppBootstrap,
   AiConnectionKind,
   CliAgentId,
@@ -76,6 +79,15 @@ import {
   reportFormatLabel,
   REPORT_FORMATS,
 } from '../domain/report';
+import {
+  ACTIVE_PREPARE_CONTEXT_CHANGED,
+  ACTIVE_PREPARE_OFFLINE,
+  activeCheckClassLabel,
+  activeRunTitle,
+  activeStopReasonLabel,
+  toActiveEvidenceView,
+  type ActiveEvidenceView,
+} from '../domain/activeTest';
 
 /* ------------------------------------------------------------------ */
 /* Errors                                                              */
@@ -96,6 +108,14 @@ export function errorMessage(error: unknown): string {
 
 export function errorCode(error: unknown): string {
   return toErrorLike(error).code;
+}
+
+/** INVALID_PARAMS details.field (e.g. form field mapping), or null. */
+export function errorField(error: unknown): string | null {
+  const details = toErrorLike(error).details;
+  if (typeof details !== 'object' || details === null) return null;
+  const field = (details as Record<string, unknown>).field;
+  return typeof field === 'string' ? field : null;
 }
 
 /** E-01 fixed copy when the consent record cannot be written (UX §8.5). */
@@ -2170,4 +2190,99 @@ export function reportExportErrorMessage(error: unknown): string {
     return REPORT_GENERATION_FAILED;
   }
   return errorMessage(error);
+}
+
+/* ------------------------------------------------------------------ */
+/* Round 6 (#11/#12): authorized active test                           */
+/* ------------------------------------------------------------------ */
+
+/**
+ * E-23 error copy: active-test start failures use fixed copy (UX F4):
+ *  - OFFLINE / ACTIVE_NETWORK -> "İnternet bağlantısı yok; aktif test başlatılamadı. …"
+ *  - APPROVAL_CONTEXT_CHANGED -> "Yetki/kapsam değişti; onay ekranı yenilenmeli."
+ * Everything else falls back to the shared error dictionary.
+ */
+export function activePrepareErrorMessage(error: unknown): string {
+  const code = errorCode(error);
+  if (code === 'OFFLINE' || code === 'ACTIVE_NETWORK') return ACTIVE_PREPARE_OFFLINE;
+  if (code === 'APPROVAL_CONTEXT_CHANGED') return ACTIVE_PREPARE_CONTEXT_CHANGED;
+  return errorMessage(error);
+}
+
+export interface ActiveRunSummaryView {
+  runId: string;
+  title: string;
+  statusLabel: string;
+  budgetUsage: string;
+  findingsCount: number;
+  stopLabel: string | null;
+}
+
+/** E-25 run list / history row summary. */
+export function toActiveRunSummaryView(run: ActiveRun): ActiveRunSummaryView {
+  return {
+    runId: run.id,
+    title: activeRunTitle(run),
+    statusLabel: activeStopReasonLabel(run.stop_reason, run.status),
+    budgetUsage: `${run.requests_sent}/${run.budget_requests}`,
+    findingsCount: run.findings_count,
+    stopLabel: run.stop_reason ?? null,
+  };
+}
+
+export interface ActiveRunRecordView {
+  authorizationLine: string;
+  scopeTargets: string[];
+  budgetUsage: string;
+  stopStateLabel: string;
+  durationLabel: string;
+  classLabels: string[];
+}
+
+/** E-25 "Çalıştırma kaydı": written authorization, budget usage, stop state, duration. */
+export function toActiveRunRecordView(detail: ActiveRunDetail): ActiveRunRecordView {
+  const { run, authorization } = detail;
+  const targets = authorization.targets;
+  return {
+    authorizationLine: `${authorization.accepted_by} • ${formatDateTime(authorization.accepted_at)} • ${authorization.targets.length} hedef`,
+    scopeTargets: targets.map((target) => `${target.origin} (${target.path_prefix || '/'})`),
+    budgetUsage: `${run.requests_sent}/${run.budget_requests}`,
+    stopStateLabel: activeStopReasonLabel(run.stop_reason, run.status),
+    durationLabel: formatDuration(
+      run.finished_at
+        ? Math.max(0, Date.parse(run.finished_at) - Date.parse(run.started_at))
+        : null,
+    ),
+    classLabels: run.check_classes.map((cls) => activeCheckClassLabel(cls)),
+  };
+}
+
+/** Evidence view for an E-25 finding or a FindingDetail.active_evidence (#11/#12). */
+export function toFindingActiveEvidenceView(
+  evidence: ActiveEvidence | null | undefined,
+): ActiveEvidenceView | null {
+  return evidence ? toActiveEvidenceView(evidence) : null;
+}
+
+/**
+ * `approvals.decide` may carry an additive `active_run_id` (#11); read it
+ * defensively from the result or the embedded approval row (until generated).
+ */
+export function readActiveRunId(result: unknown): string | null {
+  if (typeof result !== 'object' || result === null) return null;
+  const rec = result as Record<string, unknown>;
+  if (typeof rec.active_run_id === 'string' && rec.active_run_id !== '') return rec.active_run_id;
+  const approval = rec.approval;
+  if (typeof approval === 'object' && approval !== null) {
+    const a = approval as Record<string, unknown>;
+    const inner = a.result;
+    if (typeof inner === 'object' && inner !== null) {
+      const r = inner as Record<string, unknown>;
+      if (typeof r.active_run_id === 'string' && r.active_run_id !== '') return r.active_run_id;
+    }
+    if (typeof a.subject_id === 'string' && a.subject_type === 'active_run' && a.subject_id !== '') {
+      return a.subject_id;
+    }
+  }
+  return null;
 }

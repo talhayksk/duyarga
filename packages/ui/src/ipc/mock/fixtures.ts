@@ -53,6 +53,8 @@ export const UPDATED_DOTNET_RULE_COUNT = 15;
 export const UPDATED_ANGULAR_RULE_COUNT = 6;
 /** Trusted rule-pack key id embedded in the core (signing.rs DEFAULT_RULE_KEY_ID). */
 export const DEFAULT_RULE_KEY_ID = 'duyarga-rules-dev-2026';
+/** Round 6 (#11/#12): written authorization accepted_by label recorded by the mock core. */
+export const ACTIVE_ACCEPTED_BY = 'yerel kullanıcı';
 
 /** Defaults mirror crates/core/src/settings.rs. */
 export const DEFAULT_SETTINGS: Record<string, unknown> = {
@@ -1157,7 +1159,9 @@ export function buildAiContextManifest(finding: FindingDetail): {
   const locationText =
     'file' in location
       ? `${location.file}:${location.start_line}`
-      : `${location.package} ${location.version} (${location.ecosystem})`;
+      : 'url' in location
+        ? location.url
+        : `${location.package} ${location.version} (${location.ecosystem})`;
   items.push({
     key: 'finding',
     label: `Bulgu bilgisi: ${finding.cwe_id ?? finding.rule_id ?? 'bulgu'}, başlık, dosya yolu, satır`,

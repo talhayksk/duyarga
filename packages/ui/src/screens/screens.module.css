@@ -1545,3 +1545,366 @@
     max-width: 100%;
   }
 }
+
+/* ---------- Round 6 (#11/#12): authorized active test (E-22..E-25) ---------- */
+.activeIntro {
+  font-size: var(--text-base);
+  max-width: 75ch;
+  overflow-wrap: anywhere;
+}
+
+.activeNote {
+  margin: 0;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.activeWarning {
+  margin: 0;
+  padding-left: var(--space-2);
+  border-left: 4px solid var(--color-amber-700);
+  font-weight: 600;
+  font-size: var(--text-sm);
+  overflow-wrap: anywhere;
+}
+
+.activeTargetList,
+.activeProbeList,
+.activeRunList,
+.activeTargetViewList {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.activeTargetRow {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+  gap: var(--space-2) var(--space-3);
+  align-items: end;
+  min-width: 0;
+}
+
+.activeTargetRow > button {
+  justify-self: start;
+}
+
+.activeStatement {
+  border: 2px solid var(--color-ink);
+  border-radius: var(--radius-md);
+  background: var(--color-paper);
+  padding: var(--space-3);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.activeStatementText {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.activeCheckLabel {
+  font-size: var(--text-sm);
+  font-weight: 500;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+
+.activeTargetViewRow {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1) var(--space-3);
+  align-items: center;
+  min-width: 0;
+}
+
+.activeTargetViewRow .inlineCode,
+.activeTargetViewRow code {
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.activeRunRow {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2) var(--space-4);
+  align-items: center;
+  justify-content: space-between;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--color-paper);
+  padding: var(--space-3);
+  min-width: 0;
+}
+
+.activeRunInfo {
+  flex: 1 1 14rem;
+  min-width: 0;
+}
+
+.activeRunTitle {
+  margin: 0;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.activeClassList {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--color-paper);
+  padding: var(--space-3);
+  min-width: 0;
+}
+
+.activeClassItem {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-3);
+  padding: var(--space-2);
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  min-width: 0;
+}
+
+.activeClassSelected {
+  border-color: var(--color-ink);
+  background: var(--color-white);
+}
+
+.activeClassText {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  min-width: 0;
+}
+
+.activeClassLabel {
+  font-weight: 600;
+  font-size: var(--text-base);
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+
+.activeTextarea {
+  min-height: 88px;
+  resize: vertical;
+  font-family: var(--font-mono);
+}
+
+.activeProbeRow {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+  gap: var(--space-2) var(--space-3);
+  align-items: end;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--color-paper);
+  padding: var(--space-3);
+  min-width: 0;
+}
+
+.activeProbeRow > button {
+  justify-self: start;
+}
+
+.activeLimitsGrid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: var(--space-4);
+  min-width: 0;
+}
+
+.activeFixedRules {
+  margin: 0;
+  padding-left: var(--space-5);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  font-weight: 600;
+}
+
+.activeStopArea {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  align-items: flex-start;
+  min-width: 0;
+}
+
+.activeStopButton {
+  min-height: 56px;
+  min-width: min(100%, 16rem);
+  max-width: 100%;
+  padding: var(--space-3) var(--space-5);
+  font-size: var(--text-lg);
+}
+
+.activeCounter {
+  margin: 0;
+  font-weight: 600;
+  font-size: var(--text-lg);
+  overflow-wrap: anywhere;
+}
+
+.activeLastRequest {
+  margin: 0;
+  font-family: var(--font-mono);
+  font-size: var(--text-sm);
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.activeEvidencePanel {
+  border: 1px solid var(--color-ink);
+  border-left-width: 4px;
+  border-radius: var(--radius-md);
+  background: var(--color-white);
+  padding: var(--space-3);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.activeEvidenceRow {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  min-width: 0;
+}
+
+.activeEvidenceRow p {
+  margin: 0;
+}
+
+.activeEvidenceCode {
+  margin: 0;
+  min-width: 0;
+  font-family: var(--font-mono);
+  font-size: var(--text-sm);
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.activeEvidenceCode code {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.activeStepList {
+  list-style: none;
+  margin: 0;
+  padding-left: var(--space-2);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  font-size: var(--text-sm);
+}
+
+.activeStepList li {
+  overflow-wrap: anywhere;
+}
+
+.activeRecord {
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.activeRecordRow {
+  display: grid;
+  grid-template-columns: minmax(9rem, max-content) minmax(0, 1fr);
+  gap: var(--space-2) var(--space-4);
+  min-width: 0;
+}
+
+.activeRecordRow dt {
+  font-weight: 600;
+  color: var(--color-text-secondary);
+}
+
+.activeRecordRow dd {
+  margin: 0;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.activeRecordRow ul {
+  margin: 0;
+}
+
+.originTag {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 var(--space-2);
+  border: 1px solid var(--color-ink);
+  border-radius: var(--radius-sm);
+  background: var(--color-paper);
+  font-size: var(--text-xs);
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.activeRunBox {
+  flex-wrap: wrap;
+  max-width: 100%;
+}
+
+.activeRunLabel {
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 479px) {
+  .activeTargetRow,
+  .activeProbeRow,
+  .activeLimitsGrid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .activeRunRow {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .activeRunRow > button,
+  .activeTargetRow > button,
+  .activeProbeRow > button {
+    width: 100%;
+    max-width: 100%;
+  }
+
+  .activeRunBox {
+    flex-direction: column;
+    align-items: flex-start;
+    width: 100%;
+  }
+
+  .activeRunBox > * {
+    max-width: 100%;
+  }
+
+  .activeRecordRow {
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--space-1);
+  }
+
+  .activeStopButton {
+    width: 100%;
+    min-width: 0;
+  }
+}

@@ -1,7 +1,13 @@
 import { useEffect, useState } from 'react';
 import { HashRouter, Navigate, Route, Routes } from 'react-router-dom';
 import { QueryClient, QueryClientProvider, useQueryClient } from '@tanstack/react-query';
-import type { ScanProgressEvent, ScanUpdatedEvent, Transport } from '../ipc/contract';
+import type {
+  ActiveProgressEvent,
+  ActiveUpdatedEvent,
+  ScanProgressEvent,
+  ScanUpdatedEvent,
+  Transport,
+} from '../ipc/contract';
 import { EVENTS } from '../ipc/contract';
 import { createIpcBundle, MockTransport } from '../ipc';
 import { IpcClient } from '../ipc/client';
@@ -9,6 +15,7 @@ import { browserNativeBridge, type NativeBridge } from '../ipc/native';
 import { resetAppStore, useAppStore } from '../state/appStore';
 import { resetKbStore, useKbStore } from '../state/kbStore';
 import { resetFixFlowStore } from '../state/fixFlowStore';
+import { resetActiveStore, useActiveStore } from '../state/activeStore';
 import { toKbUpdatedEvent } from '../ipc/adapters';
 import { IpcContext, useIpc, type IpcContextValue } from './ipcContext';
 import { errorMessage, useShellData } from './queries';
@@ -23,6 +30,9 @@ import { SettingsPrivacyScreen } from '../screens/settings/SettingsPrivacyScreen
 import { SettingsKbScreen } from '../screens/settings/SettingsKbScreen';
 import { SettingsAiScreen } from '../screens/settings/SettingsAiScreen';
 import { SecurityScreen } from '../screens/security/SecurityScreen';
+import { ActiveRunApprovalScreen } from '../screens/security/ActiveRunApprovalScreen';
+import { ActiveRunRunningScreen } from '../screens/security/ActiveRunRunningScreen';
+import { ActiveRunResultScreen } from '../screens/security/ActiveRunResultScreen';
 import { ScanRunningScreen } from '../screens/security/ScanRunningScreen';
 import { ScanSummaryScreen } from '../screens/security/ScanSummaryScreen';
 import { FindingReportScreen } from '../screens/security/FindingReportScreen';
@@ -55,6 +65,8 @@ function EventBridge() {
       void queryClient.invalidateQueries({ queryKey: ['finding-counts'] });
       void queryClient.invalidateQueries({ queryKey: ['finding'] });
       void queryClient.invalidateQueries({ queryKey: ['report-preview'] });
+      // Active-test runs count their findings live (E-24).
+      void queryClient.invalidateQueries({ queryKey: ['active-run'] });
     });
     // `evt.kb.updated {state, active_version, error_code?}` (ticket #05): updates the
     // runtime KB state (banner/card/status bar) and refreshes the KB queries.
@@ -77,12 +89,29 @@ function EventBridge() {
       void queryClient.invalidateQueries({ queryKey: ['ai-key-status'] });
       void queryClient.invalidateQueries({ queryKey: ['shell'] });
     });
+    // Round 6 (#11/#12): live active-test progress and terminal status.
+    const offActiveProgress = client.on(EVENTS.activeProgress, (payload) => {
+      useActiveStore.getState().applyProgress(payload as ActiveProgressEvent);
+    });
+    const offActiveUpdated = client.on(EVENTS.activeUpdated, (payload) => {
+      const event = payload as ActiveUpdatedEvent;
+      useActiveStore.getState().applyUpdated(event);
+      void queryClient.invalidateQueries({ queryKey: ['active-run', event.run_id] });
+      void queryClient.invalidateQueries({ queryKey: ['active-run'] });
+      void queryClient.invalidateQueries({ queryKey: ['active-runs'] });
+      void queryClient.invalidateQueries({ queryKey: ['findings'] });
+      void queryClient.invalidateQueries({ queryKey: ['finding-counts'] });
+      void queryClient.invalidateQueries({ queryKey: ['finding'] });
+      void queryClient.invalidateQueries({ queryKey: ['report-preview'] });
+    });
     return () => {
       offProgress();
       offUpdated();
       offFindings();
       offKb();
       offAi();
+      offActiveProgress();
+      offActiveUpdated();
     };
   }, [client, queryClient]);
 
@@ -159,6 +188,12 @@ function AppRoutes() {
         <Route element={<AppShell shell={shell} />}>
           <Route path="/" element={<DashboardScreen shell={shell} />} />
           <Route path="/security" element={<SecurityScreen shell={shell} />} />
+          <Route path="/security/active/run" element={<ActiveRunApprovalScreen shell={shell} />} />
+          <Route path="/security/active/running/:runId" element={<ActiveRunRunningScreen />} />
+          <Route
+            path="/security/active/result/:runId"
+            element={<ActiveRunResultScreen shell={shell} />}
+          />
           <Route path="/security/running" element={<ScanRunningScreen shell={shell} />} />
           <Route path="/security/summary" element={<ScanSummaryScreen shell={shell} />} />
           <Route path="/security/report" element={<FindingReportScreen shell={shell} />} />
@@ -194,6 +229,7 @@ export function App({ transport, native }: AppProps = {}) {
     resetAppStore();
     resetKbStore();
     resetFixFlowStore();
+    resetActiveStore();
     if (transport) {
       return {
         client: new IpcClient(transport),

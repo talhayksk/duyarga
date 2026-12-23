@@ -123,6 +123,7 @@ pub fn finding_row_to_detail(
         last_scan_id: row.last_scan_id.clone(),
         created_at: row.created_at.clone(),
         updated_at: row.updated_at.clone(),
+        active_evidence: None,
     })
 }
 

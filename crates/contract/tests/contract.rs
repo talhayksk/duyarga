@@ -942,3 +942,345 @@ fn round_five_local_ai_discovery_contract() {
     let back: FixPrepareAiResult = serde_json::from_value(wire).unwrap();
     assert_eq!(back, prepared);
 }
+
+#[test]
+fn round_six_active_testing_contract() {
+    // #11/#12 error codes have stable wire names.
+    let cases = [
+        (ErrorCode::AuthorizationRequired, "AUTHORIZATION_REQUIRED"),
+        (ErrorCode::AuthorizationScopeMismatch, "AUTHORIZATION_SCOPE_MISMATCH"),
+        (ErrorCode::ActiveOutOfScope, "ACTIVE_OUT_OF_SCOPE"),
+        (ErrorCode::ActiveBudgetExhausted, "ACTIVE_BUDGET_EXHAUSTED"),
+        (ErrorCode::ActiveStopped, "ACTIVE_STOPPED"),
+        (ErrorCode::ActiveNetwork, "ACTIVE_NETWORK"),
+        (ErrorCode::ActiveRunNotFound, "ACTIVE_RUN_NOT_FOUND"),
+    ];
+    for (code, wire) in cases {
+        assert_eq!(serde_json::to_value(code).unwrap(), json!(wire));
+        assert_eq!(code.code_str(), wire);
+        let parsed: ErrorCode = serde_json::from_value(json!(wire)).unwrap();
+        assert_eq!(parsed, code);
+    }
+    assert_eq!(duyarga_contract::ACTIVE_STATEMENT_VERSION, "duyarga-active-terms-v1");
+
+    // Closed vocabularies.
+    assert_eq!(
+        ActiveCheckClass::ALL.iter().map(|c| c.as_str()).collect::<Vec<_>>(),
+        vec![
+            "security_headers_config",
+            "tls_basics",
+            "auth_required_probe",
+            "input_reflection_probe"
+        ]
+    );
+    assert!("tls_basics".parse::<ActiveCheckClass>().is_ok());
+    assert!("port_scan".parse::<ActiveCheckClass>().is_err());
+    assert_eq!(
+        ActiveRunStatus::ALL.iter().map(|s| s.as_str()).collect::<Vec<_>>(),
+        vec!["running", "completed", "stopped", "stopped_out_of_scope", "failed"]
+    );
+    let status: ActiveRunStatus = "stopped_out_of_scope".parse().unwrap();
+    assert_eq!(serde_json::to_value(status).unwrap(), json!("stopped_out_of_scope"));
+
+    // authorization.save params: strict, required flags.
+    let save: AuthorizationSaveParams = serde_json::from_value(json!({
+        "targets": [{ "origin": "https://staging.example.com", "path_prefix": "/" }],
+        "statement_version": "duyarga-active-terms-v1",
+        "confirm_ownership": true,
+        "confirm_terms": true,
+    }))
+    .unwrap();
+    assert!(save.confirm_ownership && save.confirm_terms);
+    assert_eq!(save.targets[0].path_prefix, "/");
+    assert!(serde_json::from_value::<AuthorizationSaveParams>(json!({
+        "targets": [{ "origin": "https://staging.example.com", "path_prefix": "/", "extra": 1 }],
+        "statement_version": "duyarga-active-terms-v1",
+        "confirm_ownership": true,
+        "confirm_terms": true,
+    }))
+    .is_err());
+    let get: AuthorizationGetParams = serde_json::from_value(json!({ "workspace_id": "ws-1" })).unwrap();
+    assert_eq!(get.workspace_id, "ws-1");
+    assert!(serde_json::from_value::<AuthorizationGetParams>(json!({})).is_err());
+
+    // run.prepare params: optional fields default to None; unknown rejected.
+    let prep: ActiveRunPrepareParams = serde_json::from_value(json!({
+        "authorization_id": "auth-1",
+        "check_classes": ["security_headers_config", "input_reflection_probe"],
+        "budget_requests": 200,
+        "rate_limit_per_sec": 5,
+    }))
+    .unwrap();
+    assert_eq!(prep.protected_paths, None);
+    assert_eq!(prep.reflection_probes, None);
+    assert_eq!(prep.client_request_id, None);
+    let prep_full: ActiveRunPrepareParams = serde_json::from_value(json!({
+        "authorization_id": "auth-1",
+        "check_classes": ["auth_required_probe", "input_reflection_probe"],
+        "budget_requests": 200,
+        "rate_limit_per_sec": 5,
+        "protected_paths": ["/admin"],
+        "reflection_probes": [{ "path": "/search", "param": "q" }],
+        "client_request_id": "cid-1",
+    }))
+    .unwrap();
+    assert_eq!(prep_full.protected_paths.as_deref(), Some(&["/admin".to_string()][..]));
+    assert_eq!(prep_full.reflection_probes.as_ref().unwrap()[0].param, "q");
+    assert!(serde_json::from_value::<ActiveRunPrepareParams>(json!({
+        "authorization_id": "auth-1",
+        "check_classes": ["tls_basics"],
+        "budget_requests": 1,
+        "rate_limit_per_sec": 1,
+        "unexpected": true,
+    }))
+    .is_err());
+
+    // Authorization + get result.
+    let auth = Authorization {
+        id: "auth-1".into(),
+        workspace_id: "ws-1".into(),
+        targets: vec![ActiveTarget { origin: "https://staging.example.com".into(), path_prefix: "/".into() }],
+        scope_hash: "a".repeat(64),
+        statement_version: "duyarga-active-terms-v1".into(),
+        accepted_by: "yerel kullanıcı".into(),
+        accepted_at: "2026-12-23T10:00:00.000Z".into(),
+    };
+    let back: Authorization = serde_json::from_value(serde_json::to_value(&auth).unwrap()).unwrap();
+    assert_eq!(back, auth);
+    let none = AuthorizationGetResult {
+        authorization: None,
+        statement_version: "duyarga-active-terms-v1".into(),
+    };
+    let wire = serde_json::to_value(&none).unwrap();
+    assert!(wire.as_object().unwrap().contains_key("authorization"));
+    assert_eq!(wire["authorization"], Value::Null);
+
+    // Approval payload + prepare result carry the fixed safety flags.
+    let payload = ActiveRunApprovalPayload {
+        authorization_id: "auth-1".into(),
+        scope_hash: "a".repeat(64),
+        targets: auth.targets.clone(),
+        check_classes: vec![ActiveCheckClass::SecurityHeadersConfig],
+        budget_requests: 200,
+        rate_limit_per_sec: 5,
+        protected_paths: vec![],
+        reflection_probes: vec![],
+        statement_version: "duyarga-active-terms-v1".into(),
+        accepted_by: "yerel kullanıcı".into(),
+        accepted_at: "2026-12-23T10:00:00.000Z".into(),
+        statement: "Yıkıcı veya DoS payload gönderilmez.".into(),
+        destructive_payloads: false,
+        out_of_scope_requests: false,
+        includes_plain_http_targets: false,
+    };
+    let wire = serde_json::to_value(&payload).unwrap();
+    assert_eq!(wire["destructive_payloads"], false);
+    assert_eq!(wire["out_of_scope_requests"], false);
+    assert_eq!(wire["includes_plain_http_targets"], false);
+    let prepared = ActiveRunPrepareResult {
+        approval_id: "appr-1".into(),
+        payload: payload.clone(),
+    };
+    let back: ActiveRunPrepareResult = serde_json::from_value(serde_json::to_value(&prepared).unwrap()).unwrap();
+    assert_eq!(back, prepared);
+
+    // ActiveRun + evidence + finding + detail round-trip.
+    let run = ActiveRun {
+        id: "run-1".into(),
+        session_id: "sess-1".into(),
+        workspace_id: "ws-1".into(),
+        authorization_id: "auth-1".into(),
+        scope_hash: "a".repeat(64),
+        check_classes: vec![ActiveCheckClass::SecurityHeadersConfig],
+        budget_requests: 200,
+        rate_limit_per_sec: 5,
+        requests_sent: 84,
+        findings_count: 1,
+        status: ActiveRunStatus::Completed,
+        stop_reason: None,
+        started_at: "2026-12-23T10:00:00.000Z".into(),
+        finished_at: Some("2026-12-23T10:00:42.000Z".into()),
+        last_request_summary: Some("GET /api/siparisler → 200".into()),
+    };
+    let wire = serde_json::to_value(&run).unwrap();
+    assert!(wire.get("stop_reason").is_none(), "absent optional field is omitted");
+    assert_eq!(wire["rate_limit_per_sec"], 5);
+    let stopped = ActiveRun {
+        status: ActiveRunStatus::StoppedOutOfScope,
+        stop_reason: Some("out_of_scope_redirect".into()),
+        ..run.clone()
+    };
+    assert_eq!(serde_json::to_value(&stopped).unwrap()["stop_reason"], "out_of_scope_redirect");
+
+    let evidence = ActiveEvidence {
+        check_class: ActiveCheckClass::TlsBasics,
+        method: "TLS".into(),
+        url: "https://staging.example.com".into(),
+        request_summary: "TLS el sıkışma: staging.example.com:443".into(),
+        response_summary: "TLS el sıkışma: TLSv1.2 · bitiş: 2026-12-26".into(),
+        reproduction_steps: vec!["1. staging.example.com adresine TLS el sıkışması yapın.".into()],
+    };
+    let finding = ActiveRunFinding {
+        finding_id: "f-1".into(),
+        rule_id: "DUY-ACT-010".into(),
+        title: "TLS sertifikası 7 gün içinde bitiyor".into(),
+        severity: Severity::Medium,
+        origin: Origin::Active,
+        status: FindingStatus::Open,
+        url: "https://staging.example.com".into(),
+        evidence: evidence.clone(),
+    };
+    let detail = ActiveRunDetail {
+        run: run.clone(),
+        authorization: auth.clone(),
+        findings: vec![finding.clone()],
+    };
+    let back: ActiveRunDetail = serde_json::from_value(serde_json::to_value(&detail).unwrap()).unwrap();
+    assert_eq!(back, detail);
+    let list = ActiveRunListResult { runs: vec![run.clone()] };
+    let wire = serde_json::to_value(&list).unwrap();
+    assert_eq!(wire["runs"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        serde_json::from_value::<ActiveRunIdParams>(json!({ "run_id": "run-1" })).unwrap().run_id,
+        "run-1"
+    );
+    assert_eq!(
+        serde_json::from_value::<ActiveRunListParams>(json!({ "session_id": "sess-1" })).unwrap().session_id,
+        "sess-1"
+    );
+
+    // Location gains the `{url, host}` variant for active findings.
+    let location: Location =
+        serde_json::from_value(json!({ "url": "https://staging.example.com/app/admin", "host": "staging.example.com" }))
+            .unwrap();
+    assert_eq!(
+        location,
+        Location::Active {
+            url: "https://staging.example.com/app/admin".into(),
+            host: "staging.example.com".into(),
+        }
+    );
+    assert_eq!(location.file_path(), None);
+    assert_eq!(location.start_line(), None);
+    assert!(matches!(
+        serde_json::from_value::<Location>(json!({ "file": "a.cs", "start_line": 1, "end_line": 1 })).unwrap(),
+        Location::File { .. }
+    ));
+
+    // FindingDetail: active_evidence is optional and omitted when absent.
+    let base_detail = || FindingDetail {
+        item: FindingListItem {
+            finding_id: "f-1".into(),
+            origin: Origin::Active,
+            title: "t".into(),
+            description: "d".into(),
+            cwe_id: Some("CWE-693".into()),
+            cwe_title: Some("Protection Mechanism Failure".into()),
+            severity: Severity::Medium,
+            severity_source: Some("active_catalog".into()),
+            confidence: Some(Confidence::High),
+            location: location.clone(),
+            snippet_masked: None,
+            status: FindingStatus::Open,
+            status_note: None,
+            rule_id: Some("DUY-ACT-001".into()),
+            rule_pack_version: None,
+            category: Some("active".into()),
+            fix_guidance: None,
+            dependency: None,
+            decision_history: vec![],
+        },
+        why: Some("w".into()),
+        fingerprint: "f".repeat(64),
+        first_seen_at: "2026-12-23T10:00:00.000Z".into(),
+        last_seen_at: "2026-12-23T10:00:00.000Z".into(),
+        verified_at: None,
+        fixed_at: None,
+        first_scan_id: None,
+        last_scan_id: None,
+        created_at: "2026-12-23T10:00:00.000Z".into(),
+        updated_at: "2026-12-23T10:00:00.000Z".into(),
+        active_evidence: None,
+    };
+    let wire = serde_json::to_value(base_detail()).unwrap();
+    assert!(wire.get("active_evidence").is_none());
+    let with_evidence = FindingDetail {
+        active_evidence: Some(evidence.clone()),
+        ..base_detail()
+    };
+    let back: FindingDetail =
+        serde_json::from_value(serde_json::to_value(&with_evidence).unwrap()).unwrap();
+    assert_eq!(back.active_evidence, Some(evidence.clone()));
+    assert_eq!(back.item.location, Location::Active {
+        url: "https://staging.example.com/app/admin".into(),
+        host: "staging.example.com".into(),
+    });
+
+    // ApprovalsDecideResult: active_run_id only on approve(active_run).
+    let approval = Approval {
+        approval_id: "appr-1".into(),
+        session_id: Some("sess-1".into()),
+        kind: "active_run".into(),
+        subject_type: "active_run".into(),
+        subject_id: "run-1".into(),
+        status: "executed".into(),
+        payload: serde_json::to_value(&payload).unwrap(),
+        payload_hash: "h".repeat(64),
+        confirmations: None,
+        client_request_id: None,
+        requested_at: "2026-12-23T10:00:00.000Z".into(),
+        decided_at: Some("2026-12-23T10:00:01.000Z".into()),
+        decided_by: Some("yerel kullanıcı".into()),
+        executed_at: Some("2026-12-23T10:00:01.000Z".into()),
+        invalidated_reason: None,
+        result: Some(json!({ "active_run_id": "run-1" })),
+    };
+    let decided = ApprovalsDecideResult {
+        approval: approval.clone(),
+        active_run_id: None,
+    };
+    assert!(serde_json::to_value(&decided).unwrap().get("active_run_id").is_none());
+    let decided = ApprovalsDecideResult {
+        approval,
+        active_run_id: Some("run-1".into()),
+    };
+    let back: ApprovalsDecideResult =
+        serde_json::from_value(serde_json::to_value(&decided).unwrap()).unwrap();
+    assert_eq!(back, decided);
+
+    // runtime.stopAll reports stopped active runs as well.
+    let stop_all = RuntimeStopAllResult {
+        cancelled_scan_ids: vec!["scan-1".into()],
+        stopped_active_run_ids: vec!["run-1".into()],
+    };
+    let wire = serde_json::to_value(&stop_all).unwrap();
+    assert_eq!(wire["stopped_active_run_ids"], json!(["run-1"]));
+    // Older payloads without the new field still deserialize.
+    let legacy: RuntimeStopAllResult =
+        serde_json::from_value(json!({ "cancelled_scan_ids": [] })).unwrap();
+    assert!(legacy.stopped_active_run_ids.is_empty());
+
+    // Events: evt.active.progress / evt.active.updated names and payloads.
+    assert_eq!(Event::ACTIVE_PROGRESS, "evt.active.progress");
+    assert_eq!(Event::ACTIVE_UPDATED, "evt.active.updated");
+    let progress = Event::ActiveProgress(ActiveProgressEvent {
+        run_id: "run-1".into(),
+        requests_sent: 84,
+        budget_requests: 200,
+        last_request_summary: "GET /api/siparisler → 200".into(),
+    });
+    assert_eq!(progress.name(), "evt.active.progress");
+    let wire = progress.to_json();
+    assert_eq!(wire["name"], "evt.active.progress");
+    assert_eq!(wire["payload"]["run_id"], "run-1");
+    assert_eq!(wire["payload"]["requests_sent"], 84);
+    assert_eq!(wire["payload"]["budget_requests"], 200);
+    assert_eq!(wire["payload"]["last_request_summary"], "GET /api/siparisler → 200");
+    let updated = Event::ActiveUpdated(ActiveUpdatedEvent {
+        run_id: "run-1".into(),
+        status: ActiveRunStatus::Stopped,
+    });
+    let wire = updated.to_json();
+    assert_eq!(wire["name"], "evt.active.updated");
+    assert_eq!(wire["payload"]["status"], "stopped");
+}

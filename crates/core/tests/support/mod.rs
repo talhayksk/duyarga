@@ -11,10 +11,17 @@ use duyarga_ai::secret::{MemorySecretStore, SecretStore};
 use duyarga_ai::transport::{
     AiHttpRequest, AiHttpResponse, AiTransport, AiTransportError, AiTransportErrorKind,
 };
+use duyarga_active::rate::{Clock, Sleeper};
+use duyarga_active::tls::{TlsError, TlsErrorKind, TlsInfo, TlsProber};
+use duyarga_active::transport::{
+    Resolver, ScopedTransport, TransportError, TransportRequest,
+    TransportResponse,
+};
+use duyarga_active::{CancellationToken, Connectivity};
 use duyarga_contract::event::Event;
 use duyarga_contract::vocab::CliAgentId;
 use duyarga_contract::{ApiError, EventSink, Response};
-use duyarga_core::{AiRuntime, Engine, EngineConfig};
+use duyarga_core::{ActiveRuntime, AiRuntime, Engine, EngineConfig};
 use duyarga_knowledge::devtools::MemoryFetcher;
 use duyarga_knowledge::feeds::RULE_PACK_CHANNEL_BASE_URL;
 use duyarga_store::repos::{ai as ai_repo, approvals, fixes as fixes_repo, snapshots};
@@ -23,8 +30,9 @@ use duyarga_store::Database;
 use serde_json::{json, Value};
 use std::collections::{HashMap, VecDeque};
 use std::fs;
+use std::net::IpAddr;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 pub const SHA: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
@@ -157,6 +165,7 @@ impl AiTransport for FakeTransport {
 pub struct TestSink {
     events: Mutex<Vec<Event>>,
     cancel_rescan: Mutex<Option<Arc<Engine>>>,
+    stop_active: Mutex<Option<(Arc<Engine>, u32, bool)>>,
 }
 
 impl TestSink {
@@ -164,6 +173,18 @@ impl TestSink {
     /// for that scan (simulates the user cancelling the verification rescan).
     pub fn arm_cancel_rescan(&self, engine: Arc<Engine>) {
         *self.cancel_rescan.lock().unwrap() = Some(engine);
+    }
+
+    /// When armed, the first `evt.active.progress` with `requests_sent >= after`
+    /// triggers `run.stop` for that run (simulates the user pressing Durdur).
+    pub fn arm_stop_active(&self, engine: Arc<Engine>, after_requests: u32) {
+        *self.stop_active.lock().unwrap() = Some((engine, after_requests, false));
+    }
+
+    /// Like `arm_stop_active` but triggers the global `runtime.stopAll`
+    /// (top-bar Durdur / Ctrl+Shift+X).
+    pub fn arm_stop_all_active(&self, engine: Arc<Engine>, after_requests: u32) {
+        *self.stop_active.lock().unwrap() = Some((engine, after_requests, true));
     }
 
     pub fn events(&self) -> Vec<Event> {
@@ -195,6 +216,19 @@ impl EventSink for TestSink {
                 let engine = self.cancel_rescan.lock().unwrap().take();
                 if let Some(engine) = engine {
                     let _ = engine.call("scan.cancel", json!({ "scan_id": updated.scan_id }));
+                }
+            }
+        }
+        if let Event::ActiveProgress(progress) = event {
+            let armed = self.stop_active.lock().unwrap().clone();
+            if let Some((engine, after, all)) = armed {
+                if progress.requests_sent >= after {
+                    *self.stop_active.lock().unwrap() = None;
+                    if all {
+                        let _ = engine.call("runtime.stopAll", json!({}));
+                    } else {
+                        let _ = engine.call("run.stop", json!({ "run_id": progress.run_id }));
+                    }
                 }
             }
         }
@@ -323,6 +357,218 @@ impl CliExecutor for FakeCliExecutor {
     }
 }
 
+/// Fake active-test transport: records every scope-checked request and answers
+/// through a per-test responder closure (no socket is ever opened).
+pub struct FakeActiveTransport {
+    responder: Mutex<Box<dyn Fn(&TransportRequest) -> Result<TransportResponse, TransportError> + Send + Sync>>,
+    requests: Mutex<Vec<TransportRequest>>,
+}
+
+impl FakeActiveTransport {
+    pub fn new() -> Self {
+        Self {
+            responder: Mutex::new(Box::new(|_| {
+                Ok(TransportResponse {
+                    status: 200,
+                    headers: vec![("content-type".into(), "text/html".into())],
+                    body: b"<html>ok</html>".to_vec(),
+                    truncated: false,
+                    duration_ms: 5,
+                })
+            })),
+            requests: Mutex::new(Vec::new()),
+        }
+    }
+
+    pub fn set_responder(
+        &self,
+        responder: impl Fn(&TransportRequest) -> Result<TransportResponse, TransportError> + Send + Sync + 'static,
+    ) {
+        *self.responder.lock().unwrap() = Box::new(responder);
+    }
+
+    pub fn requests(&self) -> Vec<TransportRequest> {
+        self.requests.lock().unwrap().clone()
+    }
+
+    pub fn count(&self) -> usize {
+        self.requests.lock().unwrap().len()
+    }
+
+    pub fn clear_requests(&self) {
+        self.requests.lock().unwrap().clear();
+    }
+}
+
+impl Default for FakeActiveTransport {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl ScopedTransport for FakeActiveTransport {
+    fn send(&self, request: &TransportRequest) -> Result<TransportResponse, TransportError> {
+        self.requests.lock().unwrap().push(request.clone());
+        let responder = self.responder.lock().unwrap();
+        responder.as_ref()(request)
+    }
+}
+
+pub struct FakeActiveResolver {
+    map: Mutex<HashMap<String, Vec<IpAddr>>>,
+    calls: Mutex<Vec<(String, u16)>>,
+}
+
+impl FakeActiveResolver {
+    pub fn new() -> Self {
+        Self {
+            map: Mutex::new(HashMap::new()),
+            calls: Mutex::new(Vec::new()),
+        }
+    }
+
+    pub fn set(&self, host: &str, ip: &str) {
+        self.map
+            .lock()
+            .unwrap()
+            .insert(host.to_string(), vec![ip.parse().unwrap()]);
+    }
+
+    pub fn calls(&self) -> Vec<(String, u16)> {
+        self.calls.lock().unwrap().clone()
+    }
+}
+
+impl Default for FakeActiveResolver {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Resolver for FakeActiveResolver {
+    fn resolve(&self, host: &str, port: u16) -> Result<Vec<IpAddr>, duyarga_active::ActiveError> {
+        self.calls.lock().unwrap().push((host.to_string(), port));
+        if let Ok(ip) = host.parse::<IpAddr>() {
+            return Ok(vec![ip]);
+        }
+        Ok(self
+            .map
+            .lock()
+            .unwrap()
+            .get(host)
+            .cloned()
+            .unwrap_or_else(|| vec!["203.0.113.30".parse().unwrap()]))
+    }
+}
+
+#[derive(Clone)]
+pub enum FakeTlsScript {
+    Info(TlsInfo),
+    Fail(TlsErrorKind, &'static str),
+}
+
+pub struct FakeTlsProber {
+    script: Mutex<HashMap<String, FakeTlsScript>>,
+    calls: Mutex<Vec<(String, u16, IpAddr)>>,
+}
+
+impl FakeTlsProber {
+    pub fn new() -> Self {
+        Self {
+            script: Mutex::new(HashMap::new()),
+            calls: Mutex::new(Vec::new()),
+        }
+    }
+
+    pub fn set(&self, host: &str, script: FakeTlsScript) {
+        self.script.lock().unwrap().insert(host.to_string(), script);
+    }
+
+    pub fn calls(&self) -> Vec<(String, u16, IpAddr)> {
+        self.calls.lock().unwrap().clone()
+    }
+}
+
+impl Default for FakeTlsProber {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl TlsProber for FakeTlsProber {
+    fn probe(&self, host: &str, port: u16, ip: IpAddr, _timeout_ms: u64) -> Result<TlsInfo, TlsError> {
+        self.calls.lock().unwrap().push((host.to_string(), port, ip));
+        match self.script.lock().unwrap().get(host).cloned() {
+            Some(FakeTlsScript::Info(info)) => Ok(info),
+            Some(FakeTlsScript::Fail(kind, msg)) => Err(TlsError::new(kind, msg)),
+            None => Ok(TlsInfo {
+                protocol_version: "TLSv1.3".into(),
+                certificate_valid: true,
+                certificate_not_after_unix: Some(1_900_000_000),
+                handshake_ms: 5,
+            }),
+        }
+    }
+}
+
+pub struct FakeActiveClock(AtomicU64);
+
+impl FakeActiveClock {
+    pub fn new(ms: u64) -> Self {
+        Self(AtomicU64::new(ms))
+    }
+    pub fn now(&self) -> u64 {
+        self.0.load(Ordering::SeqCst)
+    }
+}
+
+impl Clock for FakeActiveClock {
+    fn now_ms(&self) -> u64 {
+        self.0.load(Ordering::SeqCst)
+    }
+}
+
+pub struct FakeActiveSleeper {
+    clock: Arc<FakeActiveClock>,
+    slept: Mutex<Vec<u64>>,
+}
+
+impl FakeActiveSleeper {
+    pub fn new(clock: Arc<FakeActiveClock>) -> Self {
+        Self {
+            clock,
+            slept: Mutex::new(Vec::new()),
+        }
+    }
+    pub fn slept(&self) -> Vec<u64> {
+        self.slept.lock().unwrap().clone()
+    }
+}
+
+impl Sleeper for FakeActiveSleeper {
+    fn sleep_ms(&self, ms: u64, _cancel: &CancellationToken) {
+        self.slept.lock().unwrap().push(ms);
+        self.clock.0.fetch_add(ms, Ordering::SeqCst);
+    }
+}
+
+pub struct FakeConnectivity(AtomicBool);
+
+impl FakeConnectivity {
+    pub fn new(online: bool) -> Self {
+        Self(AtomicBool::new(online))
+    }
+    pub fn set(&self, online: bool) {
+        self.0.store(online, Ordering::SeqCst);
+    }
+}
+
+impl Connectivity for FakeConnectivity {
+    fn is_online(&self) -> bool {
+        self.0.load(Ordering::SeqCst)
+    }
+}
+
 pub struct TestEnv {
     pub data_dir: PathBuf,
     pub workspace: PathBuf,
@@ -333,6 +579,12 @@ pub struct TestEnv {
     pub secrets: Arc<MemorySecretStore>,
     pub probe: Arc<FakeEndpointProbe>,
     pub cli: Arc<FakeCliExecutor>,
+    pub active_transport: Arc<FakeActiveTransport>,
+    pub active_resolver: Arc<FakeActiveResolver>,
+    pub active_tls: Arc<FakeTlsProber>,
+    pub active_clock: Arc<FakeActiveClock>,
+    pub active_sleeper: Arc<FakeActiveSleeper>,
+    pub active_online: Arc<FakeConnectivity>,
 }
 
 impl Drop for TestEnv {
@@ -363,8 +615,28 @@ impl TestEnv {
         let secrets = Arc::new(MemorySecretStore::new());
         let probe = Arc::new(FakeEndpointProbe::new());
         let cli = Arc::new(FakeCliExecutor::new());
+        let active_transport = Arc::new(FakeActiveTransport::new());
+        let active_resolver = Arc::new(FakeActiveResolver::new());
+        let active_tls = Arc::new(FakeTlsProber::new());
+        let active_clock = Arc::new(FakeActiveClock::new(1_800_000_000_000));
+        let active_sleeper = Arc::new(FakeActiveSleeper::new(active_clock.clone()));
+        let active_online = Arc::new(FakeConnectivity::new(true));
+        let active_runtime = Arc::new(ActiveRuntime {
+            resolver: active_resolver.clone(),
+            transport: active_transport.clone(),
+            tls: active_tls.clone(),
+            clock: active_clock.clone(),
+            sleeper: active_sleeper.clone(),
+            connectivity: active_online.clone(),
+        });
         let engine = Arc::new(Self::open_engine_with(
-            &data_dir, &sink, &transport, &secrets, &probe, &cli,
+            &data_dir,
+            &sink,
+            &transport,
+            &secrets,
+            &probe,
+            &cli,
+            active_runtime,
         ));
         Self {
             data_dir,
@@ -376,7 +648,46 @@ impl TestEnv {
             secrets,
             probe,
             cli,
+            active_transport,
+            active_resolver,
+            active_tls,
+            active_clock,
+            active_sleeper,
+            active_online,
         }
+    }
+
+    /// Re-opens the engine on the same data dir with the same fakes (simulates
+    /// an application restart; startup recovery runs again).
+    pub fn reopen(&self) -> Arc<Engine> {
+        let active_runtime = Arc::new(ActiveRuntime {
+            resolver: self.active_resolver.clone(),
+            transport: self.active_transport.clone(),
+            tls: self.active_tls.clone(),
+            clock: self.active_clock.clone(),
+            sleeper: self.active_sleeper.clone(),
+            connectivity: self.active_online.clone(),
+        });
+        Arc::new(Self::open_engine_with(
+            &self.data_dir,
+            &self.sink,
+            &self.transport,
+            &self.secrets,
+            &self.probe,
+            &self.cli,
+            active_runtime,
+        ))
+    }
+
+    pub fn active_runtime(&self) -> Arc<ActiveRuntime> {
+        Arc::new(ActiveRuntime {
+            resolver: self.active_resolver.clone(),
+            transport: self.active_transport.clone(),
+            tls: self.active_tls.clone(),
+            clock: self.active_clock.clone(),
+            sleeper: self.active_sleeper.clone(),
+            connectivity: self.active_online.clone(),
+        })
     }
 
     pub fn open_engine(
@@ -387,9 +698,19 @@ impl TestEnv {
     ) -> Engine {
         let probe = Arc::new(FakeEndpointProbe::new());
         let cli = Arc::new(FakeCliExecutor::new());
-        Self::open_engine_with(data_dir, sink, transport, secrets, &probe, &cli)
+        let active_clock = Arc::new(FakeActiveClock::new(1_800_000_000_000));
+        let active_runtime = Arc::new(ActiveRuntime {
+            resolver: Arc::new(FakeActiveResolver::new()),
+            transport: Arc::new(FakeActiveTransport::new()),
+            tls: Arc::new(FakeTlsProber::new()),
+            clock: active_clock.clone(),
+            sleeper: Arc::new(FakeActiveSleeper::new(active_clock)),
+            connectivity: Arc::new(FakeConnectivity::new(true)),
+        });
+        Self::open_engine_with(data_dir, sink, transport, secrets, &probe, &cli, active_runtime)
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn open_engine_with(
         data_dir: &Path,
         sink: &Arc<TestSink>,
@@ -397,6 +718,7 @@ impl TestEnv {
         secrets: &Arc<MemorySecretStore>,
         probe: &Arc<FakeEndpointProbe>,
         cli: &Arc<FakeCliExecutor>,
+        active_runtime: Arc<ActiveRuntime>,
     ) -> Engine {
         let fetcher = Arc::new(MemoryFetcher::new());
         let config = EngineConfig {
@@ -405,7 +727,7 @@ impl TestEnv {
             channel_base: RULE_PACK_CHANNEL_BASE_URL.to_string(),
             started_at: Utc::now(),
         };
-        Engine::open_with_ai_config(
+        Engine::open_with_runtimes(
             data_dir,
             sink.clone(),
             config,
@@ -415,6 +737,7 @@ impl TestEnv {
                 local_probe: probe.clone() as Arc<dyn EndpointProbe>,
                 cli: cli.clone() as Arc<dyn CliExecutor>,
             },
+            active_runtime,
         )
         .expect("engine opens")
     }

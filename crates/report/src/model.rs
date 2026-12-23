@@ -13,7 +13,8 @@ use duyarga_contract::finding::Location;
 use duyarga_contract::vocab::{FindingStatus, Origin, ReportFormat, Severity};
 use duyarga_store::repos::reports::SessionReportData;
 use duyarga_store::rows::{
-    AiCallRow, ApprovalRow, DecisionRow, FindingRow, ScanRow, UpdateRunRow,
+    ActiveEvidenceViewRow, ActiveRunRow, AiCallRow, ApprovalRow, AuthorizationRow, DecisionRow,
+    FindingRow, ScanRow, UpdateRunRow,
 };
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -23,12 +24,12 @@ pub const SECTION_KB_VERSIONS: &str = "kb_versions";
 pub const SECTION_FINDINGS: &str = "findings_decisions";
 pub const SECTION_APPROVALS: &str = "approvals_changes";
 pub const SECTION_RESCANS: &str = "rescans";
+pub const SECTION_ACTIVE_TEST: &str = "active_test";
 
-/// Sections whose data sources arrive with later modules (#11-#28); they are
+/// Sections whose data sources arrive with later modules (#13+); they are
 /// omitted until the session actually has such records.
 pub const FUTURE_SECTIONS: &[(&str, &str)] = &[
     ("package_updates", "Paket güncellemeleri"),
-    ("active_test", "Aktif test"),
     ("test_results", "Test sonuçları"),
     ("git_ci", "Git/CI eylemleri"),
     ("d_events", "D olay özeti"),
@@ -277,6 +278,7 @@ fn location_text(row: &FindingRow) -> String {
             ecosystem,
             version,
         }) => format!("{}@{} ({})", clean(&package), clean(&version), clean(&ecosystem)),
+        Ok(Location::Active { url, .. }) => clean(&url),
         Err(_) => opt_clean(row.file_path.as_deref(), "—"),
     }
 }
@@ -878,6 +880,248 @@ fn rescans_section(data: &SessionReportData) -> Option<ReportSection> {
     })
 }
 
+fn active_check_class_label(class: &str) -> &str {
+    match class {
+        "security_headers_config" => "Güvenlik başlıkları ve yapılandırma",
+        "tls_basics" => "TLS temelleri",
+        "auth_required_probe" => "Oturum/kimlik doğrulama",
+        "input_reflection_probe" => "Girdi yansıtma",
+        other => other,
+    }
+}
+
+fn active_run_status_label(status: &str) -> &str {
+    match status {
+        "running" => "sürüyor",
+        "completed" => "tamamlandı",
+        "stopped" => "durduruldu",
+        "stopped_out_of_scope" => "kapsam dışı hedefte durduruldu",
+        "failed" => "başarısız",
+        other => other,
+    }
+}
+
+fn active_stop_reason_label(reason: &str) -> &str {
+    match reason {
+        "budget_exhausted" => "bütçe doldu",
+        "stopped_by_user" => "kullanıcı durdurdu",
+        "out_of_scope_redirect" => "kapsam dışına yönlendirme",
+        "network_error" => "ağ hatası",
+        "interrupted" => "kesildi (yeniden başlatma)",
+        "spawn_failed" => "başlatılamadı",
+        other => other,
+    }
+}
+
+fn active_request_summary(raw: Option<&str>) -> String {
+    let Some(raw) = raw else { return "—".to_string() };
+    let Ok(value) = serde_json::from_str::<Value>(raw) else { return "—".to_string() };
+    let method = value.get("method").and_then(|v| v.as_str()).unwrap_or("");
+    let path = value.get("path").and_then(|v| v.as_str()).unwrap_or("");
+    if method == "TLS" {
+        return format!("TLS el sıkışma: {}", clean(path));
+    }
+    let accept = value
+        .get("headers")
+        .and_then(|h| h.get("accept"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+    let ua = value
+        .get("headers")
+        .and_then(|h| h.get("user-agent"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+    let mut out = format!("{} {}", clean(method), clean(path));
+    if !accept.is_empty() {
+        out.push_str(&format!(" · Accept: {}", clean(accept)));
+    }
+    if !ua.is_empty() {
+        out.push_str(&format!(" · User-Agent: {}", clean(ua)));
+    }
+    out
+}
+
+fn active_response_summary(raw: Option<&str>, fallback: &str) -> String {
+    let Some(raw) = raw else { return clean(fallback) };
+    let Ok(value) = serde_json::from_str::<Value>(raw) else { return clean(fallback) };
+    let mut parts: Vec<String> = Vec::new();
+    if let Some(status) = value.get("status").and_then(|v| v.as_u64()) {
+        parts.push(format!("HTTP {status}"));
+    }
+    if let Some(ct) = value.get("content_type").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) {
+        parts.push(format!("content-type: {}", clean(ct)));
+    }
+    if value.get("status").and_then(|v| v.as_u64()).is_some() {
+        let len = value.get("length").and_then(|v| v.as_u64()).unwrap_or(0);
+        parts.push(format!("{len} bayt"));
+    }
+    if let Some(note) = value.get("note").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) {
+        parts.push(clean(note));
+    }
+    if let Some(headers) = value.get("headers").and_then(|v| v.as_object()) {
+        if !headers.is_empty() {
+            let text = headers
+                .iter()
+                .map(|(k, v)| format!("{}: {}", clean(k), clean(v.as_str().unwrap_or(""))))
+                .collect::<Vec<_>>()
+                .join("; ");
+            parts.push(format!("başlıklar: {text}"));
+        }
+    }
+    if let Some(excerpt) = value.get("excerpt").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) {
+        parts.push(format!("özet: \"{}\"", clean(excerpt)));
+    }
+    if parts.is_empty() {
+        clean(fallback)
+    } else {
+        parts.join(" · ")
+    }
+}
+
+fn active_scope_text(targets_json: &str) -> String {
+    #[derive(serde::Deserialize)]
+    struct Target {
+        origin: String,
+        path_prefix: String,
+    }
+    match serde_json::from_str::<Vec<Target>>(targets_json) {
+        Ok(targets) if !targets.is_empty() => targets
+            .iter()
+            .map(|t| {
+                if t.path_prefix == "/" {
+                    clean(&t.origin)
+                } else {
+                    format!("{}{}", clean(&t.origin), clean(&t.path_prefix))
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(", "),
+        _ => "—".to_string(),
+    }
+}
+
+/// "Aktif test" section (#11/#12): present only when the session has active
+/// test runs. Carries the written authorization record (who/when/scope), every
+/// run with budget usage and stop state, and each active finding with its
+/// evidence summary and reproduction steps. Everything passes through `clean`
+/// (masking); excerpts were already masked before persistence.
+fn active_test_section(data: &SessionReportData) -> Option<ReportSection> {
+    if data.active_runs.is_empty() {
+        return None;
+    }
+    let mut items: Vec<ReportItem> = Vec::new();
+    if let Some(auth) = data.active_authorizations.first() {
+        items.push(authorization_item(auth));
+    }
+    let evidence_by_finding: BTreeMap<&str, &ActiveEvidenceViewRow> = data
+        .active_evidence
+        .iter()
+        .map(|e| (e.finding_id.as_str(), e))
+        .collect();
+    for finding in &data.findings {
+        let Some(ev) = evidence_by_finding.get(finding.id.as_str()) else {
+            continue;
+        };
+        let steps: Vec<String> = serde_json::from_str(&ev.reproduction_steps_json).unwrap_or_default();
+        let steps_text = steps
+            .iter()
+            .map(|s| clean(s))
+            .collect::<Vec<_>>()
+            .join("\n");
+        items.push(ReportItem {
+            title: format!("Aktif bulgu — {}", clean(&finding.title)),
+            fields: vec![
+                field("Kural", opt_clean(finding.rule_id.as_deref(), "—")),
+                field("CWE", opt_clean(finding.cwe_id.as_deref(), "—")),
+                field("Önem", severity_label(finding.severity)),
+                field("Durum", status_label(finding.status)),
+                field("Adres", opt_clean(ev.url.as_deref(), "—")),
+                field("Kontrol sınıfı", active_check_class_label(&ev.check_class)),
+                field("İstek", active_request_summary(ev.request_summary_json.as_deref())),
+                field(
+                    "Yanıt",
+                    active_response_summary(ev.response_summary_json.as_deref(), &ev.summary),
+                ),
+            ],
+            body: if steps_text.is_empty() {
+                None
+            } else {
+                Some(format!("Yeniden üretim adımları:\n{steps_text}"))
+            },
+        });
+    }
+    let mut tables = Vec::new();
+    let mut runs: Vec<&ActiveRunRow> = data.active_runs.iter().collect();
+    runs.sort_by(|a, b| a.started_at.cmp(&b.started_at).then_with(|| a.id.cmp(&b.id)));
+    let run_rows: Vec<Vec<String>> = runs
+        .iter()
+        .map(|r| {
+            let classes = serde_json::from_str::<Vec<String>>(&r.check_classes_json)
+                .unwrap_or_default()
+                .iter()
+                .map(|c| active_check_class_label(c).to_string())
+                .collect::<Vec<_>>()
+                .join(", ");
+            let status = match r.stop_reason.as_deref() {
+                Some(reason) => format!(
+                    "{} ({})",
+                    active_run_status_label(&r.status),
+                    active_stop_reason_label(reason)
+                ),
+                None => active_run_status_label(&r.status).to_string(),
+            };
+            vec![
+                clean(&r.id),
+                status,
+                if classes.is_empty() { "—".to_string() } else { classes },
+                format!("{} / {}", r.requests_sent, r.budget_requests),
+                format!("{} istek/sn", r.rate_limit_per_sec),
+                r.requests_sent.to_string(),
+                r.findings_count.to_string(),
+                clean(&r.started_at),
+                opt_clean(r.finished_at.as_deref(), "—"),
+            ]
+        })
+        .collect();
+    if let Some(t) = table(
+        "Aktif test çalıştırmaları",
+        &[
+            "Çalıştırma",
+            "Durum",
+            "Kontrol sınıfları",
+            "Bütçe (kullanılan / toplam)",
+            "Hız sınırı",
+            "Gönderilen istek",
+            "Bulgu",
+            "Başlangıç",
+            "Bitiş",
+        ],
+        run_rows,
+    ) {
+        tables.push(t);
+    }
+    Some(ReportSection {
+        key: SECTION_ACTIVE_TEST.to_string(),
+        title: "Aktif test".to_string(),
+        items,
+        tables,
+    })
+}
+
+fn authorization_item(auth: &AuthorizationRow) -> ReportItem {
+    ReportItem {
+        title: "Yazılı yetki onayı".to_string(),
+        fields: vec![
+            field("Onaylayan", clean(&auth.accepted_by)),
+            field("Tarih", clean(&auth.accepted_at)),
+            field("Şart metni sürümü", clean(&auth.statement_version)),
+            field("Kapsam", active_scope_text(&auth.targets_json)),
+            field("Kapsam özeti (scope_hash)", clean(&auth.scope_hash)),
+        ],
+        body: None,
+    }
+}
+
 /// Builds the single report content model for one session.
 pub fn build_content(
     data: &SessionReportData,
@@ -891,11 +1135,12 @@ pub fn build_content(
     sections.push(summary_section(data, generated_at, &counts));
     included.push(SECTION_SUMMARY.to_string());
 
-    let candidates: [(&str, Option<ReportSection>); 4] = [
+    let candidates: [(&str, Option<ReportSection>); 5] = [
         (SECTION_KB_VERSIONS, kb_versions_section(data)),
         (SECTION_FINDINGS, findings_section(data)),
         (SECTION_APPROVALS, approvals_section(data)),
         (SECTION_RESCANS, rescans_section(data)),
+        (SECTION_ACTIVE_TEST, active_test_section(data)),
     ];
     for (key, section) in candidates {
         match section {

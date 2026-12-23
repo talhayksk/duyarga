@@ -25,6 +25,9 @@ import {
   type ShellData,
 } from '../ipc/adapters';
 import type {
+  ActiveRunDetail,
+  ActiveRunListResult,
+  AuthorizationGetResult,
   Consent,
   ConsentsListResult,
   FindingDetail,
@@ -260,3 +263,39 @@ export function useReportPreview(
 
 /** KB status is part of the bootstrap; exported for completeness of the typed API. */
 export type { KbStatus };
+
+/* ------------------------------------------------------------------ */
+/* Round 6 (#11/#12): authorized active test                          */
+/* ------------------------------------------------------------------ */
+
+/** `authorization.get` — written authorization for the active workspace + current statement version. */
+export function useActiveAuthorization(
+  workspaceId: string | null,
+): UseQueryResult<AuthorizationGetResult> {
+  const { client } = useIpc();
+  return useQuery({
+    queryKey: ['active-authorization', workspaceId],
+    queryFn: () => client.request('authorization.get', { workspace_id: workspaceId ?? '' }),
+    enabled: workspaceId !== null,
+  });
+}
+
+/** `run.list` — recent active-test runs of one session (newest first; E-14/E-25 + shell indicator). */
+export function useActiveRuns(sessionId: string | null): UseQueryResult<ActiveRunListResult> {
+  const { client } = useIpc();
+  return useQuery({
+    queryKey: ['active-runs', sessionId],
+    queryFn: () => client.request('run.list', { session_id: sessionId ?? '' }),
+    enabled: sessionId !== null,
+  });
+}
+
+/** `run.get` — one active-test run with its authorization snapshot and findings (E-24/E-25). */
+export function useActiveRunDetail(runId: string | null): UseQueryResult<ActiveRunDetail> {
+  const { client } = useIpc();
+  return useQuery({
+    queryKey: ['active-run', runId],
+    queryFn: () => client.request('run.get', { run_id: runId ?? '' }),
+    enabled: runId !== null && runId !== '',
+  });
+}

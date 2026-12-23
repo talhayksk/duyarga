@@ -8,6 +8,7 @@
 import { useState } from 'react';
 import type { FindingListItem } from '../../ipc/contract';
 import {
+  ORIGIN_LABELS,
   formatDependencyAdvisory,
   formatDependencyExploit,
   formatFindingLocation,
@@ -81,6 +82,11 @@ export function FindingCard({
       <div className={styles.findingBadges}>
         <SeverityBadge severity={finding.severity} />
         <StatusBadge status={finding.status} />
+        {finding.origin === 'active' ? (
+          <span className={styles.originTag} data-testid="finding-origin-active">
+            {ORIGIN_LABELS.active}
+          </span>
+        ) : null}
         {stillOpen ? <span className={styles.statusNote}>hâlâ açık</span> : null}
       </div>
 

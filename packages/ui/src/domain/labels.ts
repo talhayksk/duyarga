@@ -78,14 +78,27 @@ function basename(path: string): string {
   return idx >= 0 ? normalized.slice(idx + 1) : normalized;
 }
 
+/**
+ * Active-test findings carry the tested URL in `location.url` (round 6 additive
+ * variant `{url, host}`); code/secret findings carry `file`, dependency
+ * findings carry `package`.
+ */
+export function urlFromLocation(location: FindingLocation): string | null {
+  return 'url' in location && typeof location.url === 'string' && location.url !== ''
+    ? location.url
+    : null;
+}
+
 export function isCodeLocation(
   location: FindingLocation,
 ): location is Extract<FindingLocation, { file: string }> {
   return 'file' in location;
 }
 
-/** "OrderImportService.cs:48" | "OrderImportService.cs:10–14" | "Newtonsoft.Json 12.0.3 (NuGet)" */
+/** "OrderImportService.cs:48" | "OrderImportService.cs:10–14" | "Newtonsoft.Json 12.0.3 (NuGet)" | active URL */
 export function formatFindingLocation(location: FindingLocation, mode: 'short' | 'full'): string {
+  const activeUrl = urlFromLocation(location);
+  if (activeUrl !== null) return activeUrl;
   if (isCodeLocation(location)) {
     const file = mode === 'short' ? basename(location.file) : location.file;
     const range =
@@ -94,13 +107,17 @@ export function formatFindingLocation(location: FindingLocation, mode: 'short' |
         : `${location.start_line}`;
     return `${file}:${range}`;
   }
-  return `${location.package} ${location.version} (${location.ecosystem})`;
+  const pkg = location as Extract<FindingLocation, { package: string }>;
+  return `${pkg.package} ${pkg.version} (${pkg.ecosystem})`;
 }
 
 /** Label for the file filter select: basename for files, "pkg version (ecosystem)" for packages. */
 export function formatLocationFilterLabel(location: FindingLocation): string {
+  const activeUrl = urlFromLocation(location);
+  if (activeUrl !== null) return activeUrl;
   if (isCodeLocation(location)) return basename(location.file);
-  return `${location.package} ${location.version} (${location.ecosystem})`;
+  const pkg = location as Extract<FindingLocation, { package: string }>;
+  return `${pkg.package} ${pkg.version} (${pkg.ecosystem})`;
 }
 
 /** Short location line shown on finding cards. */

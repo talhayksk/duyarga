@@ -491,8 +491,11 @@ impl Engine {
                 status: ScanStatus::Cancelled,
             }));
         }
+        // The top-bar "Durdur" also stops every running active test (#11).
+        let stopped_active_run_ids = self.stop_all_active_runs()?;
         to_value(RuntimeStopAllResult {
             cancelled_scan_ids: cancelled,
+            stopped_active_run_ids,
         })
     }
 }

@@ -177,7 +177,7 @@ fn app_info_and_bootstrap_report_the_documented_initial_state() {
     let (engine, _sink, _dir) = open_engine("bootstrap");
     let info = ok(engine.call("app.info", json!({})));
     assert_eq!(info["contract_version"], 1);
-    assert_eq!(info["db_schema"], 6);
+    assert_eq!(info["db_schema"], 7);
     assert_eq!(info["app_version"], env!("CARGO_PKG_VERSION"));
     assert_eq!(info["platform"], std::env::consts::OS);
 
@@ -1189,13 +1189,15 @@ fn kb_status_and_offline_guarantee() {
     assert!(packs.iter().all(|p| p["signature_status"] == "bundled_seed"));
     assert!(engine.kb_db_path().exists(), "bundled seed kb.db is materialised under the data dir");
 
-    // Offline guarantee (updated for #05, #07/#08 and #33): the only network
-    // clients in the workspace are `reqwest` in crates/knowledge (public KB
-    // updates) and `reqwest` in crates/ai (BYOK provider calls + loopback local
-    // candidate probes/requests); `keyring` lives only in crates/ai (OS secret
-    // store). The scan path (scan/wsops/fix/store/contract/kbgen) and core's
-    // scan/decision/fix/approval modules never reference them; every other
-    // member manifest declares no HTTP client or keychain dependency.
+    // Offline guarantee (updated for #05, #07/#08, #33 and #11/#12): the only
+    // network clients in the workspace are `reqwest` in crates/knowledge (public
+    // KB updates), `reqwest` in crates/ai (BYOK provider calls + loopback local
+    // candidate probes/requests) and `reqwest`/`rustls` in crates/active
+    // (authorized active-test requests through `ScopedClient`); `keyring` lives
+    // only in crates/ai (OS secret store). The scan path
+    // (scan/wsops/fix/store/contract/kbgen) and core's scan/decision/fix/active/
+    // approval modules never reference them; every other member manifest
+    // declares no HTTP client or keychain dependency.
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let manifests = [
         ("contract", include_str!("../../contract/Cargo.toml")),
@@ -1230,6 +1232,11 @@ fn kb_status_and_offline_guarantee() {
     assert!(ai_manifest.contains("reqwest = { workspace = true }"));
     assert!(ai_manifest.contains("keyring = { workspace = true }"));
     assert!(!knowledge_manifest.contains("keyring"));
+    let active_manifest = include_str!("../../active/Cargo.toml");
+    assert!(active_manifest.contains("reqwest = { workspace = true }"));
+    assert!(active_manifest.contains("rustls"));
+    assert!(!active_manifest.contains("keyring"));
+    assert!(!active_manifest.contains("keyring = "));
 
     // Source scan: the scan/wsops/fix/store/contract/kbgen code contain no
     // reference to the fetcher, the AI transport or an HTTP client.
@@ -1263,6 +1270,7 @@ fn kb_status_and_offline_guarantee() {
         "decision_cmd.rs",
         "fix_cmd.rs",
         "approval_cmd.rs",
+        "active_cmd.rs",
         "report_cmd.rs",
     ];
     for name in core_files {
@@ -1290,8 +1298,8 @@ fn kb_status_and_offline_guarantee() {
     // #33 process boundary: `std::process::Command` (and `Command::new`) exists
     // ONLY in crates/ai/src/cli.rs across the whole workspace source tree.
     let member_src_dirs = [
-        "contract", "store", "wsops", "knowledge", "scan", "ai", "fix", "report", "core", "kbgen",
-        "app",
+        "contract", "store", "wsops", "knowledge", "scan", "ai", "fix", "report", "active", "core",
+        "kbgen", "app",
     ];
     let mut command_files: Vec<String> = Vec::new();
     let mut loopback_literal_files: Vec<String> = Vec::new();
@@ -1310,18 +1318,22 @@ fn kb_status_and_offline_guarantee() {
                 loopback_literal_files.push(rel.clone());
             }
             // Direct use of the HTTP client / keychain crates is confined to
-            // crates/ai (reqwest + keyring) and crates/knowledge (reqwest only).
+            // crates/ai (reqwest + keyring), crates/knowledge (reqwest only) and
+            // crates/active (reqwest + rustls: the only active-test HTTP path).
             if member != "ai" {
                 assert!(
                     !text.contains("keyring::"),
                     "{rel} must not use the keychain crate directly"
                 );
             }
-            if member != "ai" && member != "knowledge" {
+            if member != "ai" && member != "knowledge" && member != "active" {
                 assert!(
                     !text.contains("reqwest::"),
                     "{rel} must not use the HTTP client directly"
                 );
+            }
+            if member != "active" && (text.contains("rustls::") || text.contains("rustls_native_certs::")) {
+                panic!("{rel} must not use rustls directly (TLS probing lives in crates/active)");
             }
         }
     }

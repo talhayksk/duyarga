@@ -3,4 +3,4 @@
 /**
  * Location of a finding: a file position or a package identity (§4.3 `location_json`).
  */
-export type Location = { file: string, start_line: number, end_line: number, start_col?: number, end_col?: number, } | { package: string, ecosystem: string, version: string, };
+export type Location = { file: string, start_line: number, end_line: number, start_col?: number, end_col?: number, } | { package: string, ecosystem: string, version: string, } | { url: string, host: string, };

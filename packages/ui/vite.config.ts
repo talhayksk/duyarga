@@ -21,5 +21,8 @@ export default defineConfig({
     include: ['src/**/*.test.{ts,tsx}'],
     css: false,
     restoreMocks: true,
+    // 51 jsdom files: unbounded worker fan-out starves the onboarding transition
+    // timing in qa.cross-layer/a11y tests; six workers keep the suite deterministic.
+    maxWorkers: 6,
   },
 });

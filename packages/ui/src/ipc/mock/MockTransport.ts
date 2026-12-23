@@ -17,6 +17,25 @@
  * It never touches the network or the file system.
  */
 import type {
+  ActiveCheckClass,
+  ActiveEvidence,
+  ActiveProgressEvent,
+  ActiveReflectionProbe,
+  ActiveRun,
+  ActiveRunApprovalPayload,
+  ActiveRunDetail,
+  ActiveRunFinding,
+  ActiveRunIdParams,
+  ActiveRunListParams,
+  ActiveRunListResult,
+  ActiveRunPrepareParams,
+  ActiveRunPrepareResult,
+  ActiveRunStatus,
+  ActiveUpdatedEvent,
+  Authorization,
+  AuthorizationGetParams,
+  AuthorizationGetResult,
+  AuthorizationSaveParams,
   AiCallDecision,
   AiConnectCliParams,
   AiConnectLocalParams,
@@ -33,9 +52,12 @@ import type {
   AppBootstrap,
   Approval,
   ApprovalConfirmations,
+  ApprovalsCancelParams,
+  ApprovalsCancelResult,
   ApprovalsDecideParams,
   ApprovalsDecideResult,
   ApprovalsGetParams,
+  Location,
   CliAgentId,
   CliAgentInfo,
   Consent,
@@ -104,7 +126,7 @@ import type {
   WorkspacePathParams,
   WorkspaceSetActiveParams,
 } from '../contract';
-import { EVENTS, PRIVACY_TEXT_ID, PRIVACY_TEXT_VERSION } from '../contract';
+import { ACTIVE_STATEMENT_VERSION, EVENTS, PRIVACY_TEXT_ID, PRIVACY_TEXT_VERSION } from '../contract';
 import {
   buildReportFileStem,
   fileNameFromPath,
@@ -120,6 +142,13 @@ import {
 } from '../../domain/labels';
 import { contextDestinationLabel, decisionOptionLabel } from '../../domain/decisions';
 import { FIX_STATE_LABELS, fixationOutcomeLabel } from '../adapters';
+import {
+  ACTIVE_CHECK_CLASSES,
+  activeCheckClassLabel,
+  activeStopReasonLabel,
+  validateProtectedPaths,
+  validateReflectionProbes,
+} from '../../domain/activeTest';
 import { SCAN_TOTAL_STEPS, type ScanStepKey } from '../../domain/scanProgress';
 import {
   compareFindings,
@@ -128,6 +157,7 @@ import {
   countFindingsByStatus,
 } from '../../domain/findings';
 import {
+  ACTIVE_ACCEPTED_BY,
   AI_PROVIDERS,
   CLI_AGENT_ORDER,
   DEFAULT_SETTINGS,
@@ -262,8 +292,8 @@ type MockApprovalStatus =
 interface MockApproval {
   approval_id: string;
   session_id: string | null;
-  kind: 'fix_apply';
-  subject_type: 'fix';
+  kind: 'fix_apply' | 'active_run';
+  subject_type: 'fix' | 'active_run';
   subject_id: string;
   status: MockApprovalStatus;
   payload: Record<string, unknown>;
@@ -285,6 +315,53 @@ interface RunningRescan {
   workspace_id: string;
   started_at: string;
   frameIndex: number;
+}
+
+/** Round 6 (#11/#12): one planned, non-destructive active-test request. */
+interface ActivePlanStep {
+  method: 'GET' | 'HEAD';
+  url: string;
+  /** Short progress summary shown in E-24 (`GET /api/siparisler → 200`). */
+  summary: string;
+  /** Optional finding produced by this request (deterministic). */
+  finding: {
+    check_class: ActiveCheckClass;
+    rule_id: string;
+    title: string;
+    severity: 'critical' | 'high' | 'medium' | 'low' | 'info' | 'unknown';
+    cwe_id: string;
+    cwe_title: string;
+    request_summary: string;
+    response_summary: string;
+    reproduction_steps: string[];
+    fix_guidance: {
+      summary: string;
+      steps: string[];
+      safe_example?: string;
+    } | null;
+  } | null;
+}
+
+interface MockActivePreparation {
+  approval_id: string;
+  runId: string;
+  workspaceId: string;
+  authorization: Authorization;
+  checkClasses: ActiveCheckClass[];
+  budgetRequests: number;
+  rateLimitPerSec: number;
+  protectedPaths: string[];
+  reflectionProbes: ActiveReflectionProbe[];
+}
+
+interface MockActiveRunRecord {
+  run: ActiveRun;
+  authorization: Authorization;
+  findings: ActiveRunFinding[];
+  sessionId: string;
+  plan: ActivePlanStep[];
+  nextIndex: number;
+  timer: ReturnType<typeof setInterval> | null;
 }
 
 const RESCAN_FRAMES: ReadonlyArray<{ step: ScanStepKey; current: number; total: number }> = [
@@ -371,6 +448,18 @@ export class MockTransport {
 
   /* Round 4 (#09) state: mock workspace file overrides (whole-file user edits). */
   private fileOverrides = new Map<string, string>();
+
+  /* Round 6 (#11/#12) state: written authorizations per workspace + active test runs. */
+  private authorizations = new Map<string, Authorization>();
+  private activeRuns: MockActiveRunRecord[] = [];
+  private activePreparations = new Map<string, MockActivePreparation>();
+  private activeContextChangeQueue: boolean[] = [];
+  private authorizationSeq = 0;
+  private activeRunSeq = 0;
+  private activeFindingSeq = 0;
+  private activeRequestSeq = 0;
+  private runningActiveRunId: string | null = null;
+  private activeTimer: ReturnType<typeof setInterval> | null = null;
 
   /* Round 4 (#10) state: evidence report exports + simulated file system + format support. */
   private reportExports: ReportExportResult[] = [];
@@ -476,6 +565,7 @@ export class MockTransport {
     this.clearTimer();
     this.clearKbTimer();
     this.clearRescanTimer();
+    this.clearActiveTimer();
   }
 
   /**
@@ -731,6 +821,65 @@ export class MockTransport {
     this.finishRescan(rescan, outcome, false);
   }
 
+  /* ------------- Round 6 test / preview controls (#11/#12) ------------- */
+
+  /**
+   * Queues a context change before the next `run.prepare` approval: the
+   * approval is invalidated and `approvals.decide(approve)` rejects with
+   * `APPROVAL_CONTEXT_CHANGED` (mirrors a scope/authorization edit in flight).
+   */
+  queueActiveContextChange(): void {
+    this.activeContextChangeQueue.push(true);
+  }
+
+  /** Emits one `evt.active.progress` frame; finishes the run after the last planned request or budget. */
+  advanceActiveRun(): void {
+    const record = this.runningActiveRunRecord();
+    if (!record) return;
+    if (record.run.requests_sent >= record.run.budget_requests) {
+      this.finishActiveRun(record, 'completed', 'budget_exhausted');
+      return;
+    }
+    if (record.nextIndex >= record.plan.length) {
+      this.finishActiveRun(record, 'completed', null);
+      return;
+    }
+    const step = record.plan[record.nextIndex]!;
+    record.nextIndex += 1;
+    record.run.requests_sent += 1;
+    this.activeRequestSeq += 1;
+    let findingAdded = false;
+    if (step.finding) {
+      findingAdded = this.recordActiveRunFinding(record, step);
+    }
+    const progress: ActiveProgressEvent = {
+      run_id: record.run.id,
+      requests_sent: record.run.requests_sent,
+      budget_requests: record.run.budget_requests,
+      last_request_summary: step.summary,
+    };
+    record.run.last_request_summary = step.summary;
+    this.emit(EVENTS.activeProgress, progress);
+    if (findingAdded) {
+      this.emit(EVENTS.findingsUpdated, { session_id: record.sessionId });
+    }
+    if (record.run.requests_sent >= record.run.budget_requests) {
+      this.finishActiveRun(record, 'completed', 'budget_exhausted');
+      return;
+    }
+    if (record.nextIndex >= record.plan.length) {
+      this.finishActiveRun(record, 'completed', null);
+    }
+  }
+
+  /** Advances the active run until it stops (deterministic, bounded). */
+  advanceActiveRunAll(maxSteps = 1000): void {
+    for (let i = 0; i < maxSteps; i += 1) {
+      if (!this.runningActiveRunRecord()) return;
+      this.advanceActiveRun();
+    }
+  }
+
   /** Current persisted status of one finding (tests). */
   getFindingStatus(findingId: string): string | null {
     for (const findings of this.sessions.values()) {
@@ -816,6 +965,8 @@ export class MockTransport {
     approvals: Array<{ approval_id: string; status: string; fix_id: string }>;
     reportExports: ReportExportResult[];
     reportFiles: string[];
+    authorization: Authorization | null;
+    activeRuns: ActiveRun[];
   } {
     const findingsCounts: Record<string, number> = {};
     for (const [id, list] of this.sessions.entries()) findingsCounts[id] = list.length;
@@ -854,6 +1005,8 @@ export class MockTransport {
       })),
       reportExports: clone(this.reportExports),
       reportFiles: [...this.reportFiles.keys()],
+      authorization: this.currentAuthorization(),
+      activeRuns: clone(this.activeRuns.map((record) => record.run)),
     };
   }
 
@@ -948,6 +1101,20 @@ export class MockTransport {
         return this.getApproval(params as unknown as ApprovalsGetParams);
       case 'approvals.decide':
         return this.decideApproval(params as unknown as ApprovalsDecideParams);
+      case 'approvals.cancel':
+        return this.cancelApproval(params as unknown as ApprovalsCancelParams);
+      case 'authorization.save':
+        return this.saveAuthorization(params as unknown as AuthorizationSaveParams);
+      case 'authorization.get':
+        return this.getAuthorization(params as unknown as AuthorizationGetParams);
+      case 'run.prepare':
+        return this.prepareActiveRun(params as unknown as ActiveRunPrepareParams);
+      case 'run.get':
+        return this.getActiveRun(params as unknown as ActiveRunIdParams);
+      case 'run.list':
+        return this.listActiveRuns(params as unknown as ActiveRunListParams);
+      case 'run.stop':
+        return this.stopActiveRun(params as unknown as ActiveRunIdParams);
       case 'runtime.stopAll':
         return this.stopAll();
       default:
@@ -1553,7 +1720,13 @@ export class MockTransport {
 
   private stopAll(): RuntimeStopAllResult {
     const id = this.cancelRunning();
-    return { cancelled_scan_ids: id ? [id] : [] };
+    const active = this.runningActiveRunRecord();
+    const stopped: string[] = [];
+    if (active) {
+      stopped.push(active.run.id);
+      this.finishActiveRun(active, 'stopped', 'stopped_by_user');
+    }
+    return { cancelled_scan_ids: id ? [id] : [], stopped_active_run_ids: stopped };
   }
 
   /* ----------------------------- Findings ---------------------------- */
@@ -1958,8 +2131,14 @@ export class MockTransport {
         reason: 'finding_not_open',
       });
     }
-    if (!finding.rule_id || !('file' in finding.location)) {
-      throw mockError('FIX_NOT_APPLICABLE', 'The finding has no fixable file location.', {
+    if (!finding.rule_id) {
+      throw mockError('FIX_NOT_APPLICABLE', 'The finding has no rule-backed fix.', {
+        finding_id: findingId,
+        reason: 'no_rule',
+      });
+    }
+    if (!('file' in finding.location)) {
+      throw mockError('FIX_NO_FILE_LOCATION', 'The finding has no fixable file location.', {
         finding_id: findingId,
         reason: 'no_file',
       });
@@ -2267,13 +2446,17 @@ export class MockTransport {
     }
     const decision = p.decision;
     if (decision !== 'approve' && decision !== 'reject') throw paramError('decision');
+    const now = this.nowIso();
+    // Round 6 (#11/#12): active-test run approvals have their own lifecycle.
+    if (approval.kind === 'active_run') {
+      return this.decideActiveRunApproval(approval, decision, now);
+    }
     const fix = this.fixes.find((f) => f.detail.fix_id === approval.subject_id);
     if (!fix) {
       throw mockError('FIX_NOT_FOUND', `No fix with id ${approval.subject_id}`, {
         fix_id: approval.subject_id,
       });
     }
-    const now = this.nowIso();
 
     if (decision === 'reject') {
       approval.status = 'rejected';
@@ -3024,10 +3207,56 @@ export class MockTransport {
       'rescans',
     );
 
+    // 6) active_test (#11/#12): written authorization, budget/stop record, evidence + repro steps
+    const sessionActiveRuns = this.activeRuns
+      .filter((record) => record.sessionId === sessionId)
+      .sort((a, b) => (a.run.started_at < b.run.started_at ? -1 : 1));
+    push(
+      sessionActiveRuns.length > 0
+        ? {
+            key: 'active_test',
+            title: 'Aktif test',
+            items: sessionActiveRuns.flatMap((record) => {
+              const run = record.run;
+              const auth = record.authorization;
+              const runItem = {
+                title: `Aktif test: ${formatDateTime(run.started_at)}`,
+                fields: [
+                  field('Yazılı yetki onayı', `${auth.accepted_by} • ${formatDateTime(auth.accepted_at)}`),
+                  field(
+                    'Kapsam',
+                    auth.targets
+                      .map((target) => `${target.origin} (${target.path_prefix || '/'})`)
+                      .join(', '),
+                  ),
+                  field('Kontrol sınıfları', run.check_classes.map((cls) => activeCheckClassLabel(cls)).join(', ')),
+                  field('Bütçe kullanımı', `${run.requests_sent}/${run.budget_requests}`),
+                  field('Durdurma durumu', activeStopReasonLabel(run.stop_reason, run.status)),
+                ],
+              };
+              const evidenceItems = record.findings.map((finding) => ({
+                title: `Kanıt: ${finding.title}`,
+                fields: [
+                  field('Önem', SEVERITY_LABELS[finding.severity]),
+                  field('Durum', FINDING_STATUS_LABELS[finding.status]),
+                  field('Adres', finding.url),
+                  field('Kontrol', activeCheckClassLabel(finding.evidence.check_class)),
+                  field('İstek özeti', finding.evidence.request_summary),
+                  field('Yanıt özeti', finding.evidence.response_summary),
+                  field('Yeniden üretim adımları', finding.evidence.reproduction_steps.join(' ')),
+                ],
+              }));
+              return [runItem, ...evidenceItems];
+            }),
+            tables: [],
+          }
+        : null,
+      'active_test',
+    );
+
     // Later module sections: no data in this build, so never rendered.
     for (const key of [
       'package_updates',
-      'active_test',
       'test_results',
       'git_ci',
       'd_events',
@@ -3057,6 +3286,706 @@ export class MockTransport {
         omitted_sections: omitted,
       },
     };
+  }
+
+  /* ---------------- Round 6: authorized active test (#11/#12) ---------------- */
+
+  private currentAuthorization(workspaceId?: string): Authorization | null {
+    const ws = this.activeWorkspace();
+    const id = workspaceId ?? ws?.id;
+    if (!id) return null;
+    return this.authorizations.get(id) ?? null;
+  }
+
+  private getAuthorization(p: AuthorizationGetParams): AuthorizationGetResult {
+    this.requireConsent();
+    const ws = this.activeWorkspace();
+    if (!ws) throw mockError('NO_ACTIVE_WORKSPACE', 'No active workspace is selected.');
+    if (p.workspace_id !== undefined && p.workspace_id !== ws.id) {
+      throw mockError('NO_ACTIVE_WORKSPACE', `Workspace ${p.workspace_id} is not active.`, {
+        workspace_id: p.workspace_id,
+      });
+    }
+    const authorization = this.authorizations.get(ws.id) ?? null;
+    return {
+      authorization: authorization ? clone(authorization) : null,
+      statement_version: ACTIVE_STATEMENT_VERSION,
+    };
+  }
+
+  private saveAuthorization(p: AuthorizationSaveParams): Authorization {
+    this.requireConsent();
+    const ws = this.activeWorkspace();
+    if (!ws) throw mockError('NO_ACTIVE_WORKSPACE', 'No active workspace is selected.');
+    const rawTargets = Array.isArray(p.targets) ? p.targets : [];
+    if (rawTargets.length === 0) {
+      throw mockError('INVALID_PARAMS', 'targets must contain at least one target.', {
+        field: 'targets',
+      });
+    }
+    if (rawTargets.length > 50) {
+      throw mockError('INVALID_PARAMS', 'At most 50 targets can be authorized.', { field: 'targets' });
+    }
+    const targets: Authorization['targets'] = [];
+    const seen = new Set<string>();
+    for (let index = 0; index < rawTargets.length; index += 1) {
+      const raw = rawTargets[index] as unknown;
+      if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
+        throw mockError('INVALID_PARAMS', 'Each target must be an object.', {
+          field: 'targets',
+          index,
+        });
+      }
+      const rec = raw as Record<string, unknown>;
+      for (const key of Object.keys(rec)) {
+        if (key !== 'origin' && key !== 'path_prefix') {
+          throw mockError('INVALID_PARAMS', `Unknown target field: ${key}`, {
+            field: 'targets',
+            index,
+          });
+        }
+      }
+      const originRaw = typeof rec.origin === 'string' ? rec.origin.trim() : '';
+      const prefixRaw = typeof rec.path_prefix === 'string' ? rec.path_prefix.trim() : '';
+      const pathPrefix = prefixRaw === '' ? '/' : prefixRaw;
+      let origin: string | null = null;
+      try {
+        const url = new URL(originRaw);
+        if (
+          (url.protocol === 'https:' || url.protocol === 'http:') &&
+          url.username === '' &&
+          url.password === ''
+        ) {
+          origin = url.origin;
+        }
+      } catch {
+        origin = null;
+      }
+      if (origin === null || originRaw !== origin) {
+        throw mockError('INVALID_PARAMS', 'Target origin must be a valid http(s) origin URL.', {
+          field: 'targets',
+          index,
+        });
+      }
+      if (!/^\/[^\s?#]*$/.test(pathPrefix) || pathPrefix.includes('..')) {
+        throw mockError('INVALID_PARAMS', 'Target path_prefix must start with "/".', {
+          field: 'targets',
+          index,
+        });
+      }
+      const key = `${origin}${pathPrefix}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      targets.push({ origin, path_prefix: pathPrefix });
+    }
+    if (targets.length === 0) {
+      throw mockError('INVALID_PARAMS', 'targets must contain at least one target.', {
+        field: 'targets',
+      });
+    }
+    if (typeof p.statement_version !== 'string' || p.statement_version !== ACTIVE_STATEMENT_VERSION) {
+      throw mockError('INVALID_PARAMS', 'statement_version is not the current statement.', {
+        field: 'statement_version',
+      });
+    }
+    if (p.confirm_ownership !== true) {
+      throw mockError('INVALID_PARAMS', 'confirm_ownership must be true.', {
+        field: 'confirm_ownership',
+      });
+    }
+    if (p.confirm_terms !== true) {
+      throw mockError('INVALID_PARAMS', 'confirm_terms must be true.', { field: 'confirm_terms' });
+    }
+    const canonicalTargets = [...targets].sort((a, b) =>
+      `${a.origin}${a.path_prefix}` < `${b.origin}${b.path_prefix}` ? -1 : 1,
+    );
+    const authorization: Authorization = {
+      id: `auth-${++this.authorizationSeq}`,
+      workspace_id: ws.id,
+      targets,
+      scope_hash: mockCanonicalHash({ workspace_id: ws.id, targets: canonicalTargets }),
+      statement_version: p.statement_version,
+      accepted_by: ACTIVE_ACCEPTED_BY,
+      accepted_at: this.nowIso(),
+    };
+    this.authorizations.set(ws.id, authorization);
+    return clone(authorization);
+  }
+
+  private prepareActiveRun(p: ActiveRunPrepareParams): ActiveRunPrepareResult {
+    this.requireConsent();
+    const ws = this.activeWorkspace();
+    if (!ws) throw mockError('NO_ACTIVE_WORKSPACE', 'No active workspace is selected.');
+    const authorization = this.authorizations.get(ws.id) ?? null;
+    if (!authorization) {
+      throw mockError('AUTHORIZATION_REQUIRED', 'No written authorization is recorded for this workspace.');
+    }
+    if (typeof p.authorization_id !== 'string' || p.authorization_id !== authorization.id) {
+      throw mockError(
+        'AUTHORIZATION_SCOPE_MISMATCH',
+        'The authorization no longer matches the current scope; save the scope again.',
+        {
+          authorization_id: p.authorization_id ?? null,
+          current_authorization_id: authorization.id,
+        },
+      );
+    }
+    const rawClasses = Array.isArray(p.check_classes) ? p.check_classes : [];
+    if (rawClasses.length === 0) {
+      throw mockError('INVALID_PARAMS', 'At least one check class must be selected.', {
+        field: 'check_classes',
+      });
+    }
+    const knownClasses = ACTIVE_CHECK_CLASSES.map((item) => item.id) as string[];
+    const checkClasses: ActiveCheckClass[] = [];
+    for (const raw of rawClasses) {
+      if (typeof raw !== 'string' || !knownClasses.includes(raw)) {
+        throw mockError('INVALID_PARAMS', `Unknown check class: ${String(raw)}`, {
+          field: 'check_classes',
+        });
+      }
+      if (!checkClasses.includes(raw as ActiveCheckClass)) checkClasses.push(raw as ActiveCheckClass);
+    }
+    const budgetRequests = p.budget_requests;
+    if (
+      typeof budgetRequests !== 'number' ||
+      !Number.isInteger(budgetRequests) ||
+      budgetRequests < 1 ||
+      budgetRequests > 1000
+    ) {
+      throw mockError('INVALID_PARAMS', 'budget_requests must be between 1 and 1000.', {
+        field: 'budget_requests',
+      });
+    }
+    const rateLimitPerSec = p.rate_limit_per_sec;
+    if (
+      typeof rateLimitPerSec !== 'number' ||
+      !Number.isInteger(rateLimitPerSec) ||
+      rateLimitPerSec < 1 ||
+      rateLimitPerSec > 20
+    ) {
+      throw mockError('INVALID_PARAMS', 'rate_limit_per_sec must be between 1 and 20.', {
+        field: 'rate_limit_per_sec',
+      });
+    }
+    let protectedPaths: string[] = [];
+    if (checkClasses.includes('auth_required_probe')) {
+      const rawPaths = p.protected_paths;
+      if (!Array.isArray(rawPaths) || rawPaths.some((value) => typeof value !== 'string')) {
+        throw mockError('INVALID_PARAMS', 'protected_paths is required for auth_required_probe.', {
+          field: 'protected_paths',
+        });
+      }
+      protectedPaths = (rawPaths as string[]).map((value) => value.trim());
+      if (validateProtectedPaths(protectedPaths) !== null) {
+        throw mockError('INVALID_PARAMS', 'protected_paths is invalid or empty.', {
+          field: 'protected_paths',
+        });
+      }
+    }
+    let reflectionProbes: ActiveReflectionProbe[] = [];
+    if (checkClasses.includes('input_reflection_probe')) {
+      const rawProbes = p.reflection_probes;
+      if (!Array.isArray(rawProbes)) {
+        throw mockError('INVALID_PARAMS', 'reflection_probes is required for input_reflection_probe.', {
+          field: 'reflection_probes',
+        });
+      }
+      reflectionProbes = rawProbes.map((raw) => {
+        if (typeof raw !== 'object' || raw === null) {
+          throw mockError('INVALID_PARAMS', 'Each reflection probe needs path and param.', {
+            field: 'reflection_probes',
+          });
+        }
+        const rec = raw as Record<string, unknown>;
+        return {
+          path: typeof rec.path === 'string' ? rec.path.trim() : '',
+          param: typeof rec.param === 'string' ? rec.param.trim() : '',
+        };
+      });
+      if (validateReflectionProbes(reflectionProbes) !== null) {
+        throw mockError('INVALID_PARAMS', 'reflection_probes is invalid or empty.', {
+          field: 'reflection_probes',
+        });
+      }
+    }
+    const clientRequestId =
+      typeof p.client_request_id === 'string' && p.client_request_id !== ''
+        ? p.client_request_id
+        : null;
+    if (clientRequestId) {
+      const existing = this.approvals.find(
+        (a) => a.kind === 'active_run' && a.clientRequestId === clientRequestId,
+      );
+      if (existing) {
+        if (existing.status === 'pending') {
+          return {
+            approval_id: existing.approval_id,
+            payload: clone(existing.payload) as unknown as ActiveRunApprovalPayload,
+          };
+        }
+        throw mockError('APPROVAL_ALREADY_DECIDED', 'Approval is no longer pending.', {
+          approval_id: existing.approval_id,
+          status: existing.status,
+        });
+      }
+    }
+    const runId = `active-run-${++this.activeRunSeq}`;
+    const payload: ActiveRunApprovalPayload = {
+      authorization_id: authorization.id,
+      scope_hash: authorization.scope_hash,
+      targets: clone(authorization.targets),
+      check_classes: [...checkClasses],
+      budget_requests: budgetRequests,
+      rate_limit_per_sec: rateLimitPerSec,
+      protected_paths: protectedPaths,
+      reflection_probes: reflectionProbes,
+      statement_version: authorization.statement_version,
+      accepted_by: authorization.accepted_by,
+      accepted_at: authorization.accepted_at,
+      statement:
+        'Aktif test yalnızca yetkili hedeflere, onaylanan istek bütçesi ve hız sınırı içinde yapılır; yıkıcı veya DoS payload gönderilmez, kapsam dışı hedefe istek yok.',
+      destructive_payloads: false,
+      out_of_scope_requests: false,
+      includes_plain_http_targets: authorization.targets.some((target) =>
+        target.origin.startsWith('http://'),
+      ),
+    };
+    const approval: MockApproval = {
+      approval_id: `approval-${++this.approvalSeq}`,
+      session_id: null,
+      kind: 'active_run',
+      subject_type: 'active_run',
+      subject_id: runId,
+      status: 'pending',
+      payload: payload as unknown as Record<string, unknown>,
+      payload_hash: mockCanonicalHash(payload),
+      confirmations: null,
+      clientRequestId,
+      requested_at: this.nowIso(),
+      decided_at: null,
+      decided_by: null,
+      executed_at: null,
+      invalidated_reason: null,
+      result: null,
+    };
+    this.approvals.push(approval);
+    const preparation: MockActivePreparation = {
+      approval_id: approval.approval_id,
+      runId,
+      workspaceId: ws.id,
+      authorization: clone(authorization),
+      checkClasses,
+      budgetRequests,
+      rateLimitPerSec,
+      protectedPaths,
+      reflectionProbes,
+    };
+    this.activePreparations.set(approval.approval_id, preparation);
+    return { approval_id: approval.approval_id, payload: clone(payload) };
+  }
+
+  private cancelApproval(p: ApprovalsCancelParams): ApprovalsCancelResult {
+    this.requireConsent();
+    const id = String(p.approval_id ?? '');
+    const approval = this.approvals.find((a) => a.approval_id === id);
+    if (!approval) {
+      throw mockError('APPROVAL_NOT_FOUND', `No approval with id ${id}`, { approval_id: id });
+    }
+    if (approval.status !== 'pending') {
+      throw mockError('APPROVAL_ALREADY_DECIDED', `Approval ${id} is no longer pending (status '${approval.status}').`, {
+        approval_id: id,
+        status: approval.status,
+      });
+    }
+    approval.status = 'cancelled';
+    approval.decided_at = this.nowIso();
+    approval.decided_by = ACTIVE_ACCEPTED_BY;
+    this.activePreparations.delete(approval.approval_id);
+    return { approval: this.approvalWire(approval) };
+  }
+
+  private decideActiveRunApproval(
+    approval: MockApproval,
+    decision: 'approve' | 'reject',
+    now: string,
+  ): ApprovalsDecideResult {
+    const preparation = this.activePreparations.get(approval.approval_id);
+    if (!preparation) {
+      throw mockError('APPROVAL_NOT_FOUND', `No prepared active run for approval ${approval.approval_id}`, {
+        approval_id: approval.approval_id,
+      });
+    }
+    if (decision === 'reject') {
+      approval.status = 'rejected';
+      approval.decided_at = now;
+      approval.decided_by = ACTIVE_ACCEPTED_BY;
+      this.activePreparations.delete(approval.approval_id);
+      return { approval: this.approvalWire(approval) };
+    }
+    // Scope/authorization changed after the approval screen was shown.
+    const contextChange = this.activeContextChangeQueue.shift();
+    const current = this.authorizations.get(preparation.workspaceId) ?? null;
+    const authorizationChanged = !current || current.id !== preparation.authorization.id;
+    if (contextChange || authorizationChanged) {
+      approval.status = 'invalidated';
+      approval.invalidated_reason = authorizationChanged ? 'authorization_changed' : 'scope_changed';
+      approval.decided_at = now;
+      this.activePreparations.delete(approval.approval_id);
+      throw mockError(
+        'APPROVAL_CONTEXT_CHANGED',
+        'The authorization/scope changed after the run approval was prepared.',
+        {
+          approval_id: approval.approval_id,
+          reason: approval.invalidated_reason,
+          retryable: true,
+        },
+      );
+    }
+    const ws = this.workspaces.find((w) => w.id === preparation.workspaceId);
+    if (!ws || this.activeWorkspaceId !== ws.id) {
+      throw mockError('NO_ACTIVE_WORKSPACE', 'No active workspace is selected.');
+    }
+    const sessionId = this.ensureActiveSession(ws);
+    const run: ActiveRun = {
+      id: preparation.runId,
+      session_id: sessionId,
+      workspace_id: ws.id,
+      authorization_id: preparation.authorization.id,
+      scope_hash: preparation.authorization.scope_hash,
+      check_classes: [...preparation.checkClasses],
+      budget_requests: preparation.budgetRequests,
+      rate_limit_per_sec: preparation.rateLimitPerSec,
+      requests_sent: 0,
+      findings_count: 0,
+      status: 'running',
+      started_at: now,
+    };
+    approval.status = 'executed';
+    approval.decided_at = now;
+    approval.decided_by = ACTIVE_ACCEPTED_BY;
+    approval.executed_at = now;
+    approval.result = { active_run_id: run.id };
+    this.activePreparations.delete(approval.approval_id);
+    const record: MockActiveRunRecord = {
+      run,
+      authorization: clone(preparation.authorization),
+      findings: [],
+      sessionId,
+      plan: this.buildActivePlan(preparation),
+      nextIndex: 0,
+      timer: null,
+    };
+    this.activeRuns.push(record);
+    this.runningActiveRunId = run.id;
+    this.emit(EVENTS.activeUpdated, {
+      run_id: run.id,
+      status: 'running',
+    } satisfies ActiveUpdatedEvent);
+    if (this.autoTick) {
+      this.clearActiveTimer();
+      this.activeTimer = setInterval(() => this.advanceActiveRun(), this.tickMs);
+    }
+    return {
+      approval: this.approvalWire(approval),
+      active_run_id: run.id,
+    };
+  }
+
+  private activeRunRecord(runId: string): MockActiveRunRecord | null {
+    return this.activeRuns.find((record) => record.run.id === runId) ?? null;
+  }
+
+  private runningActiveRunRecord(): MockActiveRunRecord | null {
+    if (this.runningActiveRunId === null) return null;
+    const record = this.activeRunRecord(this.runningActiveRunId);
+    if (!record || record.run.status !== 'running') return null;
+    return record;
+  }
+
+  private activeRunDetail(record: MockActiveRunRecord): ActiveRunDetail {
+    return {
+      run: clone(record.run),
+      authorization: clone(record.authorization),
+      findings: clone(record.findings),
+    };
+  }
+
+  private getActiveRun(p: ActiveRunIdParams): ActiveRunDetail {
+    this.requireConsent();
+    const id = typeof p.run_id === 'string' ? p.run_id : '';
+    const record = this.activeRunRecord(id);
+    if (!record) {
+      throw mockError('ACTIVE_RUN_NOT_FOUND', `No active test run with id ${id}`, { run_id: id });
+    }
+    return this.activeRunDetail(record);
+  }
+
+  private listActiveRuns(p: ActiveRunListParams): ActiveRunListResult {
+    this.requireConsent();
+    const sessionId = typeof p.session_id === 'string' ? p.session_id : '';
+    if (sessionId === '') {
+      throw mockError('INVALID_PARAMS', 'session_id is required', { field: 'session_id' });
+    }
+    const records = this.activeRuns
+      .filter((record) => record.run.session_id === sessionId)
+      .sort((a, b) => {
+        if (a.run.started_at === b.run.started_at) return a.run.id < b.run.id ? 1 : -1;
+        return a.run.started_at < b.run.started_at ? 1 : -1;
+      });
+    return { runs: clone(records.map((record) => record.run)) };
+  }
+
+  private stopActiveRun(p: ActiveRunIdParams): ActiveRunDetail {
+    this.requireConsent();
+    const id = typeof p.run_id === 'string' ? p.run_id : '';
+    const record = this.activeRunRecord(id);
+    if (!record) {
+      throw mockError('ACTIVE_RUN_NOT_FOUND', `No active test run with id ${id}`, { run_id: id });
+    }
+    if (record.run.status === 'running') {
+      this.finishActiveRun(record, 'stopped', 'stopped_by_user');
+    }
+    return this.activeRunDetail(record);
+  }
+
+  private finishActiveRun(
+    record: MockActiveRunRecord,
+    status: ActiveRunStatus,
+    stopReason: string | null,
+  ): void {
+    if (record.timer !== null) {
+      clearInterval(record.timer);
+      record.timer = null;
+    }
+    if (this.runningActiveRunId === record.run.id) {
+      this.runningActiveRunId = null;
+      this.clearActiveTimer();
+    }
+    record.run.status = status;
+    if (stopReason !== null) record.run.stop_reason = stopReason;
+    else delete record.run.stop_reason;
+    record.run.finished_at = this.nowIso();
+    this.emit(EVENTS.activeUpdated, {
+      run_id: record.run.id,
+      status,
+    } satisfies ActiveUpdatedEvent);
+  }
+
+  private clearActiveTimer(): void {
+    if (this.activeTimer !== null) {
+      clearInterval(this.activeTimer);
+      this.activeTimer = null;
+    }
+  }
+
+  private buildActivePlan(preparation: MockActivePreparation): ActivePlanStep[] {
+    const steps: ActivePlanStep[] = [];
+    const targets = preparation.authorization.targets;
+    const selected = preparation.checkClasses;
+    let emittedSecurity = false;
+    let emittedTls = false;
+    for (const checkClass of ACTIVE_CHECK_CLASSES) {
+      if (!selected.includes(checkClass.id)) continue;
+      for (const target of targets) {
+        const clean = isCleanMockTarget(target.origin);
+        const basePath = target.path_prefix === '' ? '/' : target.path_prefix;
+        if (checkClass.id === 'security_headers_config') {
+          const url = joinActiveUrl(target.origin, basePath);
+          const rel = relativeActivePath(target.origin, url);
+          const finding =
+            !emittedSecurity && !clean
+              ? {
+                  check_class: checkClass.id,
+                  rule_id: 'DUY-ACT-001',
+                  title: 'Eksik güvenlik başlığı: Content-Security-Policy yok',
+                  severity: 'medium' as const,
+                  cwe_id: 'CWE-693',
+                  cwe_title: 'Koruma mekanizması eksikliği',
+                  request_summary: `GET ${rel} HTTP/1.1 • User-Agent: Duyarga-ActiveTest/1.0 • Accept: */*`,
+                  response_summary:
+                    '200 OK • content-type: text/html; charset=utf-8 • 1.2 KB • eksik başlık: Content-Security-Policy',
+                  reproduction_steps: [
+                    `1. ${url} adresine kimlik bilgisi olmadan GET gönderin.`,
+                    '2. Yanıtta Content-Security-Policy başlığının bulunmadığını gözleyin.',
+                  ],
+                  fix_guidance: {
+                    summary: 'Yanıtlara sıkı bir Content-Security-Policy başlığı ekleyin.',
+                    steps: [
+                      "default-src 'self' ile başlayan bir CSP politikası tanımlayın.",
+                      'Politikayı tüm HTML yanıtlarında gönderin ve satır içi scriptleri kaldırın.',
+                    ],
+                    safe_example:
+                      "Content-Security-Policy: default-src 'self'; object-src 'none'; frame-ancestors 'none'",
+                  },
+                }
+              : null;
+          if (finding) emittedSecurity = true;
+          steps.push({
+            method: 'GET',
+            url,
+            summary: `GET ${rel} → 200`,
+            finding,
+          });
+        } else if (checkClass.id === 'tls_basics') {
+          const url = joinActiveUrl(target.origin, '/');
+          const finding =
+            !emittedTls && !clean
+              ? {
+                  check_class: checkClass.id,
+                  rule_id: 'DUY-ACT-010',
+                  title: 'TLS sertifikası 7 gün içinde bitiyor',
+                  severity: 'low' as const,
+                  cwe_id: 'CWE-295',
+                  cwe_title: 'Yetersiz sertifika doğrulaması',
+                  request_summary: 'HEAD / HTTP/1.1 • User-Agent: Duyarga-ActiveTest/1.0',
+                  response_summary: 'TLS 1.2 • sertifika geçerliliği 7 gün • 200 OK',
+                  reproduction_steps: [
+                    `1. ${url} adresine TLS el sıkışması yapın (ör. openssl s_client -connect <host>:443).`,
+                    '2. Sertifikanın son kullanma tarihine ve TLS sürümüne bakın.',
+                  ],
+                  fix_guidance: {
+                    summary: 'Sertifikayı süresi dolmadan önce yenileyin.',
+                    steps: [
+                      'Sertifika yenileme otomasyonunu (ACME/otomatik yenileme) etkinleştirin.',
+                      'En az TLS 1.2 kullanın; eski protokolleri kapatın.',
+                    ],
+                  },
+                }
+              : null;
+          if (finding) emittedTls = true;
+          steps.push({ method: 'HEAD', url, summary: 'HEAD / → 200', finding });
+        } else if (checkClass.id === 'auth_required_probe') {
+          for (const path of preparation.protectedPaths) {
+            const url = joinActiveUrl(target.origin, path);
+            const finding = !clean
+              ? {
+                  check_class: checkClass.id,
+                  rule_id: 'DUY-ACT-020',
+                  title: `Kimlik doğrulaması olmadan erişilebilir: ${path}`,
+                  severity: 'high' as const,
+                  cwe_id: 'CWE-306',
+                  cwe_title: 'Kritik işlevde kimlik doğrulama yok',
+                  request_summary: `GET ${path} HTTP/1.1 • User-Agent: Duyarga-ActiveTest/1.0 • kimlik bilgisi yok`,
+                  response_summary:
+                    '200 OK • content-type: application/json • 812 bayt • oturum çerezi yok',
+                  reproduction_steps: [
+                    `1. ${url} adresine kimlik bilgisi olmadan GET gönderin.`,
+                    '2. Yanıtın 200 döndürdüğünü ve giriş yönlendirmesi olmadığını gözleyin.',
+                  ],
+                  fix_guidance: {
+                    summary: 'Bu yolu kimlik doğrulama ara katmanıyla koruyun.',
+                    steps: [
+                      'Uç noktaya yetkilendirme ilkesi ekleyin (varsayılan: kimliği doğrulanmamış istekleri reddet).',
+                      'Korumalı yolları yalnızca oturumlu kullanıcılara açın.',
+                    ],
+                  },
+                }
+              : null;
+            steps.push({ method: 'GET', url, summary: `GET ${path} → 200`, finding });
+          }
+        } else if (checkClass.id === 'input_reflection_probe') {
+          for (const probe of preparation.reflectionProbes) {
+            const marker = `duyarga-${(0xd00a + steps.length * 0x1f3d).toString(16).padStart(12, '0').slice(-12)}`;
+            const url = `${joinActiveUrl(target.origin, probe.path)}?${probe.param}=${marker}`;
+            const finding = !clean
+              ? {
+                  check_class: checkClass.id,
+                  rule_id: 'DUY-ACT-030',
+                  title: `Yansıtılan girdi kaçışsız: ${probe.param} parametresi`,
+                  severity: 'high' as const,
+                  cwe_id: 'CWE-79',
+                  cwe_title: 'Siteler arası betik çalıştırma (XSS)',
+                  request_summary: `GET ${probe.path}?${probe.param}=${marker} HTTP/1.1 • User-Agent: Duyarga-ActiveTest/1.0`,
+                  response_summary: `200 OK • content-type: text/html • işaretçi kaçışsız yansıtıldı (${marker})`,
+                  reproduction_steps: [
+                    `1. ${url} adresine GET gönderin.`,
+                    `2. Yanıtta ${marker} işaretçisinin HTML kaçışı olmadan döndüğünü gözleyin.`,
+                  ],
+                  fix_guidance: {
+                    summary: 'Kullanıcı girdisini yanıta yazarken bağlama uygun HTML kaçışı uygulayın.',
+                    steps: [
+                      'Girdiyi HTML gövdesine yazmadan önce güvenilir bir kodlayıcıyla kaçışlayın.',
+                      'Şablon motorunun otomatik kaçışını kapatmayın.',
+                    ],
+                  },
+                }
+              : null;
+            steps.push({
+              method: 'GET',
+              url,
+              summary: `GET ${probe.path}?${probe.param}=${marker} → 200`,
+              finding,
+            });
+          }
+        }
+      }
+    }
+    return steps;
+  }
+
+  private recordActiveRunFinding(record: MockActiveRunRecord, step: ActivePlanStep): boolean {
+    const findingSpec = step.finding;
+    if (!findingSpec) return false;
+    const seq = ++this.activeFindingSeq;
+    const findingId = `0193b7c4-ac01-7d52-b7c3-2f1e0a9d${String(8000 + seq).padStart(4, '0')}`;
+    const timestamp = this.nowIso();
+    const evidence: ActiveEvidence = {
+      check_class: findingSpec.check_class,
+      method: step.method,
+      url: step.url,
+      request_summary: findingSpec.request_summary,
+      response_summary: findingSpec.response_summary,
+      reproduction_steps: [...findingSpec.reproduction_steps],
+    };
+    const activeFinding: ActiveRunFinding = {
+      finding_id: findingId,
+      rule_id: findingSpec.rule_id,
+      title: findingSpec.title,
+      severity: findingSpec.severity,
+      origin: 'active',
+      status: 'open',
+      url: step.url,
+      evidence,
+    };
+    record.findings.push(activeFinding);
+    record.run.findings_count = record.findings.length;
+    const detail: FindingDetail = {
+      finding_id: findingId,
+      origin: 'active',
+      title: findingSpec.title,
+      description: `${findingSpec.title}. Adres: ${step.url}`,
+      why: `${findingSpec.cwe_id} (${findingSpec.cwe_title}): ${findingSpec.title}. Aktif test isteği kapsam içi hedefe gönderildi ve yanıt kanıt olarak kaydedildi.`,
+      cwe_id: findingSpec.cwe_id,
+      cwe_title: findingSpec.cwe_title,
+      severity: findingSpec.severity,
+      severity_source: 'rule',
+      confidence: 'high',
+      location: activeEvidenceLocation(step.url),
+      snippet_masked: null,
+      status: 'open',
+      status_note: null,
+      rule_id: findingSpec.rule_id,
+      rule_pack_version: null,
+      category: 'active_test',
+      fix_guidance: findingSpec.fix_guidance,
+      dependency: null,
+      decision_history: [],
+      fingerprint: `active-${findingSpec.rule_id}-${step.url}`,
+      first_seen_at: timestamp,
+      last_seen_at: timestamp,
+      verified_at: null,
+      fixed_at: null,
+      first_scan_id: null,
+      last_scan_id: null,
+      created_at: timestamp,
+      updated_at: timestamp,
+      active_evidence: evidence,
+    };
+    const session = this.sessions.get(record.sessionId);
+    if (session) session.push(detail);
+    else this.sessions.set(record.sessionId, [detail]);
+    return true;
   }
 
   private clearRescanTimer(): void {
@@ -3435,5 +4364,37 @@ function mockCanonicalHash(value: unknown): string {
 
 function paramError(field: string): MockError {
   return new MockError('INVALID_PARAMS', `Invalid or missing parameter: ${field}`, { field });
+}
+
+/* ----------------------- Round 6 module-level helpers -------------------- */
+
+/** Mock targets whose hostname contains clean/temiz/guvenli never yield findings. */
+function isCleanMockTarget(origin: string): boolean {
+  try {
+    const host = new URL(origin).hostname.toLowerCase();
+    return /(^|[.-])(clean|temiz|guvenli)([.-]|$)/.test(host);
+  } catch {
+    return false;
+  }
+}
+
+function joinActiveUrl(origin: string, path: string): string {
+  const safe = path.startsWith('/') ? path : `/${path}`;
+  return `${origin}${safe}`;
+}
+
+function relativeActivePath(origin: string, url: string): string {
+  return url.startsWith(origin) ? url.slice(origin.length) || '/' : url;
+}
+
+/** Active findings carry the tested URL + host as their location (#11 additive `Location` variant). */
+function activeEvidenceLocation(url: string): Location {
+  let host = url;
+  try {
+    host = new URL(url).host;
+  } catch {
+    /* keep the raw value */
+  }
+  return { url, host };
 }
 

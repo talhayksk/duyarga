@@ -10,9 +10,10 @@
 
 use crate::finding::{DependencyInfo, FixGuidance, Location};
 use crate::vocab::{
-    AiCallDecision, AiConnectionKind, AiProvider, ApprovalDecision, CliAgentId, Confidence,
-    ConsentKind, FindingDecisionOption, FindingStatus, FixPrepareMode, ModuleStatus, Origin,
-    ReportFormat, ScanKind, ScanStatus, ScanTrigger, Severity, WorkspaceKind,
+    ActiveCheckClass, ActiveRunStatus, AiCallDecision, AiConnectionKind, AiProvider,
+    ApprovalDecision, CliAgentId, Confidence, ConsentKind, FindingDecisionOption, FindingStatus,
+    FixPrepareMode, ModuleStatus, Origin, ReportFormat, ScanKind, ScanStatus, ScanTrigger, Severity,
+    WorkspaceKind,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -545,6 +546,9 @@ pub struct ScanListResult {
 #[ts(export)]
 pub struct RuntimeStopAllResult {
     pub cancelled_scan_ids: Vec<String>,
+    /// Active test runs that were stopped by this call (#11).
+    #[serde(default)]
+    pub stopped_active_run_ids: Vec<String>,
 }
 
 // ---------------------------------------------------------------------------
@@ -643,6 +647,10 @@ pub struct FindingDetail {
     pub last_scan_id: Option<String>,
     pub created_at: String,
     pub updated_at: String,
+    /// Evidence of an active-test finding (#11/#12); absent for code/secret/dependency findings.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub active_evidence: Option<ActiveEvidence>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
@@ -1133,6 +1141,10 @@ pub struct ApprovalsDecideParams {
 #[ts(export)]
 pub struct ApprovalsDecideResult {
     pub approval: Approval,
+    /// Set when an `active_run` approval was approved and the run row was created (#11).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub active_run_id: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
@@ -1276,4 +1288,213 @@ pub struct ReportExportResult {
     pub bytes: u64,
     pub sha256: String,
     pub created_at: String,
+}
+
+// ---------------------------------------------------------------------------
+// active.* (#11/#12) — authorized active testing: scope, written authorization,
+// per-run approval, budget/rate/stop, closed non-destructive catalog, evidence
+// ---------------------------------------------------------------------------
+
+/// One authorized target: normalized `origin` (`scheme://host[:port]`, default
+/// port omitted, lowercase) and the path prefix requests may touch.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+#[serde(deny_unknown_fields)]
+pub struct ActiveTarget {
+    pub origin: String,
+    pub path_prefix: String,
+}
+
+/// Current written authorization record of a workspace (`authorizations`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct Authorization {
+    pub id: String,
+    pub workspace_id: String,
+    pub targets: Vec<ActiveTarget>,
+    pub scope_hash: String,
+    pub statement_version: String,
+    pub accepted_by: String,
+    pub accepted_at: String,
+}
+
+/// `authorization.save` params: the user's declared scope + written authorization.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+#[serde(deny_unknown_fields)]
+pub struct AuthorizationSaveParams {
+    pub targets: Vec<ActiveTarget>,
+    pub statement_version: String,
+    pub confirm_ownership: bool,
+    pub confirm_terms: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+#[serde(deny_unknown_fields)]
+pub struct AuthorizationGetParams {
+    pub workspace_id: String,
+}
+
+/// Result of `authorization.get`: the workspace's current authorization (or
+/// null) plus the statement version the backend accepts.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct AuthorizationGetResult {
+    pub authorization: Option<Authorization>,
+    pub statement_version: String,
+}
+
+/// One user-supplied, in-scope GET probe (path + parameter name) for the
+/// `input_reflection_probe` control class.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+#[serde(deny_unknown_fields)]
+pub struct ActiveReflectionProbe {
+    pub path: String,
+    pub param: String,
+}
+
+/// `run.prepare` params (E-23): what the run approval will show and enforce.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+#[serde(deny_unknown_fields)]
+pub struct ActiveRunPrepareParams {
+    pub authorization_id: String,
+    pub check_classes: Vec<ActiveCheckClass>,
+    /// Request budget: 1..=1000 (each HTTP request, redirect hop and TLS probe consumes one).
+    pub budget_requests: u32,
+    /// Token-bucket rate limit: 1..=20 requests per second.
+    pub rate_limit_per_sec: u32,
+    /// Required when `auth_required_probe` is selected: in-scope paths probed without credentials.
+    #[serde(default)]
+    #[ts(optional)]
+    pub protected_paths: Option<Vec<String>>,
+    /// Required when `input_reflection_probe` is selected.
+    #[serde(default)]
+    #[ts(optional)]
+    pub reflection_probes: Option<Vec<ActiveReflectionProbe>>,
+    #[serde(default)]
+    #[ts(optional)]
+    pub client_request_id: Option<String>,
+}
+
+/// Everything the E-23 run approval screen shows; stored as the approval
+/// payload and bound by `payload_hash`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct ActiveRunApprovalPayload {
+    pub authorization_id: String,
+    pub scope_hash: String,
+    pub targets: Vec<ActiveTarget>,
+    pub check_classes: Vec<ActiveCheckClass>,
+    pub budget_requests: u32,
+    pub rate_limit_per_sec: u32,
+    pub protected_paths: Vec<String>,
+    pub reflection_probes: Vec<ActiveReflectionProbe>,
+    pub statement_version: String,
+    pub accepted_by: String,
+    pub accepted_at: String,
+    /// Fixed scope/budget/rate statement shown on the approval screen.
+    pub statement: String,
+    /// Fixed flags: active testing never sends destructive/DoS payloads and never
+    /// requests an out-of-scope target.
+    pub destructive_payloads: bool,
+    pub out_of_scope_requests: bool,
+    /// True when at least one target is plain `http://` (E-23 shows the "şifresiz" warning).
+    pub includes_plain_http_targets: bool,
+}
+
+/// Result of `run.prepare`: a pending `active_run` approval to decide (E-23).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct ActiveRunPrepareResult {
+    pub approval_id: String,
+    pub payload: ActiveRunApprovalPayload,
+}
+
+/// One active test run (`active_runs` row).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct ActiveRun {
+    pub id: String,
+    pub session_id: String,
+    pub workspace_id: String,
+    pub authorization_id: String,
+    pub scope_hash: String,
+    pub check_classes: Vec<ActiveCheckClass>,
+    pub budget_requests: u32,
+    pub rate_limit_per_sec: u32,
+    pub requests_sent: u32,
+    pub findings_count: u32,
+    pub status: ActiveRunStatus,
+    /// `budget_exhausted` | `stopped_by_user` | `out_of_scope_redirect` | `network_error` | `interrupted`
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub stop_reason: Option<String>,
+    pub started_at: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub finished_at: Option<String>,
+    /// Summary of the last request actually sent (e.g. `GET /api/siparisler → 200`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub last_request_summary: Option<String>,
+}
+
+/// Evidence of one active-test finding: which request was sent and what came back.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct ActiveEvidence {
+    pub check_class: ActiveCheckClass,
+    /// `GET` | `HEAD` | `OPTIONS` | `TLS` (`TLS` = handshake probe, no HTTP request).
+    pub method: String,
+    pub url: String,
+    pub request_summary: String,
+    pub response_summary: String,
+    pub reproduction_steps: Vec<String>,
+}
+
+/// One finding produced by an active test run, with its evidence.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct ActiveRunFinding {
+    pub finding_id: String,
+    pub rule_id: String,
+    pub title: String,
+    pub severity: Severity,
+    pub origin: Origin,
+    pub status: FindingStatus,
+    pub url: String,
+    pub evidence: ActiveEvidence,
+}
+
+/// Result of `run.get` and `run.stop`: the run record, the written
+/// authorization it ran under, and its evidenced findings.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct ActiveRunDetail {
+    pub run: ActiveRun,
+    pub authorization: Authorization,
+    pub findings: Vec<ActiveRunFinding>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+#[serde(deny_unknown_fields)]
+pub struct ActiveRunIdParams {
+    pub run_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+#[serde(deny_unknown_fields)]
+pub struct ActiveRunListParams {
+    pub session_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct ActiveRunListResult {
+    pub runs: Vec<ActiveRun>,
 }

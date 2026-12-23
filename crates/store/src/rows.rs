@@ -933,4 +933,246 @@ pub struct NewReportRow<'a> {
     pub created_at: &'a str,
 }
 
+// ---------------------------------------------------------------------------
+// authorizations / active_runs / active_test_requests / active_test_evidence
+// (#11/#12 authorized active testing)
+// ---------------------------------------------------------------------------
+
+pub const AUTHORIZATION_COLUMNS: &str = "id, workspace_id, targets_json, scope_hash, statement_version, \
+confirm_ownership, confirm_terms, accepted_by, accepted_at";
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct AuthorizationRow {
+    pub id: String,
+    pub workspace_id: String,
+    pub targets_json: String,
+    pub scope_hash: String,
+    pub statement_version: String,
+    pub confirm_ownership: bool,
+    pub confirm_terms: bool,
+    pub accepted_by: String,
+    pub accepted_at: String,
+}
+
+impl AuthorizationRow {
+    pub fn from_row(row: &Row<'_>) -> rusqlite::Result<Self> {
+        Ok(Self {
+            id: row.get("id")?,
+            workspace_id: row.get("workspace_id")?,
+            targets_json: row.get("targets_json")?,
+            scope_hash: row.get("scope_hash")?,
+            statement_version: row.get("statement_version")?,
+            confirm_ownership: row.get::<_, i64>("confirm_ownership")? != 0,
+            confirm_terms: row.get::<_, i64>("confirm_terms")? != 0,
+            accepted_by: row.get("accepted_by")?,
+            accepted_at: row.get("accepted_at")?,
+        })
+    }
+}
+
+pub struct NewAuthorizationRow<'a> {
+    pub id: &'a str,
+    pub workspace_id: &'a str,
+    pub targets_json: &'a str,
+    pub scope_hash: &'a str,
+    pub statement_version: &'a str,
+    pub accepted_by: &'a str,
+    pub accepted_at: &'a str,
+}
+
+pub const ACTIVE_RUN_COLUMNS: &str = "id, session_id, workspace_id, authorization_id, approval_id, scope_hash, \
+check_classes_json, budget_requests, rate_limit_per_sec, protected_paths_json, reflection_probes_json, status, \
+stop_reason, requests_sent, findings_count, last_request_summary, started_at, finished_at";
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ActiveRunRow {
+    pub id: String,
+    pub session_id: String,
+    pub workspace_id: String,
+    pub authorization_id: String,
+    pub approval_id: Option<String>,
+    pub scope_hash: String,
+    pub check_classes_json: String,
+    pub budget_requests: u32,
+    pub rate_limit_per_sec: u32,
+    pub protected_paths_json: String,
+    pub reflection_probes_json: String,
+    pub status: String,
+    pub stop_reason: Option<String>,
+    pub requests_sent: u32,
+    pub findings_count: u32,
+    pub last_request_summary: Option<String>,
+    pub started_at: String,
+    pub finished_at: Option<String>,
+}
+
+impl ActiveRunRow {
+    pub fn from_row(row: &Row<'_>) -> rusqlite::Result<Self> {
+        Ok(Self {
+            id: row.get("id")?,
+            session_id: row.get("session_id")?,
+            workspace_id: row.get("workspace_id")?,
+            authorization_id: row.get("authorization_id")?,
+            approval_id: row.get("approval_id")?,
+            scope_hash: row.get("scope_hash")?,
+            check_classes_json: row.get("check_classes_json")?,
+            budget_requests: row.get::<_, i64>("budget_requests")? as u32,
+            rate_limit_per_sec: row.get::<_, i64>("rate_limit_per_sec")? as u32,
+            protected_paths_json: row.get("protected_paths_json")?,
+            reflection_probes_json: row.get("reflection_probes_json")?,
+            status: row.get("status")?,
+            stop_reason: row.get("stop_reason")?,
+            requests_sent: row.get::<_, i64>("requests_sent")?.max(0) as u32,
+            findings_count: row.get::<_, i64>("findings_count")?.max(0) as u32,
+            last_request_summary: row.get("last_request_summary")?,
+            started_at: row.get("started_at")?,
+            finished_at: row.get("finished_at")?,
+        })
+    }
+}
+
+pub struct NewActiveRunRow<'a> {
+    pub id: &'a str,
+    pub session_id: &'a str,
+    pub workspace_id: &'a str,
+    pub authorization_id: &'a str,
+    pub approval_id: &'a str,
+    pub scope_hash: &'a str,
+    pub check_classes_json: &'a str,
+    pub budget_requests: u32,
+    pub rate_limit_per_sec: u32,
+    pub protected_paths_json: &'a str,
+    pub reflection_probes_json: &'a str,
+    pub started_at: &'a str,
+}
+
+pub const ACTIVE_REQUEST_COLUMNS: &str = "id, run_id, seq, check_class, method, url, host, request_summary_json, \
+response_summary_json, status_code, duration_ms, created_at";
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ActiveRequestRow {
+    pub id: String,
+    pub run_id: String,
+    pub seq: u32,
+    pub check_class: String,
+    pub method: String,
+    pub url: String,
+    pub host: String,
+    pub request_summary_json: String,
+    pub response_summary_json: Option<String>,
+    pub status_code: Option<i64>,
+    pub duration_ms: Option<i64>,
+    pub created_at: String,
+}
+
+impl ActiveRequestRow {
+    pub fn from_row(row: &Row<'_>) -> rusqlite::Result<Self> {
+        Ok(Self {
+            id: row.get("id")?,
+            run_id: row.get("run_id")?,
+            seq: row.get::<_, i64>("seq")? as u32,
+            check_class: row.get("check_class")?,
+            method: row.get("method")?,
+            url: row.get("url")?,
+            host: row.get("host")?,
+            request_summary_json: row.get("request_summary_json")?,
+            response_summary_json: row.get("response_summary_json")?,
+            status_code: row.get("status_code")?,
+            duration_ms: row.get("duration_ms")?,
+            created_at: row.get("created_at")?,
+        })
+    }
+}
+
+pub struct NewActiveRequestRow<'a> {
+    pub id: &'a str,
+    pub run_id: &'a str,
+    pub seq: u32,
+    pub check_class: &'a str,
+    pub method: &'a str,
+    pub url: &'a str,
+    pub host: &'a str,
+    pub request_summary_json: &'a str,
+    pub response_summary_json: Option<&'a str>,
+    pub status_code: Option<u16>,
+    pub duration_ms: Option<u64>,
+    pub created_at: &'a str,
+}
+
+pub const ACTIVE_EVIDENCE_COLUMNS: &str = "id, run_id, request_id, finding_id, check_class, summary, \
+reproduction_steps_json, created_at";
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ActiveEvidenceRow {
+    pub id: String,
+    pub run_id: String,
+    pub request_id: Option<String>,
+    pub finding_id: String,
+    pub check_class: String,
+    pub summary: String,
+    pub reproduction_steps_json: String,
+    pub created_at: String,
+}
+
+impl ActiveEvidenceRow {
+    pub fn from_row(row: &Row<'_>) -> rusqlite::Result<Self> {
+        Ok(Self {
+            id: row.get("id")?,
+            run_id: row.get("run_id")?,
+            request_id: row.get("request_id")?,
+            finding_id: row.get("finding_id")?,
+            check_class: row.get("check_class")?,
+            summary: row.get("summary")?,
+            reproduction_steps_json: row.get("reproduction_steps_json")?,
+            created_at: row.get("created_at")?,
+        })
+    }
+}
+
+pub struct NewActiveEvidenceRow<'a> {
+    pub id: &'a str,
+    pub run_id: &'a str,
+    pub request_id: Option<&'a str>,
+    pub finding_id: &'a str,
+    pub check_class: &'a str,
+    pub summary: &'a str,
+    pub reproduction_steps_json: &'a str,
+    pub created_at: &'a str,
+}
+
+/// Evidence joined with its request and finding — what an active-test finding
+/// needs to be shown (E-18/E-25) and reported.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ActiveEvidenceViewRow {
+    pub evidence_id: String,
+    pub run_id: String,
+    pub finding_id: String,
+    pub check_class: String,
+    pub summary: String,
+    pub reproduction_steps_json: String,
+    pub created_at: String,
+    pub method: Option<String>,
+    pub url: Option<String>,
+    pub request_summary_json: Option<String>,
+    pub response_summary_json: Option<String>,
+}
+
+impl ActiveEvidenceViewRow {
+    pub fn from_row(row: &Row<'_>) -> rusqlite::Result<Self> {
+        Ok(Self {
+            evidence_id: row.get("evidence_id")?,
+            run_id: row.get("run_id")?,
+            finding_id: row.get("finding_id")?,
+            check_class: row.get("check_class")?,
+            summary: row.get("summary")?,
+            reproduction_steps_json: row.get("reproduction_steps_json")?,
+            created_at: row.get("created_at")?,
+            method: row.get("method")?,
+            url: row.get("url")?,
+            request_summary_json: row.get("request_summary_json")?,
+            response_summary_json: row.get("response_summary_json")?,
+        })
+    }
+}
+
 

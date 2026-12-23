@@ -119,6 +119,18 @@ const MESSAGES: Record<string, string> = {
   AI_LOCAL_UNAVAILABLE:
     'Yerel model sunucusuna ulaşılamadı. Sunucunun çalıştığını kontrol edin.',
   AI_MODEL_NOT_FOUND: 'Seçilen model yerel sunucuda bulunamadı.',
+  /* --- round 6 (#11/#12 authorized active test) codes from crates/contract ErrorCode --- */
+  AUTHORIZATION_REQUIRED:
+    'Yazılı yetki onayı yok veya geçersiz. Önce kapsamı ve yazılı yetkiyi kaydedin; onaysız hiçbir istek gönderilmez.',
+  AUTHORIZATION_SCOPE_MISMATCH:
+    'Kapsam değişti; yazılı yetki onayı yenilenmeli. Kapsamı kaydedip yeniden onaylayın.',
+  ACTIVE_RUN_NOT_FOUND: 'Aktif test çalıştırması bulunamadı.',
+  ACTIVE_OUT_OF_SCOPE:
+    'Kapsam dışına yönlendirme engellendi; çalıştırma durduruldu ve kapsam dışı adrese istek gönderilmedi.',
+  ACTIVE_BUDGET_EXHAUSTED: 'İstek bütçesi doldu; çalıştırma tamamlandı ve yeni istek gönderilmedi.',
+  ACTIVE_STOPPED: 'Çalıştırma durduruldu; sonrasında yeni istek gönderilmedi.',
+  ACTIVE_NETWORK:
+    'İnternet bağlantısı yok; aktif test başlatılamadı. Bağlantınızı kontrol edip yeniden deneyin.',
 };
 
 const FALLBACK = 'Beklenmeyen bir hata oluştu. Yeniden deneyin.';

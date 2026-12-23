@@ -127,7 +127,7 @@ export function FindingReportScreen({ shell }: { shell: ShellData }) {
   );
 
   const sessionId = target?.sessionId ?? null;
-  const scanId = target?.scanId ?? null;
+  const scanId = target?.scanId && target.scanId !== '' ? target.scanId : null;
 
   // Close an in-flight flow when leaving the report screen.
   useEffect(

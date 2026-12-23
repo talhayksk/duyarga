@@ -1,0 +1,65 @@
+{
+  "round": 6,
+  "tickets": ["#11", "#12"],
+  "note": "Cross-layer contract fixture for round 6 (#11/#12 authorized active test). Request shapes the UI sends for scope/written authorization (authorization.get, authorization.save), per-run approval (run.prepare, approvals.decide, approvals.cancel), run lifecycle (run.get, run.list, run.stop). Placeholders: <WORKSPACE_ID>, <AUTHORIZATION_ID>, <APPROVAL_ID>, <RUN_ID>, <SESSION_ID>. Consumed by packages/ui/src/r6-cross-layer.test.tsx (FE emits these shapes against the BE-shaped MockTransport) and reusable for a QA cross-layer replay against the real core.",
+  "steps": [
+    {
+      "step": "authorization-get",
+      "method": "authorization.get",
+      "params": { "workspace_id": "<WORKSPACE_ID>" },
+      "expectKeys": ["authorization", "statement_version"]
+    },
+    {
+      "step": "authorization-save",
+      "method": "authorization.save",
+      "params": {
+        "targets": [{ "origin": "https://staging.siparis.anadolulojistik.com.tr", "path_prefix": "/" }],
+        "statement_version": "duyarga-active-terms-v1",
+        "confirm_ownership": true,
+        "confirm_terms": true
+      },
+      "expectKeys": ["id", "workspace_id", "targets", "scope_hash", "statement_version", "accepted_by", "accepted_at"]
+    },
+    {
+      "step": "run-prepare",
+      "method": "run.prepare",
+      "params": {
+        "authorization_id": "<AUTHORIZATION_ID>",
+        "check_classes": ["security_headers_config"],
+        "budget_requests": 200,
+        "rate_limit_per_sec": 5
+      },
+      "expectKeys": ["approval_id", "payload"]
+    },
+    {
+      "step": "approvals-decide-approve",
+      "method": "approvals.decide",
+      "params": { "approval_id": "<APPROVAL_ID>", "decision": "approve" },
+      "expectKeys": ["approval", "active_run_id"]
+    },
+    {
+      "step": "run-get",
+      "method": "run.get",
+      "params": { "run_id": "<RUN_ID>" },
+      "expectKeys": ["run", "authorization", "findings"]
+    },
+    {
+      "step": "run-list",
+      "method": "run.list",
+      "params": { "session_id": "<SESSION_ID>" },
+      "expectKeys": ["runs"]
+    },
+    {
+      "step": "run-stop",
+      "method": "run.stop",
+      "params": { "run_id": "<RUN_ID>" },
+      "expectKeys": ["run", "authorization", "findings"]
+    },
+    {
+      "step": "approvals-cancel",
+      "method": "approvals.cancel",
+      "params": { "approval_id": "<APPROVAL_ID>" },
+      "expectKeys": ["approval"]
+    }
+  ]
+}

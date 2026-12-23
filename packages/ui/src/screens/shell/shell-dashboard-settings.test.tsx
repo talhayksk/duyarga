@@ -196,11 +196,11 @@ describe('E-14 Güvenlik — pasif tarama sekmesi', () => {
     const tabs = screen.getAllByRole('tab');
     expect(tabs.map((t) => t.textContent)).toEqual([
       'Pasif tarama',
-      'Yetkili aktif test yakında',
+      'Yetkili aktif test',
       'Sürüm ve paketler yakında',
     ]);
     expect(tabs[0]).toHaveAttribute('aria-selected', 'true');
-    expect(tabs[1]).toHaveAttribute('aria-disabled', 'true');
+    expect(tabs[1]).not.toHaveAttribute('aria-disabled', 'true');
     expect(tabs[2]).toHaveAttribute('aria-disabled', 'true');
 
     expect(

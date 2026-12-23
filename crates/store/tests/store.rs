@@ -139,7 +139,7 @@ fn finding(
 #[test]
 fn open_configures_pragmas_and_records_migrations() {
     let (db, _dir) = open_db("pragmas");
-    assert_eq!(db.schema_version(), 6);
+    assert_eq!(db.schema_version(), 7);
     let conn = db.conn();
     let journal: String = conn
         .query_row("PRAGMA journal_mode", [], |r| r.get(0))
@@ -169,6 +169,7 @@ fn open_configures_pragmas_and_records_migrations() {
             (4, "decisions_ai_fixes".to_string(), NOW.to_string()),
             (5, "reports".to_string(), NOW.to_string()),
             (6, "ai_local_connections".to_string(), NOW.to_string()),
+            (7, "active_testing".to_string(), NOW.to_string()),
         ]
     );
 }
@@ -452,7 +453,7 @@ fn reopening_an_up_to_date_database_is_a_noop() {
         settings::set(&db.conn(), "telemetry_enabled", &serde_json::json!(false), NOW).unwrap();
     }
     let db = Database::open(&path, NOW2).unwrap();
-    assert_eq!(db.schema_version(), 6);
+    assert_eq!(db.schema_version(), 7);
     assert!(!dir.join("backups").exists(), "no backup when nothing is pending");
     let value = settings::get(&db.conn(), "telemetry_enabled").unwrap();
     assert_eq!(value, Some(serde_json::json!(false)));
@@ -469,7 +470,7 @@ fn pending_migration_takes_a_backup_first_and_prunes_old_ones() {
     }
     // Same database opened by the newer build -> pending migrations + backup.
     let db = Database::open(&path, NOW2).unwrap();
-    assert_eq!(db.schema_version(), 6);
+    assert_eq!(db.schema_version(), 7);
     let backups: Vec<PathBuf> = std::fs::read_dir(dir.join("backups"))
         .unwrap()
         .map(|e| e.unwrap().path())
@@ -1261,7 +1262,7 @@ fn migration_0006_preserves_ai_rows_fk_links_and_extends_the_provider_check() {
 
     // Upgrade to schema 6: migration 0006 rebuilds both tables with foreign keys off.
     let db = Database::open(&path, NOW2).unwrap();
-    assert_eq!(db.schema_version(), 6);
+    assert_eq!(db.schema_version(), 7);
     assert!(dir.join("backups").exists(), "pre-5 backup was taken");
     let mut backup_names: Vec<String> = std::fs::read_dir(dir.join("backups"))
         .unwrap()
@@ -1370,4 +1371,251 @@ fn migration_0006_preserves_ai_rows_fk_links_and_extends_the_provider_check() {
     };
     assert!(index_names.iter().any(|n| n == "idx_ai_calls_session"), "indexes: {index_names:?}");
     assert!(index_names.iter().any(|n| n == "idx_ai_calls_client_req"), "indexes: {index_names:?}");
+}
+
+#[test]
+fn migration_0007_adds_active_testing_tables_and_rebuilds_approvals_without_nulling_links() {
+    let dir = temp_dir("round6-migration-0007");
+    let path = dir.join("duyarga.db");
+
+    // Build a schema-6 database (migrations 1..=6, the state shipped before #11/#12).
+    {
+        let db = Database::open_with_migrations(&path, &MIGRATIONS[..6], NOW).unwrap();
+        assert_eq!(db.schema_version(), 6);
+        let conn = db.conn();
+        insert_workspace(&conn, "ws-7", "C:/work/r7");
+        insert_session(&conn, "sess-7", "ws-7");
+        insert_scan(&conn, "scan-7", "sess-7", "ws-7", NOW);
+        findings::insert_many(
+            &conn,
+            &[finding(
+                "f-7",
+                "sess-7",
+                "ws-7",
+                "scan-7",
+                Origin::Code,
+                Severity::High,
+                "fp-7",
+                Some("src/A.cs"),
+                None,
+            )],
+            NOW,
+        )
+        .unwrap();
+        duyarga_store::repos::approvals::insert(
+            &conn,
+            &NewApprovalRow {
+                id: "appr-7",
+                session_id: Some("sess-7"),
+                kind: "fix_apply",
+                subject_type: "fix",
+                subject_id: "fix-7",
+                payload_json: "{\"fix_id\":\"fix-7\"}",
+                payload_hash: "hash-7",
+                confirmations_json: None,
+                client_request_id: Some("cid-7"),
+                requested_at: NOW,
+            },
+        )
+        .unwrap();
+        duyarga_store::repos::fixes::insert(
+            &conn,
+            &NewFixRow {
+                id: "fix-7",
+                session_id: "sess-7",
+                finding_id: Some("f-7"),
+                origin: "ai_solve",
+                ai_call_id: None,
+                state: "proposed",
+                base_manifest_json: "[]",
+                files_json: "[]",
+                diff_json: "{}",
+                summary_added: 1,
+                summary_removed: 1,
+                guard_result: "ok",
+                touches_tests: false,
+                test_expectation_changed: false,
+                created_at: NOW,
+            },
+        )
+        .unwrap();
+        conn.execute("UPDATE fixes SET approval_id = 'appr-7' WHERE id = 'fix-7'", []).unwrap();
+        duyarga_store::repos::decisions::insert(
+            &conn,
+            &NewDecisionRow {
+                id: "dec-7",
+                finding_id: "f-7",
+                session_id: "sess-7",
+                option: "solve",
+                status_before: FindingStatus::Open,
+                status_after: FindingStatus::Open,
+                user_note: None,
+                own_proposal_text: None,
+                ai_call_id: None,
+                fix_id: Some("fix-7"),
+                approval_id: Some("appr-7"),
+                rescan_scan_id: None,
+                outcome: Some("not_applicable"),
+                is_bulk: false,
+                decided_by: "yerel kullanıcı",
+                decided_at: NOW,
+                client_request_id: None,
+            },
+        )
+        .unwrap();
+    }
+
+    // Upgrade to schema 7: migration 0007 rebuilds `approvals` with foreign keys off.
+    let db = Database::open(&path, NOW2).unwrap();
+    assert_eq!(db.schema_version(), 7);
+    let conn = db.conn();
+    let fk: i64 = conn.query_row("PRAGMA foreign_keys", [], |r| r.get(0)).unwrap();
+    assert_eq!(fk, 1, "foreign keys are re-enabled after the migration");
+
+    // The approval survived and both links into approvals were NOT nulled.
+    let approval = duyarga_store::repos::approvals::get(&conn, "appr-7").unwrap().expect("approval row preserved");
+    assert_eq!(approval.kind, "fix_apply");
+    assert_eq!(approval.status, "pending");
+    assert_eq!(approval.client_request_id.as_deref(), Some("cid-7"));
+    let fix = duyarga_store::repos::fixes::get(&conn, "fix-7").unwrap().unwrap();
+    assert_eq!(fix.approval_id.as_deref(), Some("appr-7"), "fixes.approval_id must survive the rebuild");
+    let decisions = duyarga_store::repos::decisions::for_finding(&conn, "f-7").unwrap();
+    assert_eq!(decisions[0].approval_id.as_deref(), Some("appr-7"), "finding_decisions.approval_id must survive");
+    let index_names: Vec<String> = {
+        let mut stmt = conn
+            .prepare("SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'approvals'")
+            .unwrap();
+        let rows = stmt.query_map([], |r| r.get(0)).unwrap();
+        rows.map(|r| r.unwrap()).collect()
+    };
+    assert!(index_names.iter().any(|n| n == "idx_approvals_session_status"), "indexes: {index_names:?}");
+
+    // The rebuilt CHECK accepts the new `active_run` kind (and keeps the architecture spelling).
+    let insert_approval = |id: &str, kind: &str| {
+        conn.execute(
+            "INSERT INTO approvals (id, session_id, kind, subject_type, subject_id, status, payload_json,
+                                    payload_hash, requested_at)
+             VALUES (?1, 'sess-7', ?2, 'active_run', ?1, 'pending', '{}', 'h', ?3)",
+            rusqlite::params![id, kind, NOW2],
+        )
+    };
+    insert_approval("appr-active", "active_run").unwrap();
+    insert_approval("appr-legacy", "active_test_run").unwrap();
+    assert!(insert_approval("appr-bogus", "bogus_kind").is_err(), "unknown approval kinds stay rejected");
+
+    // New tables exist.
+    for table in ["authorizations", "active_runs", "active_test_requests", "active_test_evidence"] {
+        let count: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = ?1",
+                rusqlite::params![table],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(count, 1, "table {table} exists");
+    }
+
+    // One authorization per workspace; scope_hash / accepted_by round-trip.
+    let auth = duyarga_store::repos::active::upsert_authorization(
+        &conn,
+        &NewAuthorizationRow {
+            id: "auth-7",
+            workspace_id: "ws-7",
+            targets_json: r#"[{"origin":"https://a.example","path_prefix":"/"}]"#,
+            scope_hash: "scope-1",
+            statement_version: "duyarga-active-terms-v1",
+            accepted_by: "yerel kullanıcı",
+            accepted_at: NOW2,
+        },
+    )
+    .unwrap();
+    assert_eq!(auth.id, "auth-7");
+    assert!(auth.confirm_ownership && auth.confirm_terms);
+    // Re-saving updates the single row in place (same id) and changes the hash.
+    let updated = duyarga_store::repos::active::upsert_authorization(
+        &conn,
+        &NewAuthorizationRow {
+            id: "auth-other-id",
+            workspace_id: "ws-7",
+            targets_json: r#"[{"origin":"https://b.example","path_prefix":"/app"}]"#,
+            scope_hash: "scope-2",
+            statement_version: "duyarga-active-terms-v1",
+            accepted_by: "yerel kullanıcı",
+            accepted_at: NOW2,
+        },
+    )
+    .unwrap();
+    assert_eq!(updated.id, "auth-7", "one row per workspace, updated in place");
+    assert_eq!(updated.scope_hash, "scope-2");
+    let auth_count: i64 = conn.query_row("SELECT COUNT(*) FROM authorizations", [], |r| r.get(0)).unwrap();
+    assert_eq!(auth_count, 1);
+    // The raw CHECK refuses unconfirmed rows.
+    assert!(conn
+        .execute(
+            "INSERT INTO authorizations (id, workspace_id, targets_json, scope_hash, statement_version,
+                                         confirm_ownership, confirm_terms, accepted_by, accepted_at)
+             VALUES ('a2', 'ws-2', '[]', 'h', 'v', 0, 1, 'x', ?1)",
+            rusqlite::params![NOW2],
+        )
+        .is_err());
+
+    // Check constraints of the new tables.
+    let insert_run = |id: &str, status: &str, budget: i64, rate: i64| {
+        conn.execute(
+            "INSERT INTO active_runs (id, session_id, workspace_id, authorization_id, approval_id, scope_hash,
+                                      check_classes_json, budget_requests, rate_limit_per_sec,
+                                      protected_paths_json, reflection_probes_json, status, started_at)
+             VALUES (?1, 'sess-7', 'ws-7', 'auth-7', 'appr-active', 'scope-2', '[]', ?3, ?4, '[]', '[]', ?2, ?5)",
+            rusqlite::params![id, status, budget, rate, NOW2],
+        )
+    };
+    insert_run("run-7", "running", 200, 5).unwrap();
+    insert_run("run-13", "completed", 1000, 20).unwrap();
+    assert!(insert_run("run-bad-budget", "running", 0, 5).is_err());
+    assert!(insert_run("run-bad-budget2", "running", 1001, 5).is_err());
+    assert!(insert_run("run-bad-rate", "running", 10, 21).is_err());
+    assert!(insert_run("run-bad-status", "interrupted", 10, 5).is_err());
+    // Restart recovery marks live-looking runs failed/interrupted (no auto resume).
+    let recovered = duyarga_store::repos::active::recover_running(&conn, NOW2).unwrap();
+    assert_eq!(recovered, 1);
+    let run = duyarga_store::repos::active::get_run(&conn, "run-7").unwrap().unwrap();
+    assert_eq!(run.status, "failed");
+    assert_eq!(run.stop_reason.as_deref(), Some("interrupted"));
+    assert!(run.finished_at.is_some());
+
+    conn.execute(
+        "INSERT INTO active_test_requests (id, run_id, seq, check_class, method, url, host,
+                                           request_summary_json, created_at)
+         VALUES ('req-7', 'run-7', 1, 'security_headers_config', 'GET', 'https://a.example/', 'a.example', '{}', ?1)",
+        rusqlite::params![NOW2],
+    )
+    .unwrap();
+    let bad_method = conn.execute(
+        "INSERT INTO active_test_requests (id, run_id, seq, check_class, method, url, host,
+                                           request_summary_json, created_at)
+         VALUES ('req-bad', 'run-7', 2, 'security_headers_config', 'POST', 'https://a.example/', 'a.example', '{}', ?1)",
+        rusqlite::params![NOW2],
+    );
+    assert!(bad_method.is_err(), "POST is not an allowed active-test method");
+    conn.execute(
+        "INSERT INTO active_test_evidence (id, run_id, request_id, finding_id, check_class, summary,
+                                           reproduction_steps_json, created_at)
+         VALUES ('ev-7', 'run-7', 'req-7', 'f-7', 'security_headers_config', 's', '[]', ?1)",
+        rusqlite::params![NOW2],
+    )
+    .unwrap();
+    assert!(conn
+        .execute(
+            "INSERT INTO active_test_evidence (id, run_id, request_id, finding_id, check_class, summary,
+                                               reproduction_steps_json, created_at)
+             VALUES ('ev-dup', 'run-7', 'req-7', 'f-7', 'security_headers_config', 's', '[]', ?1)",
+            rusqlite::params![NOW2],
+        )
+        .is_err(), "one evidence row per finding");
+    // Deleting the session cascades to active runs (and keeps the authorization record).
+    conn.execute("DELETE FROM sessions WHERE id = 'sess-7'", []).unwrap();
+    let runs_left: i64 = conn.query_row("SELECT COUNT(*) FROM active_runs", [], |r| r.get(0)).unwrap();
+    assert_eq!(runs_left, 0, "active_runs cascade with the session");
+    let auth_left: i64 = conn.query_row("SELECT COUNT(*) FROM authorizations", [], |r| r.get(0)).unwrap();
+    assert_eq!(auth_left, 1, "the written authorization record is preserved (gate decision #10)");
 }

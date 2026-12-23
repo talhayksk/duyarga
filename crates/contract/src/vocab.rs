@@ -196,6 +196,27 @@ string_enum!(CliAgentId {
     Gemini => "gemini",
 });
 
+// ---------------------------------------------------------------------------
+// #11/#12 authorized active testing vocabularies
+// ---------------------------------------------------------------------------
+
+// Closed, non-destructive control class catalog (v1.0; architecture A6).
+string_enum!(ActiveCheckClass {
+    SecurityHeadersConfig => "security_headers_config",
+    TlsBasics => "tls_basics",
+    AuthRequiredProbe => "auth_required_probe",
+    InputReflectionProbe => "input_reflection_probe",
+});
+
+// Lifecycle of one authorized active test run (`active_runs.status`).
+string_enum!(ActiveRunStatus {
+    Running => "running",
+    Completed => "completed",
+    Stopped => "stopped",
+    StoppedOutOfScope => "stopped_out_of_scope",
+    Failed => "failed",
+});
+
 impl AiProvider {
     pub fn display_name(self) -> &'static str {
         match self {

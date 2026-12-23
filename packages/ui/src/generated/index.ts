@@ -6,10 +6,12 @@
 export const CONTRACT_VERSION = 1;
 export const PRIVACY_TEXT_ID = 'privacy.v1';
 export const PRIVACY_TEXT_VERSION = '1.0';
+// Active-test written authorization statement version accepted by `authorization.save` (#11).
+export const ACTIVE_STATEMENT_VERSION = 'duyarga-active-terms-v1';
 
 // Event names emitted by the core on the Tauri event channel `duyarga://event`
 // as { name, payload }; payload types are ScanProgressEvent / ScanUpdatedEvent / FindingsUpdatedEvent / KbUpdatedEvent /
-// AiUpdatedEvent / FixUpdatedEvent.
+// AiUpdatedEvent / FixUpdatedEvent / ActiveProgressEvent / ActiveUpdatedEvent.
 export const EVENT_NAMES = {
   scanProgress: 'evt.scan.progress',
   scanUpdated: 'evt.scan.updated',
@@ -17,12 +19,30 @@ export const EVENT_NAMES = {
   kbUpdated: 'evt.kb.updated',
   aiUpdated: 'evt.ai.updated',
   fixUpdated: 'evt.fix.updated',
+  activeProgress: 'evt.active.progress',
+  activeUpdated: 'evt.active.updated',
 } as const;
 
 // Tauri command + event channel names used by the desktop shell (crates/app).
 export const TAURI_IPC_COMMAND = 'ipc';
 export const TAURI_EVENT_CHANNEL = 'duyarga://event';
 
+export type { ActiveCheckClass } from './ActiveCheckClass';
+export type { ActiveEvidence } from './ActiveEvidence';
+export type { ActiveProgressEvent } from './ActiveProgressEvent';
+export type { ActiveReflectionProbe } from './ActiveReflectionProbe';
+export type { ActiveRun } from './ActiveRun';
+export type { ActiveRunApprovalPayload } from './ActiveRunApprovalPayload';
+export type { ActiveRunDetail } from './ActiveRunDetail';
+export type { ActiveRunFinding } from './ActiveRunFinding';
+export type { ActiveRunIdParams } from './ActiveRunIdParams';
+export type { ActiveRunListParams } from './ActiveRunListParams';
+export type { ActiveRunListResult } from './ActiveRunListResult';
+export type { ActiveRunPrepareParams } from './ActiveRunPrepareParams';
+export type { ActiveRunPrepareResult } from './ActiveRunPrepareResult';
+export type { ActiveRunStatus } from './ActiveRunStatus';
+export type { ActiveTarget } from './ActiveTarget';
+export type { ActiveUpdatedEvent } from './ActiveUpdatedEvent';
 export type { AiCallDecision } from './AiCallDecision';
 export type { AiConnectCliParams } from './AiConnectCliParams';
 export type { AiConnectLocalParams } from './AiConnectLocalParams';
@@ -53,6 +73,10 @@ export type { ApprovalsDecideResult } from './ApprovalsDecideResult';
 export type { ApprovalsGetParams } from './ApprovalsGetParams';
 export type { ApprovalsListParams } from './ApprovalsListParams';
 export type { ApprovalsListResult } from './ApprovalsListResult';
+export type { Authorization } from './Authorization';
+export type { AuthorizationGetParams } from './AuthorizationGetParams';
+export type { AuthorizationGetResult } from './AuthorizationGetResult';
+export type { AuthorizationSaveParams } from './AuthorizationSaveParams';
 export type { CliAgentId } from './CliAgentId';
 export type { CliAgentInfo } from './CliAgentInfo';
 export type { ComposeUserEditResult } from './ComposeUserEditResult';

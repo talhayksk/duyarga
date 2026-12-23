@@ -60,6 +60,12 @@ pub struct SessionReportData {
     pub ai_calls: Vec<AiCallRow>,
     pub snapshots: Vec<SnapshotRow>,
     pub update_runs: Vec<UpdateRunRow>,
+    /// Active test runs of the session (#11/#12).
+    pub active_runs: Vec<ActiveRunRow>,
+    /// Current written authorization of the session's workspace (0..1 rows).
+    pub active_authorizations: Vec<AuthorizationRow>,
+    /// Evidenced active-test findings of the session (with their request).
+    pub active_evidence: Vec<ActiveEvidenceViewRow>,
 }
 
 fn query_rows<T>(
@@ -146,6 +152,12 @@ pub fn load_session_report(
         SnapshotRow::from_row,
     )?;
     let update_runs = kb::list_update_runs(conn, 200)?;
+    let active_runs = crate::repos::active::list_runs_for_session(conn, session_id)?;
+    let active_authorizations = match crate::repos::active::get_authorization(conn, &session.workspace_id)? {
+        Some(row) => vec![row],
+        None => Vec::new(),
+    };
+    let active_evidence = crate::repos::active::evidence_for_session(conn, session_id)?;
     Ok(Some(SessionReportData {
         session,
         workspace,
@@ -157,5 +169,8 @@ pub fn load_session_report(
         ai_calls,
         snapshots,
         update_runs,
+        active_runs,
+        active_authorizations,
+        active_evidence,
     }))
 }

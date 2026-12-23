@@ -2,10 +2,12 @@
 //! downloaded snapshot / installed rule packs), dispatches commands by method
 //! name and wraps results in the contract envelope.
 
+use crate::active_cmd::ActiveRuntime;
 use crate::kb_cmd::{load_effective_rule_packs, KbRuntime, KB_RUNTIME_KEY};
 use crate::mapping::*;
 use crate::settings;
 use chrono::{DateTime, Utc};
+use duyarga_active::CancellationToken;
 use duyarga_ai::cli::{CliExecutor, ProcessCliExecutor};
 use duyarga_ai::local::{EndpointProbe, ReqwestEndpointProbe, UnavailableEndpointProbe};
 use duyarga_ai::secret::KeyringSecretStore;
@@ -26,7 +28,10 @@ use duyarga_knowledge::seed::{parse_seed_rulepacks, KB_SEED_BYTES, KB_SEED_VERSI
 use duyarga_knowledge::signing::{default_trusted_keys, TrustedRuleKey};
 use duyarga_knowledge::update::read_active_pointer;
 use duyarga_scan::rules::RuleEngine;
-use duyarga_store::repos::{ai as ai_repo, approvals, consents, decisions, findings, kb as kb_repo, scans, sessions, settings as settings_repo, workspaces};
+use duyarga_store::repos::{
+    active as active_repo, ai as ai_repo, approvals, consents, decisions, findings, kb as kb_repo,
+    scans, sessions, settings as settings_repo, workspaces,
+};
 use duyarga_store::rows::*;
 use duyarga_store::{Database, StoreError, StoreErrorKind};
 use serde::de::DeserializeOwned;
@@ -215,7 +220,7 @@ fn seed_pack_sha256(pack_id: &str) -> String {
 }
 
 pub struct Engine {
-    pub(crate) db: Database,
+    pub(crate) db: Arc<Database>,
     /// Active knowledge-base reader (swapped after a successful update).
     pub(crate) kb: Mutex<Arc<Kb>>,
     /// Compiled rule engine for the active rule packs (swapped after a successful update).
@@ -237,6 +242,10 @@ pub struct Engine {
     pub(crate) kb_runtime: Mutex<KbRuntime>,
     /// AI secrets + transports (#07/#08, #33: local probe + CLI executor).
     pub(crate) ai_runtime: AiRuntime,
+    /// Active-testing transport/resolver/TLS/clock boundaries (#11/#12).
+    pub(crate) active_runtime: Arc<ActiveRuntime>,
+    /// Stop tokens of active runs executing in this process (shared with the run threads).
+    pub(crate) active_running: Arc<Mutex<HashMap<String, Arc<CancellationToken>>>>,
 }
 
 impl Engine {
@@ -263,6 +272,19 @@ impl Engine {
         sink: Arc<dyn EventSink>,
         config: EngineConfig,
         ai_runtime: AiRuntime,
+    ) -> Result<Engine, ApiError> {
+        Self::open_with_runtimes(data_dir, sink, config, ai_runtime, Arc::new(ActiveRuntime::production()))
+    }
+
+    /// Opens the engine with explicit AI and active-testing runtimes (tests
+    /// inject fakes for both; production uses `AiRuntime::production()` and
+    /// `ActiveRuntime::production()`).
+    pub fn open_with_runtimes(
+        data_dir: &Path,
+        sink: Arc<dyn EventSink>,
+        config: EngineConfig,
+        ai_runtime: AiRuntime,
+        active_runtime: Arc<ActiveRuntime>,
     ) -> Result<Engine, ApiError> {
         std::fs::create_dir_all(data_dir).map_err(|e| {
             ApiError::new(
@@ -332,7 +354,7 @@ impl Engine {
         let rules = RuleEngine::compile(&effective_packs);
 
         let now = now_utc();
-        let db = Database::open(&data_dir.join("duyarga.db"), &now).map_err(map_store_error)?;
+        let db = Arc::new(Database::open(&data_dir.join("duyarga.db"), &now).map_err(map_store_error)?);
 
         {
             let conn = db.conn();
@@ -410,6 +432,9 @@ impl Engine {
             kb_repo::recover_running_update_runs(&conn, &now).map_err(map_store_error)?;
             ai_repo::cancel_pending_on_restart(&conn, &now).map_err(map_store_error)?;
             approvals::invalidate_approved_on_restart(&conn, &now).map_err(map_store_error)?;
+            // Active runs left `running` by a crash never resume sending requests;
+            // they become `failed`/`interrupted` (requests sent and scope record stay).
+            active_repo::recover_running(&conn, &now).map_err(map_store_error)?;
         }
 
         // Update runtime state: an "updating" state left by a crash resets; any
@@ -448,6 +473,8 @@ impl Engine {
             update_lock: Mutex::new(()),
             kb_runtime: Mutex::new(runtime),
             ai_runtime,
+            active_runtime,
+            active_running: Arc::new(Mutex::new(HashMap::new())),
         })
     }
 
@@ -566,6 +593,12 @@ impl Engine {
             "fix.revert" => self.cmd_fix_revert(params),
             "reports.preview" => self.cmd_reports_preview(params),
             "reports.export" => self.cmd_reports_export(params),
+            "authorization.save" => self.cmd_authorization_save(params),
+            "authorization.get" => self.cmd_authorization_get(params),
+            "run.prepare" => self.cmd_run_prepare(params),
+            "run.get" => self.cmd_run_get(params),
+            "run.list" => self.cmd_run_list(params),
+            "run.stop" => self.cmd_run_stop(params),
             "approvals.list" => self.cmd_approvals_list(params),
             "approvals.get" => self.cmd_approvals_get(params),
             "approvals.decide" => self.cmd_approvals_decide(params),
@@ -960,7 +993,13 @@ impl Engine {
             .iter()
             .map(decision_row_to_record)
             .collect();
-        finding_row_to_detail(&row, history)
+        let mut detail = finding_row_to_detail(&row, history)?;
+        // Evidence of an active-test finding (#11/#12); absent for other origins.
+        detail.active_evidence = active_repo::evidence_for_finding(&conn, &row.id)
+            .map_err(map_store_error)?
+            .map(|view| crate::active_cmd::evidence_dto(&view))
+            .transpose()?;
+        Ok(detail)
     }
 
     fn cmd_findings_counts(&self, params: Value) -> Result<FindingsCounts, ApiError> {

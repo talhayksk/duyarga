@@ -1,6 +1,7 @@
 //! Repository modules. Every SQL statement in the product lives under
 //! `crates/store`; the core and the scanner call these functions.
 
+pub mod active;
 pub mod ai;
 pub mod approvals;
 pub mod consents;

@@ -135,6 +135,20 @@ pub enum ErrorCode {
     AiLocalUnavailable,
     /// The requested model is empty, too long or not in the endpoint's `/models` list.
     AiModelNotFound,
+    /// Active testing needs a written authorization record for the active workspace.
+    AuthorizationRequired,
+    /// Active testing authorization no longer matches the workspace scope/statement.
+    AuthorizationScopeMismatch,
+    /// A request would leave the authorized target scope (never sent).
+    ActiveOutOfScope,
+    /// The active run's request budget is exhausted (counted before every send).
+    ActiveBudgetExhausted,
+    /// The active run was stopped (by the user or runtime.stopAll).
+    ActiveStopped,
+    /// Active testing could not reach the target (DNS, connect, TLS transport error).
+    ActiveNetwork,
+    /// No active test run with the given id exists.
+    ActiveRunNotFound,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
@@ -255,6 +269,13 @@ impl ErrorCode {
             AiCliFailed => "AI_CLI_FAILED",
             AiLocalUnavailable => "AI_LOCAL_UNAVAILABLE",
             AiModelNotFound => "AI_MODEL_NOT_FOUND",
+            AuthorizationRequired => "AUTHORIZATION_REQUIRED",
+            AuthorizationScopeMismatch => "AUTHORIZATION_SCOPE_MISMATCH",
+            ActiveOutOfScope => "ACTIVE_OUT_OF_SCOPE",
+            ActiveBudgetExhausted => "ACTIVE_BUDGET_EXHAUSTED",
+            ActiveStopped => "ACTIVE_STOPPED",
+            ActiveNetwork => "ACTIVE_NETWORK",
+            ActiveRunNotFound => "ACTIVE_RUN_NOT_FOUND",
         }
     }
 }
