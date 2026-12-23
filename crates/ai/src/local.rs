@@ -8,7 +8,7 @@
 
 use crate::context::RenderedContext;
 use crate::error::{AiError, AiErrorKind};
-use crate::provider::{openai_body, validate_model};
+use crate::provider::{openai_body, validate_local_model};
 use crate::transport::{AiHttpRequest, MAX_RESPONSE_BYTES, REQUEST_TIMEOUT_SECS};
 use serde_json::Value;
 use std::io::Read;
@@ -117,7 +117,8 @@ pub fn build_local_request(
         // At call time a stored non-candidate address refuses with AI_LOCAL_UNAVAILABLE.
         return Err(local_unavailable(base_url));
     };
-    validate_model(model)?;
+    // Local model ids allow `/`, `@` and `+` (QA-R5-02); BYOK stays on `validate_model`.
+    validate_local_model(model)?;
     let url = format!("{}/chat/completions", endpoint.base_url);
     let body = openai_body(model, rendered);
     let body = serde_json::to_vec(&body)

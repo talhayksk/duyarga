@@ -5,7 +5,7 @@
 mod support;
 
 use duyarga_ai::context::{render_context, StoredContext};
-use duyarga_ai::provider::build_http_request;
+use duyarga_ai::provider::{build_http_request, openai_body};
 use duyarga_ai::transport::AiTransportErrorKind;
 use duyarga_contract::vocab::{AiProvider, CliAgentId};
 use duyarga_contract::ErrorCode;
@@ -360,4 +360,90 @@ fn local_flow_url_body_no_auth_deny_sends_nothing_timeout_maps_and_provider_is_s
     // No key existed anywhere in this flow.
     assert!(!data_dir_contains(&env.data_dir, OPENAI_KEY));
     assert!(!data_dir_contains(&env.data_dir, "Authorization"));
+}
+
+#[test]
+fn local_model_ids_with_slash_at_and_plus_connect_prepare_and_complete_the_fix_flow() {
+    let env = TestEnv::new("ai-flow-local-ids", Some("sample-dotnet"));
+    let (session_id, _) = setup_scanned(&env);
+    let finding_id = finding_by_rule(&env.engine, &session_id, "DUY-NET-001")["finding_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let original = original_bytes(&env);
+    const VLLM: &str = "http://127.0.0.1:8000/v1";
+    const SLASH_MODEL: &str = "meta-llama/Llama-3.1-8B-Instruct";
+    env.probe
+        .set_models(VLLM, &[SLASH_MODEL, "org/model@v2", "name+tag"]);
+
+    // QA-R5-02: typical vLLM / LM Studio ids connect AND prepare (was INVALID_PARAMS).
+    for model in [SLASH_MODEL, "org/model@v2", "name+tag"] {
+        let status = connect_local(&env, VLLM, model);
+        assert_eq!(status["connection_kind"], "local");
+        assert_eq!(status["model"], model);
+        let prepared = prepare_solve(&env.engine, &finding_id, None);
+        assert_eq!(prepared["connection_kind"], "local");
+        assert_eq!(prepared["provider_label"], "Yerel model — vLLM (veri cihazdan çıkmaz)");
+        assert_eq!(prepared["model"], model);
+        let call_id = prepared["ai_call_id"].as_str().unwrap().to_string();
+        let call = env.ai_call(&call_id);
+        assert_eq!(call.provider, "local:http://127.0.0.1:8000/v1");
+        assert_eq!(call.model, model);
+        assert_eq!(env.transport.request_count(), 0, "prepareAi never sends");
+        let denied = ok(env.engine.call(
+            "ai.decide",
+            json!({ "ai_call_id": call_id, "decision": "deny" }),
+        ));
+        assert_eq!(denied["status"], "denied");
+        assert_eq!(env.transport.request_count(), 0, "deny sends nothing");
+    }
+
+    // Full fix flow with the slash id: request body `model` equals the id verbatim.
+    ok(env.engine.call(
+        "ai.connectLocal",
+        json!({ "base_url": VLLM, "model": SLASH_MODEL }),
+    ));
+    let prepared = prepare_solve(&env.engine, &finding_id, None);
+    let call_id = prepared["ai_call_id"].as_str().unwrap().to_string();
+    let call = env.ai_call(&call_id);
+    let ctx: StoredContext = serde_json::from_str(&call.context_manifest_json).unwrap();
+    let rendered = render_context(&ctx).unwrap();
+    let expected_body = serde_json::to_vec(&openai_body(SLASH_MODEL, &rendered)).unwrap();
+    env.transport.push_text(good_fix_text());
+
+    let decided = ok(env.engine.call(
+        "ai.decide",
+        json!({ "ai_call_id": call_id, "decision": "approve" }),
+    ));
+    assert_eq!(decided["status"], "succeeded");
+    assert_eq!(decided["guard_result"], "ok");
+    let fix_id = decided["fix_id"].as_str().unwrap().to_string();
+    assert_eq!(env.transport.request_count(), 1);
+    let req = env.transport.last_request();
+    assert_eq!(req.url, "http://127.0.0.1:8000/v1/chat/completions");
+    let names: Vec<&str> = req.headers.iter().map(|(n, _)| n.as_str()).collect();
+    assert_eq!(names, vec!["Content-Type", "User-Agent"]);
+    let body: Value = serde_json::from_slice(&req.body).unwrap();
+    assert_eq!(body["model"], SLASH_MODEL);
+    assert_eq!(req.body, expected_body, "same openai_body as BYOK, model id verbatim");
+    assert_eq!(env.ai_call(&call_id).model, SLASH_MODEL);
+    assert_eq!(fs::read(env.workspace.join(SERVICE_FILE)).unwrap(), original);
+
+    // Apply -> rescan verified -> revert restores the original bytes.
+    let prepared_apply = ok(env.engine.call("fix.prepareApply", json!({ "fix_id": fix_id })));
+    let approval_id = prepared_apply["approval_id"].as_str().unwrap().to_string();
+    let decided_approval = ok(env.engine.call(
+        "approvals.decide",
+        json!({ "approval_id": approval_id, "decision": "approve" }),
+    ));
+    assert_eq!(decided_approval["approval"]["status"], "executed");
+    assert_eq!(decided_approval["approval"]["result"]["rescan_outcome"], "verified");
+    assert_eq!(decided_approval["approval"]["result"]["finding_status"], "verified");
+    let after = fs::read_to_string(env.workspace.join(SERVICE_FILE)).unwrap();
+    assert!(!after.contains("BinaryFormatter"));
+    assert!(after.contains("System.Text.Json.JsonSerializer.Deserialize"));
+    let reverted = ok(env.engine.call("fix.revert", json!({ "fix_id": fix_id })));
+    assert_eq!(reverted["state"], "reverted");
+    assert_eq!(fs::read(env.workspace.join(SERVICE_FILE)).unwrap(), original);
+    assert_eq!(env.cli.run_count(), 0, "the CLI is never involved");
 }

@@ -40,23 +40,39 @@ pub fn catalog() -> Vec<ProviderSpec> {
         .collect()
 }
 
-pub fn validate_model(model: &str) -> Result<(), AiError> {
+fn check_model_chars(model: &str, allow_local_chars: bool) -> Result<(), AiError> {
     if model.is_empty() || model.len() > MAX_MODEL_LEN {
         return Err(AiError::new(
             AiErrorKind::Validation,
             "model must be between 1 and 200 characters",
         ));
     }
-    if !model
-        .chars()
-        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | ':'))
-    {
+    if !model.chars().all(|c| {
+        c.is_ascii_alphanumeric()
+            || matches!(c, '.' | '_' | '-' | ':')
+            || (allow_local_chars && matches!(c, '/' | '@' | '+'))
+    }) {
         return Err(AiError::new(
             AiErrorKind::Validation,
             "model contains unsupported characters",
         ));
     }
     Ok(())
+}
+
+/// BYOK model id validation: 1..=200 chars, ASCII alphanumeric or `. _ - :`.
+pub fn validate_model(model: &str) -> Result<(), AiError> {
+    check_model_chars(model, false)
+}
+
+/// Local (OpenAI-compatible loopback) model id validation (#33, QA-R5-02):
+/// same as [`validate_model`] plus `/`, `@` and `+`, because vLLM
+/// (`meta-llama/Llama-3.1-8B-Instruct`), LM Studio (`org/model`) and other
+/// local servers use ids that contain them. Whitespace, control characters,
+/// quotes and backslashes stay rejected (allowlist). Deliberate deviation from
+/// architecture §12.4 ("`validate_model` aynen"); BYOK stays strict.
+pub fn validate_local_model(model: &str) -> Result<(), AiError> {
+    check_model_chars(model, true)
 }
 
 /// Extracts the lowercase host from an `https://host[:port]/...` URL.

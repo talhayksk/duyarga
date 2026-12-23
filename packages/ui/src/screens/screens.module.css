@@ -1490,27 +1490,58 @@
 @media (max-width: 479px) {
   .discoverHead {
     flex-direction: column;
+    flex-wrap: nowrap;
     align-items: stretch;
   }
 
+  /* QA-R5-01: column rows must not keep the base `flex-wrap: wrap`; otherwise
+     the note (base `flex-basis: 100%`) wraps into an implicit second column
+     and pushes the local-endpoint row past a 320 px viewport. */
   .discoverRow {
     flex-direction: column;
+    flex-wrap: nowrap;
     align-items: stretch;
+  }
+
+  /* Column direction turns the base `flex: 1 1 12rem` into a height basis;
+     reset it and let every direct row block fill the card width. */
+  .discoverInfo {
+    flex: 0 0 auto;
+    width: 100%;
+    max-width: 100%;
+    min-width: 0;
   }
 
   .discoverControls {
+    flex: 0 0 auto;
     flex-direction: column;
+    flex-wrap: nowrap;
     align-items: stretch;
+    width: 100%;
+    max-width: 100%;
+    min-width: 0;
   }
 
   .discoverModelField,
   .discoverControls .discoverButton,
   .discoverHead .discoverButton,
   .discoverRow > .discoverButton {
+    flex: 0 0 auto;
     width: 100%;
+    max-width: 100%;
+    min-width: 0;
+  }
+
+  .discoverRowNote {
+    flex-basis: auto;
+    width: 100%;
+    max-width: 100%;
+    min-width: 0;
+    overflow-wrap: anywhere;
   }
 
   .connectedChip {
     align-self: flex-start;
+    max-width: 100%;
   }
 }

@@ -8,7 +8,7 @@ use duyarga_ai::local::{
     build_local_request, is_allowed_loopback_url, normalize_models, parse_models_body,
     probe_endpoint, validate_local_base_url, EndpointProbe, LOCAL_ENDPOINTS,
 };
-use duyarga_ai::provider::build_http_request;
+use duyarga_ai::provider::{build_http_request, openai_body, validate_local_model, validate_model};
 use duyarga_ai::transport::{AiHttpRequest, AiTransport, AiTransportErrorKind, HttpAiTransport};
 use duyarga_ai::RenderedContext;
 use duyarga_contract::vocab::AiProvider;
@@ -105,6 +105,61 @@ fn build_local_request_posts_chat_completions_without_auth_and_same_body_as_open
     // Model validation is the same as BYOK.
     let err = build_local_request("http://127.0.0.1:11434/v1", "bad model", &rendered).unwrap_err();
     assert_eq!(err.kind, AiErrorKind::Validation);
+}
+
+#[test]
+fn local_model_ids_allow_slash_at_and_plus_while_byok_stays_strict() {
+    // Typical local ids: vLLM `meta-llama/...`, LM Studio `org/model`, tags.
+    let mut valid: Vec<String> = vec![
+        "meta-llama/Llama-3.1-8B-Instruct".into(),
+        "org/model@v2".into(),
+        "name+tag".into(),
+        "org/model-v1:latest".into(),
+        "llama3.2".into(),
+    ];
+    valid.push("a".repeat(200));
+    for id in &valid {
+        validate_local_model(id).unwrap_or_else(|e| panic!("local model {id:?} must be accepted: {e}"));
+    }
+
+    // Invalid for local ids too: empty, too long, whitespace, control chars, quotes, backslash.
+    let mut invalid: Vec<String> = vec![
+        "".into(),
+        "bad model".into(),
+        "org/model with space".into(),
+        "bad\tmodel".into(),
+        "bad\nmodel".into(),
+        "bad\u{0007}model".into(),
+        "bad\"model".into(),
+        "bad'model".into(),
+        "bad\\model".into(),
+    ];
+    invalid.push("a".repeat(201));
+    for id in &invalid {
+        let err = validate_local_model(id).unwrap_err();
+        assert_eq!(err.kind, AiErrorKind::Validation, "local model {id:?} must be rejected");
+    }
+
+    // BYOK validation is unchanged: `/`, `@`, `+` stay rejected there.
+    for id in ["meta-llama/Llama-3.1-8B-Instruct", "org/model@v2", "name+tag"] {
+        let err = validate_model(id).unwrap_err();
+        assert_eq!(err.kind, AiErrorKind::Validation, "BYOK model {id:?} must stay rejected");
+    }
+    validate_model("gpt-4o-mini").unwrap();
+
+    // build_local_request accepts the local ids and keeps them verbatim in the body `model`.
+    let rendered = rendered();
+    for id in ["meta-llama/Llama-3.1-8B-Instruct", "org/model@v2", "name+tag"] {
+        let req = build_local_request("http://127.0.0.1:8000/v1", id, &rendered).unwrap();
+        assert_eq!(req.url, "http://127.0.0.1:8000/v1/chat/completions");
+        let body: Value = serde_json::from_slice(&req.body).unwrap();
+        assert_eq!(body["model"], id);
+        assert_eq!(req.body, serde_json::to_vec(&openai_body(id, &rendered)).unwrap());
+    }
+    for id in ["bad model", "bad\"model", "bad\\model", ""] {
+        let err = build_local_request("http://127.0.0.1:8000/v1", id, &rendered).unwrap_err();
+        assert_eq!(err.kind, AiErrorKind::Validation, "model {id:?}");
+    }
 }
 
 #[test]
