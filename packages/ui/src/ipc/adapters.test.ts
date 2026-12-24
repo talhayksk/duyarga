@@ -1111,12 +1111,13 @@ describe('round 3 adapters (#06 decisions, #07 AI key/context, #08 fix/diff)', (
   it('maps evt.ai.updated and evt.fix.updated payloads leniently', () => {
     expect(
       toAiUpdatedEvent({ ai_call_id: 'ai-1', status: 'succeeded', fix_id: 'fix-1' }),
-    ).toEqual({ aiCallId: 'ai-1', status: 'succeeded', fixId: 'fix-1' });
+    ).toEqual({ aiCallId: 'ai-1', status: 'succeeded', fixId: 'fix-1', generatedTestId: null });
     // Connection-level events carry no ai_call_id.
     expect(toAiUpdatedEvent({ status: 'disconnected' })).toEqual({
       aiCallId: null,
       status: 'disconnected',
       fixId: null,
+      generatedTestId: null,
     });
     expect(toAiUpdatedEvent({ ai_call_id: 'ai-1' })).toBeNull();
     expect(toAiUpdatedEvent(null)).toBeNull();
@@ -1279,6 +1280,8 @@ describe('round 3 adapters (#06 decisions, #07 AI key/context, #08 fix/diff)', (
       rescanScanId: 'scan-9',
       rescanOutcome: 'verified',
       findingStatus: 'verified',
+      generatedTestId: null,
+      testRunId: null,
     });
     expect(
       toApprovalDecisionView({

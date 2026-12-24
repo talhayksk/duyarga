@@ -23,7 +23,8 @@ use duyarga_contract::vocab::{FindingStatus, FixPrepareMode};
 use duyarga_fix::{parse_proposal, prepare_patch, FixErrorKind, StructuredEdit, StructuredProposal};
 use duyarga_store::db::immediate_transaction;
 use duyarga_store::repos::{
-    ai as ai_repo, approvals, decisions, findings, fixes as fixes_repo, snapshots, workspaces,
+    ai as ai_repo, approvals, decisions, findings, fixes as fixes_repo, snapshots, tests as tests_repo,
+    workspaces,
 };
 use duyarga_store::rows::{
     AiCallRow, FindingRow, FixRow, NewApprovalRow, NewDecisionRow, NewFixRow,
@@ -158,6 +159,10 @@ pub(crate) fn fix_row_to_detail(row: &FixRow) -> Result<FixDetail, ApiError> {
         .get("own_proposal_text")
         .and_then(|s| s.as_str())
         .map(|s| s.to_string());
+    let root_cause = row
+        .root_cause
+        .clone()
+        .or_else(|| diff.get("root_cause").and_then(|s| s.as_str()).map(|s| s.to_string()));
     Ok(FixDetail {
         fix_id: row.id.clone(),
         session_id: row.session_id.clone(),
@@ -182,6 +187,11 @@ pub(crate) fn fix_row_to_detail(row: &FixRow) -> Result<FixDetail, ApiError> {
         reverted_at: row.reverted_at.clone(),
         invalidated_reason: row.invalidated_reason.clone(),
         own_proposal_text,
+        root_cause,
+        test_result_id: row.test_result_id.clone(),
+        rerun_run_id: row.rerun_run_id.clone(),
+        rerun_outcome: row.rerun_outcome.clone(),
+        rerun_note: row.rerun_note.clone(),
     })
 }
 
@@ -409,6 +419,7 @@ pub(crate) fn finish_fix_ai_call(
                     id: &fix_id,
                     session_id: &finding.session_id,
                     finding_id: Some(&finding.id),
+                    test_result_id: None,
                     origin,
                     ai_call_id: Some(&call.id),
                     state: "proposed",
@@ -421,6 +432,7 @@ pub(crate) fn finish_fix_ai_call(
                     touches_tests: guard.touches_tests,
                     test_expectation_changed: guard.test_expectation_changed,
                     created_at: finished,
+                    root_cause: None,
                 },
             )?;
             ai_repo::mark_succeeded(tx, &call.id, finished, http_status, Some(response_sha256))?;
@@ -455,6 +467,7 @@ pub(crate) fn finish_fix_ai_call(
         fix_id: Some(fix_id),
         guard_result: Some(guard_result),
         summary: Some(patch.summary),
+        generated_test_id: None,
     })
 }
 
@@ -782,19 +795,36 @@ impl Engine {
                 json!({ "fix_id": fix.id, "guard_result": fix.guard_result }),
             ));
         }
-        let finding_id = fix
-            .finding_id
-            .clone()
-            .ok_or_else(|| ApiError::internal("fix has no finding_id"))?;
-        let (finding, workspace) = {
-            let conn = self.db.conn();
-            let finding = findings::get(&conn, &finding_id)
-                .map_err(map_store_error)?
-                .ok_or_else(|| crate::engine::finding_not_found(&finding_id))?;
-            let workspace = workspaces::get(&conn, &finding.workspace_id)
-                .map_err(map_store_error)?
-                .ok_or_else(|| fix_not_applicable(&finding_id, "workspace_missing"))?;
-            (finding, workspace)
+        let is_test_fix = fix.origin == "ai_test_fix"
+            || (fix.finding_id.is_none() && fix.test_result_id.is_some());
+        let (finding, test_result, workspace) = if is_test_fix {
+            let test_result_id = fix
+                .test_result_id
+                .clone()
+                .ok_or_else(|| ApiError::internal("test fix has no test_result_id"))?;
+            let test_result = {
+                let conn = self.db.conn();
+                tests_repo::get_result(&conn, &test_result_id).map_err(map_store_error)?
+            }
+            .ok_or_else(|| crate::test_fix_cmd::test_result_not_found(&test_result_id))?;
+            let (_session, workspace) = crate::test_fix_cmd::load_session_workspace(self, &fix.session_id)?;
+            (None, Some(test_result), workspace)
+        } else {
+            let finding_id = fix
+                .finding_id
+                .clone()
+                .ok_or_else(|| ApiError::internal("fix has no finding_id"))?;
+            let (finding, workspace) = {
+                let conn = self.db.conn();
+                let finding = findings::get(&conn, &finding_id)
+                    .map_err(map_store_error)?
+                    .ok_or_else(|| crate::engine::finding_not_found(&finding_id))?;
+                let workspace = workspaces::get(&conn, &finding.workspace_id)
+                    .map_err(map_store_error)?
+                    .ok_or_else(|| fix_not_applicable(&finding_id, "workspace_missing"))?;
+                (finding, workspace)
+            };
+            (Some(finding), None, workspace)
         };
         let root = Path::new(&workspace.path);
         let base_manifest: Vec<FixBaseFile> = serde_json::from_str(&fix.base_manifest_json)
@@ -836,13 +866,6 @@ impl Engine {
             "kind": "fix_apply",
             "fix_id": fix.id,
             "session_id": fix.session_id,
-            "finding": {
-                "finding_id": finding.id,
-                "rule_id": finding.rule_id,
-                "title": finding.title,
-                "severity": finding.severity.as_str(),
-                "location": serde_json::from_str::<Value>(&finding.location_json).unwrap_or(Value::Null),
-            },
             "summary": detail.summary,
             "files": detail.files,
             "summary_added": detail.summary_added,
@@ -853,6 +876,32 @@ impl Engine {
             "base_manifest": base_manifest,
             "reversibility": "Geri alınabilir: uygulamadan önce geri dönüş noktası oluşturulur; tek işlemle geri alabilirsiniz.",
         });
+        if let Some(finding) = &finding {
+            payload["finding"] = json!({
+                "finding_id": finding.id,
+                "rule_id": finding.rule_id,
+                "title": finding.title,
+                "severity": finding.severity.as_str(),
+                "location": serde_json::from_str::<Value>(&finding.location_json).unwrap_or(Value::Null),
+            });
+        }
+        if let Some(result) = &test_result {
+            payload["origin"] = json!(fix.origin);
+            payload["test_fix"] = json!({
+                "test_result_id": result.id,
+                "run_id": result.run_id,
+                "test_key": result.test_key,
+                "test_name": result.name,
+                "failure_message": result.failure_message,
+                "location_file": result.location_file,
+                "location_line": result.location_line,
+                "rerun": "only_related_test",
+            });
+            payload["test_expectation_changed"] = json!(fix.test_expectation_changed);
+            if let Some(root_cause) = &detail.root_cause {
+                payload["root_cause"] = json!(root_cause);
+            }
+        }
         // #09: carry the user's own-proposal instruction into the approval/E-20 payload
         // when present (additive; omitted for fixes without own-proposal text).
         if let Some(text) = fix_own_proposal_text(&fix) {
@@ -937,14 +986,21 @@ impl Engine {
             }
             None => None,
         };
-        let Some(finding) = finding else {
+        let is_test_fix = fix.origin == "ai_test_fix"
+            || (fix.finding_id.is_none() && fix.test_result_id.is_some());
+        let workspace = if let Some(finding) = &finding {
+            let conn = self.db.conn();
+            workspaces::get(&conn, &finding.workspace_id)
+                .map_err(map_store_error)?
+                .ok_or_else(|| ApiError::internal("workspace of the fix is missing"))?
+        } else if is_test_fix {
+            // Test fixes have no finding; the workspace comes from the session (#16).
+            let (_session, workspace) =
+                crate::test_fix_cmd::load_session_workspace(self, &fix.session_id)?;
+            workspace
+        } else {
             return Err(ApiError::internal("applied fix has no finding"));
         };
-        let workspace = {
-            let conn = self.db.conn();
-            workspaces::get(&conn, &finding.workspace_id).map_err(map_store_error)?
-        }
-        .ok_or_else(|| ApiError::internal("workspace of the fix is missing"))?;
         let root = Path::new(&workspace.path);
         let manifest: Vec<duyarga_wsops::ManifestEntry> = serde_json::from_str(&snapshot.manifest_json)
             .map_err(|e| ApiError::internal(format!("snapshots.manifest_json invalid: {e}")))?;
@@ -973,29 +1029,33 @@ impl Engine {
             immediate_transaction(&mut conn, |tx| {
                 snapshots::mark_restored(tx, &snapshot_id, &now)?;
                 fixes_repo::mark_reverted(tx, &fix.id, &now)?;
-                findings::reopen(tx, &finding.id, &now)?;
-                decisions::insert(
-                    tx,
-                    &NewDecisionRow {
-                        id: &new_id(),
-                        finding_id: &finding.id,
-                        session_id: &finding.session_id,
-                        option: decision_option,
-                        status_before: finding.status,
-                        status_after: FindingStatus::Open,
-                        user_note: None,
-                        own_proposal_text: own_text.as_deref(),
-                        ai_call_id: fix.ai_call_id.as_deref(),
-                        fix_id: Some(&fix.id),
-                        approval_id: fix.approval_id.as_deref(),
-                        rescan_scan_id: fix.rescan_scan_id.as_deref(),
-                        outcome: Some("reverted"),
-                        is_bulk: false,
-                        decided_by: LOCAL_USER,
-                        decided_at: &now,
-                        client_request_id: None,
-                    },
-                )?;
+                // Finding fixes reopen the finding and record the decision history;
+                // test fixes (#16) have no finding (record lives in fixes + report).
+                if let Some(finding) = &finding {
+                    findings::reopen(tx, &finding.id, &now)?;
+                    decisions::insert(
+                        tx,
+                        &NewDecisionRow {
+                            id: &new_id(),
+                            finding_id: &finding.id,
+                            session_id: &finding.session_id,
+                            option: decision_option,
+                            status_before: finding.status,
+                            status_after: FindingStatus::Open,
+                            user_note: None,
+                            own_proposal_text: own_text.as_deref(),
+                            ai_call_id: fix.ai_call_id.as_deref(),
+                            fix_id: Some(&fix.id),
+                            approval_id: fix.approval_id.as_deref(),
+                            rescan_scan_id: fix.rescan_scan_id.as_deref(),
+                            outcome: Some("reverted"),
+                            is_bulk: false,
+                            decided_by: LOCAL_USER,
+                            decided_at: &now,
+                            client_request_id: None,
+                        },
+                    )?;
+                }
                 Ok(())
             })
             .map_err(map_write_error)?;
@@ -1005,9 +1065,11 @@ impl Engine {
             state: "reverted".to_string(),
             rescan_outcome: fix.rescan_outcome.clone(),
         }));
-        self.emit(Event::FindingsUpdated(FindingsUpdatedEvent {
-            session_id: finding.session_id.clone(),
-        }));
+        if let Some(finding) = &finding {
+            self.emit(Event::FindingsUpdated(FindingsUpdatedEvent {
+                session_id: finding.session_id.clone(),
+            }));
+        }
         let updated = {
             let conn = self.db.conn();
             fixes_repo::get(&conn, &fix.id).map_err(map_store_error)?
@@ -1032,10 +1094,13 @@ impl Engine {
         if fix.state != "proposed" {
             return Err(fix_invalid_state(&fix, "compose_user_edit"));
         }
-        let finding_id = fix
-            .finding_id
-            .clone()
-            .ok_or_else(|| ApiError::internal("fix has no finding_id"))?;
+        let finding_id = fix.finding_id.clone().ok_or_else(|| {
+            ApiError::with_details(
+                ErrorCode::FixNotApplicable,
+                "Manual editing is not available for test fixes.",
+                json!({ "fix_id": fix.id, "reason": "test_fix_no_manual_edit" }),
+            )
+        })?;
         let (_finding, workspace) = {
             let conn = self.db.conn();
             let finding = findings::get(&conn, &finding_id)
@@ -1319,6 +1384,7 @@ impl Engine {
                         id: &fix_id,
                         session_id: &finding.session_id,
                         finding_id: Some(&finding.id),
+                        test_result_id: None,
                         origin: "user_edited",
                         ai_call_id: None,
                         state: "proposed",
@@ -1331,6 +1397,7 @@ impl Engine {
                         touches_tests: guard.touches_tests,
                         test_expectation_changed: guard.test_expectation_changed,
                         created_at: &now,
+                        root_cause: None,
                     },
                 )?;
                 Ok(())

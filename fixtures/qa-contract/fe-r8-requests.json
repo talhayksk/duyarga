@@ -1,0 +1,93 @@
+{
+  "round": 8,
+  "tickets": ["#14", "#16"],
+  "note": "Cross-layer contract fixture for round 8 (#14 .NET AI test generation, #16 failed-test AI explanation/fix). Request shapes the UI sends for generation prepare (E-13), AI decisions, generated proposal reload + write approval (E-32), approvals.decide (test_write), tests.get (generated run + fix rerun), failed-test fix prepareAi, fix.get/prepareApply/revert and approvals.decide (fix_apply). Placeholders: <AI_CALL_ID>, <GENERATED_TEST_ID>, <APPROVAL_ID>, <RUN_ID>, <TEST_RESULT_ID>, <FIX_ID>, <CLIENT_REQUEST_ID>. Consumed by packages/ui/src/r8-cross-layer.test.tsx (FE emits these shapes against the BE-shaped MockTransport) and reusable for a QA cross-layer replay against the real core. FE sends client_request_id as test-write-<approval_id> / test-fix-<approval_id>; the fixture normalizes it to <CLIENT_REQUEST_ID>.",
+  "steps": [
+    {
+      "step": "tests-generate-prepare",
+      "method": "tests.generate.prepare",
+      "params": {
+        "target": "dotnet",
+        "selection": {
+          "endpoints": [{ "method": "POST", "path": "/api/siparisler" }],
+          "test_env_url": "http://localhost:5000"
+        }
+      },
+      "expectKeys": ["ai_call_id", "provider", "connection_kind", "provider_label", "items", "not_sent", "status"]
+    },
+    {
+      "step": "generate-decide",
+      "method": "ai.decide",
+      "params": { "ai_call_id": "<AI_CALL_ID>", "decision": "approve" },
+      "expectKeys": ["ai_call_id", "status", "decision", "generated_test_id"]
+    },
+    {
+      "step": "tests-generate-get",
+      "method": "tests.generate.get",
+      "params": { "generated_test_id": "<GENERATED_TEST_ID>" },
+      "expectKeys": ["id", "session_id", "target", "selection", "files", "state", "approval_id", "run_id"]
+    },
+    {
+      "step": "tests-generate-prepare-write",
+      "method": "tests.generate.prepareWrite",
+      "params": { "generated_test_id": "<GENERATED_TEST_ID>" },
+      "expectKeys": ["approval_id", "payload_hash", "payload"]
+    },
+    {
+      "step": "approvals-test-write",
+      "method": "approvals.decide",
+      "params": {
+        "approval_id": "<APPROVAL_ID>",
+        "decision": "approve",
+        "client_request_id": "<CLIENT_REQUEST_ID>"
+      },
+      "expectKeys": ["approval", "generated_test_id", "test_run_id"]
+    },
+    {
+      "step": "tests-get",
+      "method": "tests.get",
+      "params": { "run_id": "<RUN_ID>" },
+      "expectKeys": ["run", "results"]
+    },
+    {
+      "step": "tests-fix-prepare-ai",
+      "method": "tests.fix.prepareAi",
+      "params": { "test_result_id": "<TEST_RESULT_ID>" },
+      "expectKeys": ["ai_call_id", "test_result_id", "connection_kind", "provider_label", "items", "not_sent", "status"]
+    },
+    {
+      "step": "test-fix-decide",
+      "method": "ai.decide",
+      "params": { "ai_call_id": "<AI_CALL_ID>", "decision": "approve" },
+      "expectKeys": ["ai_call_id", "status", "decision", "fix_id", "guard_result"]
+    },
+    {
+      "step": "fix-get",
+      "method": "fix.get",
+      "params": { "fix_id": "<FIX_ID>" },
+      "expectKeys": ["fix_id", "origin", "state", "root_cause", "test_result_id", "files", "guard_result", "rerun_run_id", "rerun_outcome"]
+    },
+    {
+      "step": "fix-prepare-apply",
+      "method": "fix.prepareApply",
+      "params": { "fix_id": "<FIX_ID>" },
+      "expectKeys": ["approval_id", "fix_id", "payload_hash", "payload", "requires_confirmations"]
+    },
+    {
+      "step": "approvals-test-fix",
+      "method": "approvals.decide",
+      "params": {
+        "approval_id": "<APPROVAL_ID>",
+        "decision": "approve",
+        "client_request_id": "<CLIENT_REQUEST_ID>"
+      },
+      "expectKeys": ["approval", "test_run_id"]
+    },
+    {
+      "step": "fix-revert",
+      "method": "fix.revert",
+      "params": { "fix_id": "<FIX_ID>" },
+      "expectKeys": ["fix_id", "state", "reverted_at"]
+    }
+  ]
+}

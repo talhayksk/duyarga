@@ -23,6 +23,7 @@ use std::path::Path;
 
 pub const MAX_EDITS: usize = 32;
 pub const MAX_SUMMARY_CHARS: usize = 2000;
+pub const MAX_ROOT_CAUSE_CHARS: usize = 2000;
 pub const MAX_EDIT_TEXT_BYTES: usize = 64 * 1024;
 pub const MAX_FILE_BYTES: u64 = 1024 * 1024;
 pub const MAX_PROPOSAL_BYTES: usize = 512 * 1024;
@@ -37,6 +38,15 @@ pub struct StructuredEdit {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StructuredProposal {
     pub summary: String,
+    pub edits: Vec<StructuredEdit>,
+}
+
+/// Structured test-fix proposal (#16): the same `{summary, edits}` patch plus
+/// an optional `root_cause` paragraph.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TestFixProposal {
+    pub summary: String,
+    pub root_cause: Option<String>,
     pub edits: Vec<StructuredEdit>,
 }
 
@@ -97,8 +107,7 @@ fn bad(message: impl Into<String>) -> FixError {
     FixError::bad_response(message)
 }
 
-/// Tolerant parse of the model's JSON object into a strict structured proposal.
-pub fn parse_proposal(text: &str) -> Result<StructuredProposal, FixError> {
+fn extract_proposal_value(text: &str) -> Result<Value, FixError> {
     if text.len() > MAX_PROPOSAL_BYTES {
         return Err(bad("model response is too large to be a proposal"));
     }
@@ -112,8 +121,11 @@ pub fn parse_proposal(text: &str) -> Result<StructuredProposal, FixError> {
     if end < start {
         return Err(bad("model response JSON braces are malformed"));
     }
-    let value: Value = serde_json::from_str(&trimmed[start..=end])
-        .map_err(|e| bad(format!("model response is not valid JSON: {e}")))?;
+    serde_json::from_str(&trimmed[start..=end])
+        .map_err(|e| bad(format!("model response is not valid JSON: {e}")))
+}
+
+fn parse_summary_and_edits(value: &Value) -> Result<(String, Vec<StructuredEdit>), FixError> {
     let summary = value
         .get("summary")
         .and_then(|s| s.as_str())
@@ -162,7 +174,41 @@ pub fn parse_proposal(text: &str) -> Result<StructuredProposal, FixError> {
             replace: replace.to_string(),
         });
     }
+    Ok((summary, edits))
+}
+
+/// Tolerant parse of the model's JSON object into a strict structured proposal.
+pub fn parse_proposal(text: &str) -> Result<StructuredProposal, FixError> {
+    let value = extract_proposal_value(text)?;
+    let (summary, edits) = parse_summary_and_edits(&value)?;
     Ok(StructuredProposal { summary, edits })
+}
+
+/// Tolerant parse of the test-fix model output (`#16`): the same strict
+/// `{summary, edits}` shape plus an optional `root_cause` paragraph.
+pub fn parse_test_fix_proposal(text: &str) -> Result<TestFixProposal, FixError> {
+    let value = extract_proposal_value(text)?;
+    let root_cause = match value.get("root_cause") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(s)) => {
+            let trimmed = s.trim();
+            if trimmed.is_empty() {
+                None
+            } else {
+                if trimmed.chars().count() > MAX_ROOT_CAUSE_CHARS {
+                    return Err(bad("proposal root_cause is too long"));
+                }
+                Some(trimmed.to_string())
+            }
+        }
+        Some(_) => return Err(bad("proposal root_cause must be a string")),
+    };
+    let (summary, edits) = parse_summary_and_edits(&value)?;
+    Ok(TestFixProposal {
+        summary,
+        root_cause,
+        edits,
+    })
 }
 
 /// Applies every edit sequentially to the evolving file contents, computes

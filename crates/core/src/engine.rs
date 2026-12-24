@@ -641,6 +641,10 @@ impl Engine {
             "tests.get" => self.cmd_tests_get(params),
             "tests.results" => self.cmd_tests_results(params),
             "tests.history" => self.cmd_tests_history(params),
+            "tests.generate.prepare" => self.cmd_tests_generate_prepare(params),
+            "tests.generate.prepareWrite" => self.cmd_tests_generate_prepare_write(params),
+            "tests.generate.get" => self.cmd_tests_generate_get(params),
+            "tests.fix.prepareAi" => self.cmd_tests_fix_prepare_ai(params),
             "runtime.stopAll" => self.cmd_runtime_stop_all(),
             other => Err(ApiError::with_details(
                 ErrorCode::UnknownMethod,

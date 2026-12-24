@@ -773,6 +773,7 @@ fn a_crashing_runner_keeps_completed_results_and_recovery_marks_running_runs_cra
                 framework: "dotnet",
                 target: Some("tests/Order.Tests/Order.Tests.csproj"),
                 filter: None,
+                trigger: "manual",
                 started_at: "2026-12-23T10:00:00.000Z",
                 created_at: "2026-12-23T10:00:00.000Z",
             },
@@ -795,6 +796,7 @@ fn a_crashing_runner_keeps_completed_results_and_recovery_marks_running_runs_cra
                 remaining_steps_json: None,
                 screenshot_path: None,
                 output_excerpt: None,
+                is_generated: false,
                 created_at: "2026-12-23T10:00:00.000Z",
             }],
         )

@@ -517,6 +517,7 @@ impl Engine {
                     fix_id: None,
                     guard_result: None,
                     summary: None,
+                    generated_test_id: None,
                 })
             }
             AiCallDecision::Approve => {
@@ -585,6 +586,22 @@ impl Engine {
                 response_sha256,
                 finished,
             ),
+            "generate_tests" => crate::generate_cmd::finish_generation_ai_call(
+                self,
+                call,
+                response_text,
+                http_status,
+                response_sha256,
+                finished,
+            ),
+            "test_fix" => crate::test_fix_cmd::finish_test_fix_ai_call(
+                self,
+                call,
+                response_text,
+                http_status,
+                response_sha256,
+                finished,
+            ),
             _ => {
                 {
                     let conn = self.db.conn();
@@ -609,6 +626,7 @@ impl Engine {
                     fix_id: None,
                     guard_result: None,
                     summary: None,
+                    generated_test_id: None,
                 })
             }
         }

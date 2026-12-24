@@ -265,6 +265,29 @@ string_enum!(TestRunner {
     Other => "other",
 });
 
+// ---------------------------------------------------------------------------
+// #14/#16 AI test generation and failed-test fix vocabularies
+// ---------------------------------------------------------------------------
+
+// Target of `tests.generate.prepare` (#14). Only `dotnet` is generated in this
+// round; `angular_e2e` is accepted by the contract and rejected with a typed
+// error until #17 ships.
+string_enum!(TestGenerationTarget {
+    Dotnet => "dotnet",
+    AngularE2e => "angular_e2e",
+});
+
+// HTTP method of a selected API endpoint (`TestEndpointSelection.method`).
+string_enum!(TestHttpMethod {
+    Get => "GET",
+    Post => "POST",
+    Put => "PUT",
+    Patch => "PATCH",
+    Delete => "DELETE",
+    Head => "HEAD",
+    Options => "OPTIONS",
+});
+
 impl AiProvider {
     pub fn display_name(self) -> &'static str {
         match self {

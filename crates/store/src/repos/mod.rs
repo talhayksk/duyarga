@@ -8,6 +8,7 @@ pub mod consents;
 pub mod decisions;
 pub mod findings;
 pub mod fixes;
+pub mod generated;
 pub mod kb;
 pub mod reports;
 pub mod scans;

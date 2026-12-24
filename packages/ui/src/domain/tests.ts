@@ -62,6 +62,8 @@ export interface TestResultView {
   screenshotPath: string | null;
   outputExcerpt: string | null;
   skipReason: string | null;
+  /** True when the result belongs to an AI-generated test (#14). */
+  isGenerated: boolean;
 }
 
 export type TestResultFilter = 'all' | 'failed' | 'skipped';

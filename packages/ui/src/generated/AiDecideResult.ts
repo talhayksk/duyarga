@@ -5,4 +5,8 @@ import type { AiCallDecision } from "./AiCallDecision";
  * Result of `ai.decide`. `status` is the resulting `ai_calls.status`
  * (`denied`, `succeeded`, or `failed` when an error envelope accompanies a consumed call).
  */
-export type AiDecideResult = { ai_call_id: string, status: string, decision: AiCallDecision, fix_id?: string, guard_result?: string, summary?: string, };
+export type AiDecideResult = { ai_call_id: string, status: string, decision: AiCallDecision, fix_id?: string, guard_result?: string, summary?: string, 
+/**
+ * Set when a `generate_tests` call produced a `generated_tests` proposal (#14).
+ */
+generated_test_id?: string, };

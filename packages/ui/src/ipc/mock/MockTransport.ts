@@ -91,6 +91,7 @@ import type {
   ReportField,
   ReportFormat,
   ReportFormatStatus,
+  ReportItem,
   ReportPreviewResult,
   ReportSection,
   ReportsExportParams,
@@ -120,8 +121,14 @@ import type {
   SettingsSetParams,
   SettingsSetResult,
   TestDiscoveryResult,
+  TestFixPrepareAiResult,
   TestFramework,
+  TestGeneratePrepareResult,
+  TestGeneratePrepareWriteResult,
+  TestGenerateSelection,
+  TestGenerationTarget,
   TestHistoryResult,
+  TestHttpMethod,
   TestOutcome,
   TestProjectInfo,
   TestResultsResult,
@@ -135,8 +142,16 @@ import type {
   TestsResultsParams,
   TestsRunIdParams,
   TestsRunParams,
+  TestsFixPrepareAiParams,
+  TestsGenerateGetParams,
+  TestsGeneratePrepareParams,
+  TestsGeneratePrepareWriteParams,
   TestsUpdatedEvent,
   TestResultItem,
+  TestWriteApprovalPayload,
+  TestWriteFile,
+  GeneratedTest,
+  GeneratedTestFile,
   Workspace,
   WorkspaceChooseResult,
   WorkspaceDetection,
@@ -198,12 +213,16 @@ import {
   SCAN_DURATION_MS,
   KB_UPDATED_VERSION,
   MOCK_WORKSPACE_FILES,
+  type MockTestFixGuard,
   type MockTestPlanItem,
   appInfo,
   buildAiContextManifest,
   buildApprovalPayload,
   buildFixProposal,
+  buildGeneratedRunPlan,
+  buildGeneratedTestFiles,
   buildScanSummary,
+  buildTestFixProposal,
   cliConnectionLabel,
   detectionFromSpec,
   folderSpecFor,
@@ -282,8 +301,8 @@ interface MockAiKey {
 
 interface MockAiCall {
   ai_call_id: string;
-  finding_id: string;
-  purpose: 'finding_fix';
+  finding_id: string | null;
+  purpose: 'finding_fix' | 'generate_tests' | 'test_fix';
   provider: string;
   model: string;
   status: string;
@@ -296,16 +315,24 @@ interface MockAiCall {
   decided_at: string | null;
   /** Trimmed instruction for `mode:'own_proposal'` (#09); null for `solve`. */
   instruction: string | null;
+  /** #14: generation selection carried by a `generate_tests` call. */
+  selection: TestGenerateSelection | null;
+  /** #14: generated test produced when the call is approved. */
+  generated_test_id: string | null;
+  /** #16: failed test result a `test_fix` call belongs to. */
+  test_result_id: string | null;
 }
 
 interface MockFix {
   detail: FixDetail;
-  findingId: string;
+  findingId: string | null;
   sessionId: string;
   /** Mock workspace file state of a `user_edited` whole-file fix (#09, QA-R4-01). */
   filePath?: string;
   fileBefore?: string;
   fileAfter?: string;
+  /** #16: single-test rerun run id of a test fix (also on detail.rerun_run_id). */
+  testRerunRunId?: string | null;
 }
 
 type MockApprovalStatus =
@@ -320,8 +347,8 @@ type MockApprovalStatus =
 interface MockApproval {
   approval_id: string;
   session_id: string | null;
-  kind: 'fix_apply' | 'active_run';
-  subject_type: 'fix' | 'active_run';
+  kind: 'fix_apply' | 'active_run' | 'test_write';
+  subject_type: 'fix' | 'active_run' | 'generated_test';
   subject_id: string;
   status: MockApprovalStatus;
   payload: Record<string, unknown>;
@@ -411,20 +438,54 @@ export type MockTestsScenario =
   | 'unsupported'
   | 'crashed';
 
+type MockTestResultItem = TestResultItem;
+
 interface MockTestRunRecord {
   run: TestRun;
-  results: TestResultItem[];
+  results: MockTestResultItem[];
   plan: MockTestPlanItem[];
   nextIndex: number;
   scenario: MockTestsScenario;
   sessionId: string;
   workspaceId: string;
   timer: ReturnType<typeof setInterval> | null;
+  /** #14/#16: marks a run's results as AI-generated / from a test-fix rerun. */
+  generated?: boolean;
+}
+
+/** #14: one generated test row (`generated_tests`). */
+interface MockGeneratedTest {
+  id: string;
+  sessionId: string;
+  workspaceId: string;
+  target: TestGenerationTarget;
+  selection: TestGenerateSelection;
+  files: GeneratedTestFile[];
+  state: 'proposed' | 'approved_written' | 'rejected' | 'failed';
+  approvalId: string | null;
+  snapshotId: string | null;
+  aiCallId: string | null;
+  runId: string | null;
+  testExpectationChanged: boolean;
+  expectationChangeFiles: string[];
+  createdAt: string;
+  writtenAt: string | null;
 }
 
 const MOCK_BUILD_ERROR_MESSAGE =
   'OrderImportServiceTests.cs(41,17): error CS1061: JObject türünde ToObject üyesi bulunamadı.\n' +
   'OrderImportServiceTests.cs(52,9): error CS0029: string türü örtük olarak int türüne dönüştürülemez.';
+
+const TEST_FIX_SOURCE_PREVIEW =
+  'public class OrderImportServiceTests\n' +
+  '{\n' +
+  '    [Fact]\n' +
+  '    public async Task Import_Json_Dosyasi_Siparis_Uretir()\n' +
+  '    {\n' +
+  '        var response = await _client.PostAsync("/api/siparisler/ice-aktar", content);\n' +
+  '        Assert.Equal(201, response.StatusCode);\n' +
+  '    }\n' +
+  '}';
 
 const RESCAN_FRAMES: ReadonlyArray<{ step: ScanStepKey; current: number; total: number }> = [
   { step: 'dotnet_rules', current: 2, total: SCAN_TOTAL_STEPS },
@@ -530,6 +591,14 @@ export class MockTransport {
   private testsTimer: ReturnType<typeof setInterval> | null = null;
   private testRunSeq = 0;
   private testResultSeq = 0;
+  /* Round 8 (#14/#16): test generation + failed-test fix. */
+  private generatedTests: MockGeneratedTest[] = [];
+  private generatedTestSeq = 0;
+  private testWriteContextChangeQueue: Array<string | null> = [];
+  private testWriteTargetChangeQueue: Array<string | null> = [];
+  private testFixRerunQueue: Array<'verified' | 'still_open' | 'skipped' | 'unverified'> = [];
+  private nextTestFixGuard: MockTestFixGuard = 'ok';
+  private testFixSeq = 0;
 
   /* Round 4 (#10) state: evidence report exports + simulated file system + format support. */
   private reportExports: ReportExportResult[] = [];
@@ -962,6 +1031,35 @@ export class MockTransport {
     if (config.angular) this.testsScenario.angular = config.angular;
   }
 
+  /* ------------- Round 8 test / preview controls (#14/#16) ------------- */
+
+  /** #14: makes the next generation AI call fail with `code` (default bad response). */
+  queueGenerationFailure(code = 'TEST_GENERATION_BAD_RESPONSE'): void {
+    this.aiFailureQueue.push(code);
+  }
+
+  /** #16: sets the guard variant of the next failed-test fix proposal. */
+  setNextTestFixGuard(guard: MockTestFixGuard): void {
+    this.nextTestFixGuard = guard;
+  }
+
+  /** #16: queues the outcome of the next single-test rerun (default `verified`). */
+  queueTestFixRerunOutcome(
+    outcome: 'verified' | 'still_open' | 'skipped' | 'unverified',
+  ): void {
+    this.testFixRerunQueue.push(outcome);
+  }
+
+  /** #14: queues a context change before the next test_write approval (`APPROVAL_CONTEXT_CHANGED`). */
+  queueTestWriteContextChange(file?: string): void {
+    this.testWriteContextChangeQueue.push(file ?? null);
+  }
+
+  /** #14: queues a target-file change before the next test_write approval (`TARGET_FILE_CHANGED`). */
+  queueTestWriteTargetChanged(file?: string): void {
+    this.testWriteTargetChangeQueue.push(file ?? null);
+  }
+
   /**
    * Emits the next `evt.tests.progress` frame of the running test run, or the
    * terminal `evt.tests.updated` (completed / cancelled / build_failed /
@@ -998,7 +1096,7 @@ export class MockTransport {
     const item = record.plan[record.nextIndex]!;
     record.nextIndex += 1;
     this.testResultSeq += 1;
-    const result: TestResultItem = {
+    const result: MockTestResultItem = {
       id: `test-result-${this.testResultSeq}`,
       run_id: run.id,
       test_key: item.test_key,
@@ -1013,6 +1111,7 @@ export class MockTransport {
       ...(item.remaining_steps ? { remaining_steps: [...item.remaining_steps] } : {}),
       ...(item.screenshot_path ? { screenshot_path: item.screenshot_path } : {}),
       ...(item.output_excerpt ? { output_excerpt: item.output_excerpt } : {}),
+      ...(record.generated ? { is_generated: true } : {}),
     };
     record.results.push(result);
     if (item.outcome === 'passed') run.totals_passed += 1;
@@ -1133,6 +1232,8 @@ export class MockTransport {
     activeRuns: ActiveRun[];
     testRuns: TestRun[];
     testResults: Record<string, TestResultItem[]>;
+    /** #14: generated test rows (written or proposed). */
+    generatedTests: GeneratedTest[];
   } {
     const findingsCounts: Record<string, number> = {};
     for (const [id, list] of this.sessions.entries()) findingsCounts[id] = list.length;
@@ -1177,6 +1278,26 @@ export class MockTransport {
       testResults: Object.fromEntries(
         this.testRuns.map((record) => [record.run.id, clone(record.results)]),
       ),
+      generatedTests: clone(this.generatedTests.map((test) => this.generatedTestWire(test))),
+    };
+  }
+
+  private generatedTestWire(test: MockGeneratedTest): GeneratedTest {
+    return {
+      id: test.id,
+      session_id: test.sessionId,
+      target: test.target,
+      selection: clone(test.selection),
+      files: clone(test.files),
+      state: test.state,
+      approval_id: test.approvalId,
+      snapshot_id: test.snapshotId,
+      ai_call_id: test.aiCallId,
+      run_id: test.runId,
+      test_expectation_changed: test.testExpectationChanged,
+      expectation_change_files: [...test.expectationChangeFiles],
+      created_at: test.createdAt,
+      written_at: test.writtenAt,
     };
   }
 
@@ -1297,6 +1418,14 @@ export class MockTransport {
         return this.listTestResults(params as unknown as TestsResultsParams);
       case 'tests.history':
         return this.listTestRuns(params as unknown as TestsHistoryParams);
+      case 'tests.generate.prepare':
+        return this.testsGeneratePrepare(params as unknown as TestsGeneratePrepareParams);
+      case 'tests.generate.prepareWrite':
+        return this.testsGeneratePrepareWrite(params as unknown as TestsGeneratePrepareWriteParams);
+      case 'tests.generate.get':
+        return this.testsGenerateGet(params as unknown as TestsGenerateGetParams);
+      case 'tests.fix.prepareAi':
+        return this.testsFixPrepareAi(params as unknown as TestsFixPrepareAiParams);
       case 'runtime.stopAll':
         return this.stopAll();
       default:
@@ -2365,6 +2494,9 @@ export class MockTransport {
       created_at: this.nowIso(),
       decided_at: null,
       instruction,
+      selection: null,
+      generated_test_id: null,
+      test_result_id: null,
     };
     const key = this.aiKey;
     const providerLabel = this.aiCallProviderLabel(key);
@@ -2385,7 +2517,9 @@ export class MockTransport {
     };
   }
 
-  private aiDecide(p: AiDecideParams): AiDecideResult {
+  private aiDecide(
+    p: AiDecideParams,
+  ): AiDecideResult & { generated_test_id?: string; test_run_id?: string } {
     this.requireConsent();
     const id = String(p.ai_call_id ?? '');
     const decision = p.decision as AiCallDecision;
@@ -2406,7 +2540,7 @@ export class MockTransport {
     if (decision === 'deny') {
       call.status = 'denied';
       call.decided_at = this.nowIso();
-      if (call.instruction !== null) {
+      if (call.instruction !== null && call.finding_id !== null) {
         // Own-proposal deny records the typed text and the rejection in the finding history.
         this.recordOwnProposalRejection(call.finding_id, call.instruction, null, null);
       }
@@ -2433,14 +2567,16 @@ export class MockTransport {
         retryable: true,
       });
     }
-    const target = this.findFinding(call.finding_id);
+    if (call.purpose === 'generate_tests') return this.approveGenerateTestsCall(call);
+    if (call.purpose === 'test_fix') return this.approveTestFixCall(call);
+    const target = call.finding_id !== null ? this.findFinding(call.finding_id) : null;
     if (!target) {
       call.status = 'failed';
       this.emit(EVENTS.aiUpdated, {
         ai_call_id: call.ai_call_id,
         status: 'failed',
       } satisfies AiUpdatedEvent);
-      throw mockError('FINDING_NOT_FOUND', `No finding with id ${call.finding_id}`, {
+      throw mockError('FINDING_NOT_FOUND', `No finding with id ${String(call.finding_id)}`, {
         finding_id: call.finding_id,
       });
     }
@@ -2482,6 +2618,559 @@ export class MockTransport {
       fix_id: fixId,
       guard_result: detail.guard_result,
       summary: detail.summary,
+    };
+  }
+
+  /* ---------------- Round 8: AI test generation (#14) and failed-test fix (#16) ---------------- */
+
+  private findTestResult(resultId: string): {
+    record: MockTestRunRecord;
+    result: MockTestResultItem;
+    sessionId: string;
+  } | null {
+    for (const record of this.testRuns) {
+      const result = record.results.find((item) => item.id === resultId);
+      if (result) return { record, result, sessionId: record.sessionId };
+    }
+    return null;
+  }
+
+  private mountedContextItems(items: Array<Omit<AiContextItem, 'sha256' | 'bytes' | 'truncated'>>): AiContextItem[] {
+    return items.map((item) => ({
+      ...item,
+      bytes: utf8Length(item.preview),
+      sha256: mockSha256(item.preview),
+      truncated: false,
+    }));
+  }
+
+  /** #14 `tests.generate.prepare`: validates selection, creates a `generate_tests` AI call awaiting E-13. */
+  private testsGeneratePrepare(p: TestsGeneratePrepareParams): TestGeneratePrepareResult {
+    this.requireConsent();
+    const key = this.aiKey;
+    if (!key) throw mockError('AI_KEY_MISSING', 'No AI key is connected.', {});
+    const ws = this.activeWorkspace();
+    if (!ws) throw mockError('NO_ACTIVE_WORKSPACE', 'No active workspace is selected.');
+    if (ws.kind === 'unsupported' || ws.kind === 'angular') {
+      throw mockError('TEST_FRAMEWORK_UNSUPPORTED', 'No .NET/C# project was found in this workspace.', {
+        target: 'dotnet',
+        reason: 'not_detected',
+      });
+    }
+    const config = this.testsConfigForWorkspace(ws);
+    const project = config.dotnet;
+    if (!project || project.supported === false) {
+      throw mockError('TEST_FRAMEWORK_UNSUPPORTED', 'No runnable .NET/C# test project was found in this workspace.', {
+        target: 'dotnet',
+        reason: 'no_test_projects',
+      });
+    }
+    if (p.target !== 'dotnet') {
+      throw mockError('TEST_FRAMEWORK_UNSUPPORTED', 'Only the dotnet test generation target is supported in this build.', {
+        target: p.target,
+        reason: 'not_supported_in_this_round',
+      });
+    }
+    const selection = p.selection;
+    if (typeof selection !== 'object' || selection === null) {
+      throw mockError('INVALID_PARAMS', 'selection is required', { field: 'selection' });
+    }
+    const rawEndpoints = Array.isArray(selection.endpoints) ? selection.endpoints : [];
+    const rawModules = Array.isArray(selection.modules) ? selection.modules : [];
+    if (rawEndpoints.length === 0 && rawModules.length === 0) {
+      throw mockError('INVALID_PARAMS', 'At least one endpoint or module must be selected.', {
+        field: 'selection',
+      });
+    }
+    const endpoints: Array<{ method: TestHttpMethod; path: string; description?: string }> = [];
+    for (let index = 0; index < rawEndpoints.length; index += 1) {
+      const raw = rawEndpoints[index] as unknown;
+      if (typeof raw !== 'object' || raw === null) {
+        throw mockError('INVALID_PARAMS', 'endpoint must be an object', {
+          field: 'selection.endpoints',
+          index,
+        });
+      }
+      const record = raw as Record<string, unknown>;
+      const method = typeof record.method === 'string' ? record.method.trim().toUpperCase() : '';
+      if (!['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS'].includes(method)) {
+        throw mockError('INVALID_PARAMS', `Unsupported endpoint method: ${method}`, {
+          field: 'selection.endpoints',
+          index,
+          reason: 'method',
+        });
+      }
+      const path = typeof record.path === 'string' ? record.path.trim() : '';
+      if (path === '' || !path.startsWith('/') || /\s/.test(path) || path.length > 512) {
+        throw mockError('INVALID_PARAMS', 'endpoint path must start with / and contain no spaces', {
+          field: 'selection.endpoints',
+          index,
+          reason: 'path',
+        });
+      }
+      const description =
+        typeof record.description === 'string' && record.description.trim() !== ''
+          ? record.description.trim()
+          : undefined;
+      if (description !== undefined && description.length > 500) {
+        throw mockError('INVALID_PARAMS', 'endpoint description is too long', {
+          field: 'selection.endpoints',
+          index,
+          reason: 'description',
+        });
+      }
+      endpoints.push({
+        method: method as TestHttpMethod,
+        path,
+        ...(description ? { description } : {}),
+      });
+    }
+    const modules: Array<{ name: string; description?: string }> = [];
+    for (let index = 0; index < rawModules.length; index += 1) {
+      const raw = rawModules[index] as unknown;
+      if (typeof raw !== 'object' || raw === null) {
+        throw mockError('INVALID_PARAMS', 'module must be an object', {
+          field: 'selection.modules',
+          index,
+        });
+      }
+      const record = raw as Record<string, unknown>;
+      const name = typeof record.name === 'string' ? record.name.trim() : '';
+      if (name === '' || name.length > 256) {
+        throw mockError('INVALID_PARAMS', 'module name is required', {
+          field: 'selection.modules',
+          index,
+          reason: 'name',
+        });
+      }
+      const description =
+        typeof record.description === 'string' && record.description.trim() !== ''
+          ? record.description.trim()
+          : undefined;
+      modules.push({ name, ...(description ? { description } : {}) });
+    }
+    const envUrlRaw = typeof selection.test_env_url === 'string' ? selection.test_env_url.trim() : '';
+    if (endpoints.length > 0) {
+      if (envUrlRaw === '') {
+        throw mockError(
+          'INVALID_PARAMS',
+          'test_env_url is required when API endpoints are selected.',
+          { field: 'selection.test_env_url', reason: 'required' },
+        );
+      }
+      let parsed: URL | null = null;
+      try {
+        parsed = new URL(envUrlRaw);
+      } catch {
+        parsed = null;
+      }
+      if (!parsed || (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') || parsed.host === '') {
+        throw mockError('INVALID_PARAMS', 'test_env_url must be an absolute http(s) URL.', {
+          field: 'selection.test_env_url',
+          reason: 'invalid_url',
+        });
+      }
+    }
+    const normalizedSelection: TestGenerateSelection = {
+      ...(endpoints.length > 0 ? { endpoints } : {}),
+      ...(modules.length > 0 ? { modules } : {}),
+      ...(envUrlRaw !== '' ? { test_env_url: envUrlRaw } : {}),
+    };
+    const previewLines: string[] = [
+      ...endpoints.map(
+        (endpoint) => `${endpoint.method} ${endpoint.path}${endpoint.description ? ` — ${endpoint.description}` : ''}`,
+      ),
+      ...modules.map((module) => `Modül: ${module.name}${module.description ? ` — ${module.description}` : ''}`),
+    ];
+    const previews: Array<Omit<AiContextItem, 'sha256' | 'bytes' | 'truncated'>> = [
+      {
+        key: 'selection',
+        label: `Seçim: ${endpoints.length} API uç noktası, ${modules.length} modül`,
+        kind: 'selection',
+        preview: previewLines.join('\n'),
+      },
+    ];
+    if (envUrlRaw !== '') {
+      previews.push({
+        key: 'test_env',
+        label: `Test ortamı adresi: ${envUrlRaw}`,
+        kind: 'test_env',
+        preview: `${envUrlRaw}\nAPI testleri yalnız bu adrese istek gönderir.`,
+      });
+    }
+    previews.push({
+      key: 'project',
+      label: `Test projesi: ${project.name} (${project.path})`,
+      kind: 'project',
+      preview: `Test projesi: ${project.name}\nÇerçeve: .NET/C#\nHedef: ${project.path}`,
+    });
+    const items = this.mountedContextItems(previews);
+    const notSent = [
+      'projenin geri kalanı',
+      'seçilmeyen dosyalar',
+      'seçilmeyen uç noktalar ve modüller',
+      'kaynak kod dosyaları (test/proje dosyaları dışında)',
+    ];
+    const call: MockAiCall = {
+      ai_call_id: `ai-call-${++this.aiCallSeq}`,
+      finding_id: null,
+      purpose: 'generate_tests',
+      provider: key.provider,
+      model: key.model,
+      status: 'awaiting_approval',
+      fix_id: null,
+      context_hash: mockSha256(previewLines.join('\n')),
+      context_bytes: items.reduce((sum, item) => sum + item.bytes, 0),
+      items,
+      not_sent: notSent,
+      created_at: this.nowIso(),
+      decided_at: null,
+      instruction: null,
+      selection: normalizedSelection,
+      generated_test_id: null,
+      test_result_id: null,
+    };
+    this.aiCalls.push(call);
+    const providerLabel = this.aiCallProviderLabel(key);
+    return {
+      ai_call_id: call.ai_call_id,
+      provider: key.kind === 'byok' ? (key.provider as TestGeneratePrepareResult['provider']) : null,
+      connection_kind: key.kind,
+      provider_label: providerLabel,
+      display_name: providerLabel,
+      model: call.model,
+      context_hash: call.context_hash,
+      context_bytes: call.context_bytes,
+      status: call.status,
+      items: clone(items),
+      not_sent: [...notSent],
+    };
+  }
+
+  private testsGenerateGet(p: TestsGenerateGetParams): GeneratedTest {
+    this.requireConsent();
+    const id = typeof p.generated_test_id === 'string' ? p.generated_test_id.trim() : '';
+    const generated = this.generatedTests.find((item) => item.id === id);
+    if (!generated) {
+      throw mockError('GENERATED_TEST_NOT_FOUND', `No generated test with id ${id}`, {
+        generated_test_id: id,
+      });
+    }
+    return this.generatedTestWire(generated);
+  }
+
+  /** #14 `tests.generate.prepareWrite`: creates (or returns) the pending `test_write` approval (E-32). */
+  private testsGeneratePrepareWrite(
+    p: TestsGeneratePrepareWriteParams,
+  ): TestGeneratePrepareWriteResult {
+    this.requireConsent();
+    const id = typeof p.generated_test_id === 'string' ? p.generated_test_id.trim() : '';
+    const generated = this.generatedTests.find((item) => item.id === id);
+    if (!generated) {
+      throw mockError('GENERATED_TEST_NOT_FOUND', `No generated test with id ${id}`, {
+        generated_test_id: id,
+      });
+    }
+    const pending = this.approvals.find(
+      (a) => a.subject_type === 'generated_test' && a.subject_id === id && a.status === 'pending',
+    );
+    if (pending) {
+      return {
+        approval_id: pending.approval_id,
+        payload_hash: pending.payload_hash,
+        payload: clone(pending.payload) as unknown as TestWriteApprovalPayload,
+      };
+    }
+    if (generated.state !== 'proposed') {
+      const latest = [...this.approvals]
+        .reverse()
+        .find((a) => a.subject_type === 'generated_test' && a.subject_id === id);
+      if (latest) {
+        throw mockError('APPROVAL_ALREADY_DECIDED', `Approval ${latest.approval_id} is no longer pending.`, {
+          approval_id: latest.approval_id,
+          generated_test_id: id,
+          status: latest.status,
+        });
+      }
+      throw mockError('APPROVAL_CONTEXT_CHANGED', 'The generated test proposal is no longer proposed.', {
+        generated_test_id: id,
+        state: generated.state,
+        reason: 'not_proposed',
+      });
+    }
+    const ws = this.activeWorkspace();
+    const config = ws ? this.testsConfigForWorkspace(ws) : { dotnet: null, angular: null };
+    const files: TestWriteFile[] = generated.files.map((file) => ({
+      path: file.path,
+      change_type: file.change_type,
+      is_new: file.is_new,
+      content_sha256: file.content_sha256,
+      content: file.content ?? '',
+      diff: file.diff,
+    }));
+    const newCount = files.filter((file) => file.is_new).length;
+    const modifyCount = files.length - newCount;
+    const requires = generated.testExpectationChanged ? ['test_expectation_change'] : [];
+    const statements = [
+      `${newCount} yeni dosya yazılacak; ${modifyCount} mevcut dosya değiştirilecek.`,
+      'Onaylarsan testler projedeki mevcut .NET test kurulumunda çalıştırılacak.',
+    ];
+    if (generated.testExpectationChanged) {
+      statements.push(
+        `Test beklentisi değişikliği: ${generated.expectationChangeFiles.join(', ')}. Onaylarsan bu değişiklik raporda ayrı bir kalem olarak gösterilir.`,
+      );
+    }
+    const payload: TestWriteApprovalPayload = {
+      kind: 'test_write',
+      generated_test_id: id,
+      target: generated.target,
+      session_id: generated.sessionId,
+      test_env_url: generated.selection.test_env_url ?? null,
+      test_project:
+        config.dotnet?.path ?? generated.selection.project ?? 'tests/Siparis.Api.Tests/Siparis.Api.Tests.csproj',
+      files,
+      run_after_approval: true,
+      test_expectation_changed: generated.testExpectationChanged,
+      expectation_change_files: [...generated.expectationChangeFiles],
+      requires_confirmations: requires,
+      statements,
+      reversibility:
+        'Geri alınabilir: yazmadan önce geri dönüş noktası (snapshot) oluşturulur.',
+    };
+    const approval: MockApproval = {
+      approval_id: `approval-${++this.approvalSeq}`,
+      session_id: generated.sessionId,
+      kind: 'test_write',
+      subject_type: 'generated_test',
+      subject_id: id,
+      status: 'pending',
+      payload: payload as unknown as Record<string, unknown>,
+      payload_hash: mockCanonicalHash(payload as unknown as Record<string, unknown>),
+      confirmations: null,
+      clientRequestId: null,
+      requested_at: this.nowIso(),
+      decided_at: null,
+      decided_by: null,
+      executed_at: null,
+      invalidated_reason: null,
+      result: null,
+    };
+    this.approvals.push(approval);
+    generated.approvalId = approval.approval_id;
+    return { approval_id: approval.approval_id, payload_hash: approval.payload_hash, payload: clone(payload) };
+  }
+
+  /** #14: `ai.decide approve` on a `generate_tests` call produces the generated test files. */
+  private approveGenerateTestsCall(call: MockAiCall): AiDecideResult & { generated_test_id: string } {
+    const ws = this.activeWorkspace();
+    if (!ws) throw mockError('NO_ACTIVE_WORKSPACE', 'No active workspace is selected.');
+    const selection = call.selection ?? {};
+    const sessionId = this.ensureActiveSession(ws);
+    this.generatedTestSeq += 1;
+    const id = `generated-test-${this.generatedTestSeq}`;
+    const generated: MockGeneratedTest = {
+      id,
+      sessionId,
+      workspaceId: ws.id,
+      target: 'dotnet',
+      selection: clone(selection),
+      files: buildGeneratedTestFiles(selection),
+      state: 'proposed',
+      approvalId: null,
+      snapshotId: null,
+      aiCallId: call.ai_call_id,
+      runId: null,
+      testExpectationChanged: false,
+      expectationChangeFiles: [],
+      createdAt: this.nowIso(),
+      writtenAt: null,
+    };
+    this.generatedTests.push(generated);
+    call.status = 'succeeded';
+    call.decided_at = this.nowIso();
+    call.generated_test_id = id;
+    if (this.aiKey) this.aiKey.lastUsedAt = this.nowIso();
+    this.emit(EVENTS.aiUpdated, {
+      ai_call_id: call.ai_call_id,
+      status: 'succeeded',
+    } satisfies AiUpdatedEvent);
+    return {
+      ai_call_id: call.ai_call_id,
+      status: 'succeeded',
+      decision: 'approve',
+      generated_test_id: id,
+    };
+  }
+
+  /** #16 `tests.fix.prepareAi`: context manifest for explaining and fixing one failed test. */
+  private testsFixPrepareAi(p: TestsFixPrepareAiParams): TestFixPrepareAiResult {
+    this.requireConsent();
+    const key = this.aiKey;
+    if (!key) throw mockError('AI_KEY_MISSING', 'No AI key is connected.', {});
+    const testResultId = typeof p.test_result_id === 'string' ? p.test_result_id.trim() : '';
+    if (testResultId === '') {
+      throw mockError('INVALID_PARAMS', 'test_result_id is required', { field: 'test_result_id' });
+    }
+    const located = this.findTestResult(testResultId);
+    if (!located) {
+      throw mockError('TEST_RESULT_NOT_FOUND', `No test result with id ${testResultId}`, {
+        test_result_id: testResultId,
+      });
+    }
+    if (located.result.status !== 'failed') {
+      throw mockError('FIX_NOT_APPLICABLE', 'Only a failed test can be explained and fixed.', {
+        test_result_id: testResultId,
+        reason: 'test_not_failed',
+      });
+    }
+    if (located.result.framework !== 'dotnet') {
+      throw mockError(
+        'FIX_NOT_APPLICABLE',
+        'AI test-fix proposals are supported for failed .NET tests in this build.',
+        { test_result_id: testResultId, reason: 'framework_not_supported' },
+      );
+    }
+    const result = located.result;
+    const locationFile = result.location_file ?? 'tests/Siparis.Api.Tests/OrderImportServiceTests.cs';
+    const locationLine = result.location_line ?? 48;
+    const failure = (result.failure_message ?? '—').split(/\r?\n/).slice(0, 4).join('\n');
+    const stack = (result.stack_trace ?? '—').split(/\r?\n/).slice(0, 3).join('\n');
+    const previews: Array<Omit<AiContextItem, 'sha256' | 'bytes' | 'truncated'>> = [
+      {
+        key: 'test_result',
+        label: `Başarısız test: ${result.name}`,
+        kind: 'test_result',
+        preview: [
+          `Test: ${result.name}`,
+          `Durum: kaldı`,
+          `Konum: ${locationFile}:${locationLine}`,
+          `Hata: ${failure}`,
+          `Yığın izi (özet): ${stack}`,
+        ].join('\n'),
+      },
+      {
+        key: 'test_source',
+        label: `Test dosyası: ${locationFile} satır ${Math.max(1, locationLine - 10)}–${locationLine + 10}`,
+        kind: 'file_section',
+        preview: `${locationFile}:${locationLine}\n${TEST_FIX_SOURCE_PREVIEW}`,
+      },
+    ];
+    const items = this.mountedContextItems(previews);
+    const notSent = ['projenin geri kalanı', 'diğer dosyalar', 'diğer test sonuçları'];
+    const call: MockAiCall = {
+      ai_call_id: `ai-call-${++this.aiCallSeq}`,
+      finding_id: null,
+      purpose: 'test_fix',
+      provider: key.provider,
+      model: key.model,
+      status: 'awaiting_approval',
+      fix_id: null,
+      context_hash: mockSha256(previews.map((item) => item.preview).join('\n')),
+      context_bytes: items.reduce((sum, item) => sum + item.bytes, 0),
+      items,
+      not_sent: notSent,
+      created_at: this.nowIso(),
+      decided_at: null,
+      instruction: null,
+      selection: null,
+      generated_test_id: null,
+      test_result_id: testResultId,
+    };
+    this.aiCalls.push(call);
+    const providerLabel = this.aiCallProviderLabel(key);
+    return {
+      ai_call_id: call.ai_call_id,
+      test_result_id: testResultId,
+      provider: key.kind === 'byok' ? (key.provider as TestFixPrepareAiResult['provider']) : null,
+      connection_kind: key.kind,
+      provider_label: providerLabel,
+      display_name: providerLabel,
+      model: call.model,
+      context_hash: call.context_hash,
+      context_bytes: call.context_bytes,
+      status: call.status,
+      items: clone(items),
+      not_sent: [...notSent],
+    };
+  }
+
+  /** #16: `ai.decide approve` on a `test_fix` call creates the proposed `ai_test_fix` row. */
+  private approveTestFixCall(call: MockAiCall): AiDecideResult & { fix_id: string } {
+    const located = call.test_result_id ? this.findTestResult(call.test_result_id) : null;
+    if (!located) {
+      call.status = 'failed';
+      call.decided_at = this.nowIso();
+      this.emit(EVENTS.aiUpdated, {
+        ai_call_id: call.ai_call_id,
+        status: 'failed',
+      } satisfies AiUpdatedEvent);
+      throw mockError('TEST_RESULT_NOT_FOUND', `No test result with id ${String(call.test_result_id)}`, {
+        test_result_id: call.test_result_id,
+      });
+    }
+    if (located.result.status !== 'failed') {
+      call.status = 'failed';
+      call.decided_at = this.nowIso();
+      this.emit(EVENTS.aiUpdated, {
+        ai_call_id: call.ai_call_id,
+        status: 'failed',
+      } satisfies AiUpdatedEvent);
+      throw mockError('FIX_NOT_APPLICABLE', 'Only a failed test can be fixed.', {
+        test_result_id: call.test_result_id,
+        reason: 'test_not_failed',
+      });
+    }
+    const guard = this.nextTestFixGuard;
+    this.nextTestFixGuard = 'ok';
+    this.testFixSeq += 1;
+    const fixId = `test-fix-${this.testFixSeq}`;
+    const proposal = buildTestFixProposal({
+      fixId,
+      sessionId: located.sessionId,
+      aiCallId: call.ai_call_id,
+      testResultId: call.test_result_id ?? located.result.id,
+      testName: located.result.name,
+      guard,
+      createdAt: this.nowIso(),
+    });
+    this.fixes.push({
+      detail: proposal.detail,
+      findingId: null,
+      sessionId: located.sessionId,
+      filePath: proposal.filePath,
+      fileBefore: proposal.fileBefore,
+      fileAfter: proposal.fileAfter,
+      testRerunRunId: null,
+    });
+    call.status = 'succeeded';
+    call.decided_at = this.nowIso();
+    call.fix_id = fixId;
+    if (this.aiKey) this.aiKey.lastUsedAt = this.nowIso();
+    this.emit(EVENTS.aiUpdated, {
+      ai_call_id: call.ai_call_id,
+      status: 'succeeded',
+      fix_id: fixId,
+    } satisfies AiUpdatedEvent);
+    this.emit(EVENTS.fixUpdated, {
+      fix_id: fixId,
+      state: 'proposed',
+    } satisfies FixUpdatedEvent);
+    if (proposal.detail.guard_result.startsWith('blocked_')) {
+      // BE stores the guard-blocked proposal but rejects the decision so the UI
+      // can open E-34 in its blocked (not applicable) variant.
+      throw mockError('FIX_GUARD_BLOCKED', 'The test guard blocked the proposed fix.', {
+        ai_call_id: call.ai_call_id,
+        fix_id: fixId,
+        guard_result: proposal.detail.guard_result,
+      });
+    }
+    return {
+      ai_call_id: call.ai_call_id,
+      status: 'succeeded',
+      decision: 'approve',
+      fix_id: fixId,
+      guard_result: proposal.detail.guard_result,
+      summary: proposal.detail.summary,
     };
   }
 
@@ -2543,7 +3232,7 @@ export class MockTransport {
       fix.detail.guard_result === 'expectation_requires_confirm'
         ? ['test_expectation_change']
         : [];
-    const target = this.findFinding(fix.findingId);
+    const target = fix.findingId !== null ? this.findFinding(fix.findingId) : null;
     const payload = buildApprovalPayload(fix.detail, target?.finding ?? null, requires);
     const payloadHash = mockCanonicalHash(payload);
     const confirmations =
@@ -2624,7 +3313,9 @@ export class MockTransport {
     return this.approvalWire(approval);
   }
 
-  private decideApproval(p: ApprovalsDecideParams): ApprovalsDecideResult {
+  private decideApproval(
+    p: ApprovalsDecideParams,
+  ): ApprovalsDecideResult & { test_run_id?: string; generated_test_id?: string } {
     this.requireConsent();
     const id = String(p.approval_id ?? '');
     const approval = this.approvals.find((a) => a.approval_id === id);
@@ -2644,6 +3335,10 @@ export class MockTransport {
     if (approval.kind === 'active_run') {
       return this.decideActiveRunApproval(approval, decision, now);
     }
+    // Round 8 (#14): generated test files approval (E-32).
+    if (approval.kind === 'test_write') {
+      return this.decideTestWriteApproval(approval, decision, now);
+    }
     const fix = this.fixes.find((f) => f.detail.fix_id === approval.subject_id);
     if (!fix) {
       throw mockError('FIX_NOT_FOUND', `No fix with id ${approval.subject_id}`, {
@@ -2656,7 +3351,7 @@ export class MockTransport {
       approval.decided_at = now;
       approval.decided_by = 'yerel kullanıcı';
       fix.detail.state = 'rejected';
-      if (fix.detail.origin !== 'ai_solve') {
+      if (fix.detail.origin !== 'ai_solve' && fix.detail.origin !== 'ai_test_fix') {
         this.recordOwnProposalRejection(
           fix.findingId,
           fix.detail.own_proposal_text ?? null,
@@ -2733,7 +3428,6 @@ export class MockTransport {
     }
 
     const snapshotId = `snapshot-${++this.snapshotSeq}`;
-    const rescanScanId = this.nextScanId();
     const ws = this.activeWorkspace();
     approval.status = 'executed';
     approval.decided_at = now;
@@ -2747,12 +3441,17 @@ export class MockTransport {
     fix.detail.state = 'applied';
     fix.detail.snapshot_id = snapshotId;
     fix.detail.applied_at = now;
-    fix.detail.rescan_scan_id = rescanScanId;
     fix.detail.approval_id = approval.approval_id;
-    // Whole-file user edit (#09): apply replaces the mock workspace file content.
+    // Whole-file user edit (#09) and test fixes (#16): apply replaces the mock workspace file.
     if (fix.filePath !== undefined && fix.fileAfter !== undefined) {
       this.fileOverrides.set(fix.filePath, fix.fileAfter);
     }
+    // Round 8 (#16): a failed-test fix starts a single-test rerun instead of a rescan.
+    if (fix.detail.origin === 'ai_test_fix') {
+      return this.startTestFixRerun(fix, approval, now, snapshotId);
+    }
+    const rescanScanId = this.nextScanId();
+    fix.detail.rescan_scan_id = rescanScanId;
     approval.result = {
       fix_id: fix.detail.fix_id,
       snapshot_id: snapshotId,
@@ -2783,6 +3482,306 @@ export class MockTransport {
     return { approval: this.approvalWire(approval) };
   }
 
+  /** #14: approves/rejects the generated test files approval (E-32) and starts the generated run. */
+  private decideTestWriteApproval(
+    approval: MockApproval,
+    decision: 'approve' | 'reject',
+    now: string,
+  ): ApprovalsDecideResult & { test_run_id?: string } {
+    const generated = this.generatedTests.find((item) => item.id === approval.subject_id);
+    if (!generated) {
+      throw mockError('GENERATED_TEST_NOT_FOUND', `No generated test with id ${approval.subject_id}`, {
+        generated_test_id: approval.subject_id,
+      });
+    }
+    if (decision === 'reject') {
+      approval.status = 'rejected';
+      approval.decided_at = now;
+      approval.decided_by = 'yerel kullanıcı';
+      generated.state = 'rejected';
+      generated.approvalId = null;
+      return { approval: this.approvalWire(approval), generated_test_id: generated.id };
+    }
+    const contextQueued = this.testWriteContextChangeQueue.shift();
+    if (contextQueued !== undefined) {
+      const file = contextQueued ?? generated.files[0]?.path ?? '';
+      approval.status = 'invalidated';
+      approval.invalidated_reason = 'context_changed';
+      approval.decided_at = now;
+      generated.approvalId = null;
+      throw mockError(
+        'APPROVAL_CONTEXT_CHANGED',
+        'The generated test files changed since the approval was prepared.',
+        {
+          approval_id: approval.approval_id,
+          generated_test_id: generated.id,
+          reason: 'context_changed',
+          files: [file],
+          retryable: true,
+        },
+      );
+    }
+    const targetQueued = this.testWriteTargetChangeQueue.shift();
+    if (targetQueued !== undefined) {
+      const file = targetQueued ?? generated.files[0]?.path ?? '';
+      approval.status = 'invalidated';
+      approval.invalidated_reason = 'target_file_changed';
+      approval.decided_at = now;
+      generated.approvalId = null;
+      generated.state = 'failed';
+      throw mockError(
+        'TARGET_FILE_CHANGED',
+        'A target file changed on disk before the files were written.',
+        {
+          approval_id: approval.approval_id,
+          generated_test_id: generated.id,
+          reason: 'file_hash_changed',
+          files: [file],
+          retryable: false,
+        },
+      );
+    }
+    if (generated.state !== 'proposed') {
+      approval.status = 'invalidated';
+      approval.invalidated_reason = 'generated_test_not_proposed';
+      approval.decided_at = now;
+      throw mockError('APPROVAL_CONTEXT_CHANGED', 'The generated test proposal is no longer proposed.', {
+        approval_id: approval.approval_id,
+        generated_test_id: generated.id,
+        reason: 'not_proposed',
+        state: generated.state,
+        files: [],
+        retryable: false,
+      });
+    }
+    const ws = this.activeWorkspace();
+    if (!ws) throw mockError('NO_ACTIVE_WORKSPACE', 'No active workspace is selected.');
+    const snapshotId = `snapshot-${++this.snapshotSeq}`;
+    // Write the approved files into the mock workspace (tests can read them through getMockFile).
+    for (const file of generated.files) {
+      this.fileOverrides.set(file.path, file.content ?? '');
+    }
+    generated.state = 'approved_written';
+    generated.writtenAt = now;
+    generated.snapshotId = snapshotId;
+    generated.approvalId = approval.approval_id;
+    approval.status = 'executed';
+    approval.decided_at = now;
+    approval.decided_by = 'yerel kullanıcı';
+    approval.executed_at = now;
+    // Start the generated test run (live through evt.tests.*, results marked is_generated).
+    const config = this.testsConfigForWorkspace(ws);
+    const sessionId = generated.sessionId || this.ensureActiveSession(ws);
+    const plan = buildGeneratedRunPlan(generated.selection);
+    const effectivePlan: MockTestPlanItem[] =
+      plan.length > 0
+        ? plan
+        : [
+            {
+              test_key: 'Siparis.Api.Tests.Generated.ApiEndpointTests.Get_Kok_Donus_Doner',
+              name: 'GET / döner',
+              outcome: 'passed',
+              duration_ms: 12,
+            },
+          ];
+    this.testRunSeq += 1;
+    const runId = `test-run-${this.testRunSeq}`;
+    const run: TestRun = {
+      id: runId,
+      session_id: sessionId,
+      workspace_id: ws.id,
+      framework: 'dotnet',
+      ...(config.dotnet ? { target: config.dotnet.path } : {}),
+      trigger: 'generated_tests',
+      status: 'running',
+      totals_passed: 0,
+      totals_failed: 0,
+      totals_skipped: 0,
+      totals_total: effectivePlan.length,
+      started_at: now,
+      duration_ms: null,
+    };
+    const record: MockTestRunRecord = {
+      run,
+      results: [],
+      plan: effectivePlan,
+      nextIndex: 0,
+      scenario: 'ok',
+      sessionId,
+      workspaceId: ws.id,
+      timer: null,
+      generated: true,
+    };
+    this.testRuns.push(record);
+    this.runningTestRunId = run.id;
+    if (this.autoTick) this.startTestsTimer();
+    generated.runId = runId;
+    approval.result = {
+      generated_test_id: generated.id,
+      snapshot_id: snapshotId,
+      test_run_id: runId,
+    };
+    return {
+      approval: this.approvalWire(approval),
+      generated_test_id: generated.id,
+      test_run_id: runId,
+    };
+  }
+
+  /**
+   * #16: after approving a failed-test fix, runs only the related failed test
+   * again. The queued outcome decides the rerun result:
+   *  - verified → the test passes; still_open → it fails again; skipped → it is
+   *    skipped (never verified); unverified → the rerun cannot complete.
+   */
+  private startTestFixRerun(
+    fix: MockFix,
+    approval: MockApproval,
+    now: string,
+    snapshotId: string,
+  ): ApprovalsDecideResult & { test_run_id: string } {
+    const ws = this.activeWorkspace();
+    if (!ws) throw mockError('NO_ACTIVE_WORKSPACE', 'No active workspace is selected.');
+    const outcome = this.testFixRerunQueue.shift() ?? 'verified';
+    const located = fix.detail.test_result_id ? this.findTestResult(fix.detail.test_result_id) : null;
+    const source = located?.result ?? null;
+    const testKey = source?.test_key ?? 'Siparis.Api.Tests.OrderImportServiceTests.Import_Json_Dosyasi_Siparis_Uretir';
+    const testName = source?.name ?? 'Import_Json_Dosyasi_Siparis_Uretir';
+    const failureMessage = source?.failure_message ?? 'Assert.Equal() Failure: Values differ';
+    const locationFile = source?.location_file ?? 'tests/Siparis.Api.Tests/OrderImportServiceTests.cs';
+    const locationLine = source?.location_line ?? 48;
+    const stackTrace = source?.stack_trace;
+    const plan: MockTestPlanItem[] =
+      outcome === 'unverified'
+        ? []
+        : [
+            {
+              test_key: testKey,
+              name: testName,
+              outcome: outcome === 'verified' ? 'passed' : outcome === 'skipped' ? 'skipped' : 'failed',
+              duration_ms: outcome === 'verified' ? 96 : 121,
+              ...(outcome === 'still_open'
+                ? {
+                    failure_message: failureMessage,
+                    location_file: locationFile,
+                    location_line: locationLine,
+                    ...(stackTrace ? { stack_trace: stackTrace } : {}),
+                  }
+                : {}),
+            },
+          ];
+    const config = this.testsConfigForWorkspace(ws);
+    this.testRunSeq += 1;
+    const runId = `test-run-${this.testRunSeq}`;
+    const run: TestRun = {
+      id: runId,
+      session_id: fix.sessionId,
+      workspace_id: ws.id,
+      framework: 'dotnet',
+      ...(config.dotnet ? { target: config.dotnet.path } : {}),
+      filter: testKey,
+      trigger: 'fix_rerun',
+      status: 'running',
+      totals_passed: 0,
+      totals_failed: 0,
+      totals_skipped: 0,
+      totals_total: plan.length,
+      started_at: now,
+      duration_ms: null,
+    };
+    const record: MockTestRunRecord = {
+      run,
+      results: [],
+      plan,
+      nextIndex: 0,
+      scenario: 'ok',
+      sessionId: fix.sessionId,
+      workspaceId: ws.id,
+      timer: null,
+    };
+    this.testRuns.push(record);
+    this.runningTestRunId = run.id;
+    fix.testRerunRunId = runId;
+    fix.detail.rerun_run_id = runId;
+    fix.detail.rerun_outcome = null;
+    approval.result = {
+      fix_id: fix.detail.fix_id,
+      snapshot_id: snapshotId,
+      test_result_id: fix.detail.test_result_id ?? null,
+      rerun_run_id: runId,
+      test_run_id: runId,
+      rerun_outcome: null,
+      rerun_note: null,
+      rescan_outcome: null,
+      test_expectation_changed: fix.detail.test_expectation_changed,
+    };
+    this.emit(EVENTS.fixUpdated, {
+      fix_id: fix.detail.fix_id,
+      state: 'applied',
+    } satisfies FixUpdatedEvent);
+    if (outcome === 'unverified') {
+      // The rerun cannot complete: the run fails and the result is never "doğrulandı".
+      this.finishTestRun(record, 'failed', 'RUNNER_ERROR');
+    } else if (this.autoTick) {
+      this.startTestsTimer();
+    }
+    return {
+      approval: this.approvalWire(approval),
+      test_run_id: runId,
+    };
+  }
+
+  /** #16: derives `rerun_outcome` / `rescan_outcome` / note from the finished rerun run. */
+  private applyTestFixRerunOutcome(record: MockTestRunRecord, status: TestRunStatus): void {
+    const fixing = this.fixes.find((f) => f.testRerunRunId === record.run.id);
+    if (!fixing) return;
+    const rerunResult = record.results[0] ?? null;
+    let rerunOutcome: string | null = null;
+    let rescanOutcome: 'verified' | 'still_open' | 'unverified' = 'unverified';
+    let note: string | null = 'Yeniden çalıştırma tamamlanamadı.';
+    if (status === 'completed' && rerunResult?.status === 'passed') {
+      rerunOutcome = 'passed';
+      rescanOutcome = 'verified';
+      note = null;
+    } else if (status === 'completed' && rerunResult?.status === 'failed') {
+      rerunOutcome = 'failed';
+      rescanOutcome = 'still_open';
+      note = 'Test hâlâ başarısız.';
+    } else if (status === 'completed' && rerunResult?.status === 'skipped') {
+      rerunOutcome = 'skipped';
+      rescanOutcome = 'still_open';
+      note = 'Test atlandı; geçti sayılmaz ve doğrulanmış sayılmaz.';
+    } else if (status !== 'completed') {
+      rerunOutcome = null;
+      rescanOutcome = 'unverified';
+      note = `Yeniden çalıştırma tamamlanamadı (${status}).`;
+    }
+    fixing.detail.rerun_outcome = rerunOutcome;
+    fixing.detail.rescan_outcome = rescanOutcome;
+    fixing.detail.rerun_note = note;
+    const approval = [...this.approvals]
+      .reverse()
+      .find((a) => a.kind === 'fix_apply' && a.subject_id === fixing.detail.fix_id);
+    if (approval) {
+      approval.result = {
+        fix_id: fixing.detail.fix_id,
+        snapshot_id: fixing.detail.snapshot_id,
+        test_result_id: fixing.detail.test_result_id,
+        test_run_id: record.run.id,
+        rerun_run_id: record.run.id,
+        rerun_outcome: rerunOutcome,
+        rerun_note: note,
+        rescan_outcome: rescanOutcome,
+        test_expectation_changed: fixing.detail.test_expectation_changed,
+      };
+    }
+    this.emit(EVENTS.fixUpdated, {
+      fix_id: fixing.detail.fix_id,
+      state: fixing.detail.state,
+      rescan_outcome: rescanOutcome,
+    } satisfies FixUpdatedEvent);
+  }
+
   private rejectFix(p: FixIdParams): FixDetail {
     this.requireConsent();
     const id = String(p.fix_id ?? '');
@@ -2805,7 +3804,7 @@ export class MockTransport {
         approval.decided_at = now;
       }
     }
-    if (fix.detail.origin !== 'ai_solve') {
+    if (fix.detail.origin !== 'ai_solve' && fix.detail.origin !== 'ai_test_fix') {
       this.recordOwnProposalRejection(
         fix.findingId,
         fix.detail.own_proposal_text ?? null,
@@ -2839,7 +3838,7 @@ export class MockTransport {
     if (fix.filePath !== undefined && fix.fileBefore !== undefined) {
       this.fileOverrides.set(fix.filePath, fix.fileBefore);
     }
-    const target = this.findFinding(fix.findingId);
+    const target = fix.findingId !== null ? this.findFinding(fix.findingId) : null;
     if (target) {
       const statusBefore = target.finding.status;
       target.finding.status = 'open';
@@ -2882,11 +3881,12 @@ export class MockTransport {
    * `ai_solve` rejections keep the #08 shape (no row).
    */
   private recordOwnProposalRejection(
-    findingId: string,
+    findingId: string | null,
     instruction: string | null,
     fixId: string | null,
     approvalId: string | null,
   ): void {
+    if (findingId === null) return;
     const target = this.findFinding(findingId);
     if (!target) return;
     const now = this.nowIso();
@@ -3119,6 +4119,11 @@ export class MockTransport {
       reverted_at: null,
       invalidated_reason: null,
       own_proposal_text: instruction,
+      root_cause: null,
+      test_result_id: null,
+      rerun_run_id: null,
+      rerun_outcome: null,
+      rerun_note: null,
     };
     this.fixes.push({
       detail,
@@ -3454,43 +4459,174 @@ export class MockTransport {
         if (a.run.started_at !== b.run.started_at) return a.run.started_at < b.run.started_at ? -1 : 1;
         return a.run.id < b.run.id ? -1 : 1;
       });
+    const sessionGenerated = this.generatedTests.filter(
+      (item) => item.sessionId === sessionId && item.state === 'approved_written',
+    );
+    const sessionTestFixes = sessionFixes.filter((fix) => fix.detail.origin === 'ai_test_fix');
+    const testSectionItems: ReportItem[] = [];
+    for (const record of sessionTestRuns) {
+      const run = record.run;
+      const fields: ReportField[] = [
+        field('Çerçeve', TEST_FRAMEWORK_LONG[run.framework]),
+        field('Durum', testRunStatusLabel(run.status)),
+        field('Sonuçlar', testSummaryLine(run.totals_passed, run.totals_failed, run.totals_skipped)),
+      ];
+      if (run.totals_skipped > 0) fields.push(field('Not', TESTS_SUMMARY_NOTE));
+      if (run.error_message) fields.push(field('Açıklama', run.error_message));
+      testSectionItems.push({
+        title: `Test çalıştırması: ${TEST_FRAMEWORK_LONG[run.framework]} — ${formatDateTime(run.started_at)}`,
+        fields,
+      });
+      for (const item of this.sortedTestResults(record)) {
+        if (item.status !== 'failed') continue;
+        const failureFields: ReportField[] = [field('Hata mesajı', item.failure_message ?? '—')];
+        if (item.location_file) {
+          failureFields.push(
+            field(
+              'Konum',
+              item.location_line !== null && item.location_line !== undefined
+                ? `${item.location_file}:${item.location_line}`
+                : item.location_file,
+            ),
+          );
+        }
+        testSectionItems.push({ title: `Başarısız test: ${item.name}`, fields: failureFields });
+      }
+    }
+    // #14: generated test files that were written, with their auto-run totals.
+    for (const generated of sessionGenerated) {
+      const run = generated.runId
+        ? (this.testRuns.find((record) => record.run.id === generated.runId)?.run ?? null)
+        : null;
+      const runText = run
+        ? `${testRunStatusLabel(run.status)} (geçti ${run.totals_passed}, kaldı ${run.totals_failed}, atlandı ${run.totals_skipped}, toplam ${run.totals_total})`
+        : '—';
+      testSectionItems.push({
+        title: `Üretilen test dosyaları: ${generated.id}`,
+        fields: [
+          field('Üretim', generated.id),
+          field('Hedef', '.NET/C#'),
+          field(
+            'Dosyalar',
+            generated.files
+              .map((file) => `${file.path} (${file.is_new ? 'yeni' : 'değişecek'})`)
+              .join(', '),
+          ),
+          field('Koşu', generated.runId ?? '—'),
+          field('Sonuç', runText),
+          field('Beklenti değişikliği', generated.testExpectationChanged ? 'var' : 'yok'),
+          field('Yazılma', generated.writtenAt ? formatDateTime(generated.writtenAt) : '—'),
+        ],
+      });
+    }
+    // #16: failed-test fixes (root cause, rerun outcome, expectation change, revert).
+    for (const fix of sessionTestFixes) {
+      const detail = fix.detail;
+      const located = detail.test_result_id ? this.findTestResult(detail.test_result_id) : null;
+      const testName = located?.result.name ?? detail.summary;
+      const resultText = testFixResultText(detail);
+      const approval = this.approvals.find((a) => a.subject_id === detail.fix_id);
+      const rerunText = detail.rerun_run_id
+        ? `${detail.rerun_run_id}${detail.rerun_outcome ? ` (${testRerunOutcomeLabel(detail.rerun_outcome)})` : ''}`
+        : '—';
+      const fields: ReportField[] = [
+        field('Test', testName),
+        field('Kaynak', 'AI test düzeltmesi'),
+        field('Durum', FIX_STATE_LABELS[detail.state as keyof typeof FIX_STATE_LABELS] ?? detail.state),
+        field('Sonuç', resultText),
+        field('Kök neden', detail.root_cause ?? '—'),
+        field('Özet', detail.summary ?? '—'),
+        field(
+          'Dosyalar',
+          detail.files
+            .map(
+              (file) =>
+                `${file.path} (+${file.added} / -${file.removed})${file.is_test_file ? ' (test dosyası)' : ''}`,
+            )
+            .join(', ') || '—',
+        ),
+        field('Guard', detail.guard_result),
+        field('Test beklentisi değişikliği', detail.test_expectation_changed ? 'var' : 'yok'),
+        field('Yeniden çalıştırma', rerunText),
+        field('Yeniden çalıştırma sonucu', testRerunOutcomeLabel(detail.rerun_outcome)),
+      ];
+      if (detail.rerun_note) fields.push(field('Not', detail.rerun_note));
+      fields.push(
+        field(
+          'Onay',
+          approval ? `${approvalStatusLabel(approval.status)} (${approval.approval_id})` : '—',
+        ),
+        field('Geri dönüş noktası', detail.snapshot_id ?? '—'),
+        field('Oluşturma', formatDateTime(detail.created_at)),
+        field('Uygulanma', detail.applied_at ? formatDateTime(detail.applied_at) : '—'),
+        field('Geri alma', detail.reverted_at ? formatDateTime(detail.reverted_at) : '—'),
+      );
+      const body = detail.files
+        .map((file) => `Dosya: ${file.path}\n${file.diff.trimEnd()}`)
+        .join('\n\n');
+      testSectionItems.push({
+        title: `Test düzeltmesi ${detail.fix_id} — ${resultText}`,
+        fields,
+        ...(body ? { body } : {}),
+      });
+      if (detail.test_expectation_changed && (detail.state === 'applied' || detail.state === 'reverted')) {
+        const expectationFiles =
+          detail.files.filter((file) => file.is_test_file).map((file) => file.path).join(', ') || '—';
+        testSectionItems.push({
+          title: `Test beklentisi değişikliği: ${expectationFiles}`,
+          fields: [
+            field('Kaynak', 'AI test düzeltmesi'),
+            field('Düzeltme', detail.fix_id),
+            field('Test', testName),
+            field('Dosyalar', expectationFiles),
+            field(
+              'Durum',
+              detail.state === 'reverted'
+                ? 'kullanıcı onayıyla uygulandı (geri alındı)'
+                : 'kullanıcı onayıyla uygulandı',
+            ),
+          ],
+        });
+      }
+      if (detail.state === 'reverted') {
+        testSectionItems.push({
+          title: `Geri alma — ${detail.fix_id}`,
+          fields: [
+            field('Kaynak', 'AI test düzeltmesi'),
+            field('Düzeltme', detail.fix_id),
+            field('Test', testName),
+            field('Geri alma zamanı', detail.reverted_at ? formatDateTime(detail.reverted_at) : '—'),
+            field(
+              'Not',
+              'Dosyalar önceki haline döndürüldü; test beklentisi değişikliği kaydı korunur.',
+            ),
+          ],
+        });
+      }
+    }
+    // #14: expectation changes of written generated tests are separate items.
+    for (const generated of sessionGenerated) {
+      if (!generated.testExpectationChanged) continue;
+      const expectationFiles =
+        generated.expectationChangeFiles.length > 0
+          ? generated.expectationChangeFiles.join(', ')
+          : '—';
+      testSectionItems.push({
+        title: `Test beklentisi değişikliği: ${expectationFiles}`,
+        fields: [
+          field('Kaynak', 'Üretilen testler'),
+          field('Üretim', generated.id),
+          field('Dosyalar', expectationFiles),
+          field('Durum', 'kullanıcı onayıyla uygulandı'),
+        ],
+      });
+    }
     push(
-      sessionTestRuns.length > 0
+      testSectionItems.length > 0
         ? {
             key: 'test_results',
             title: 'Test sonuçları',
-            items: sessionTestRuns.flatMap((record) => {
-              const run = record.run;
-              const fields: ReportField[] = [
-                field('Çerçeve', TEST_FRAMEWORK_LONG[run.framework]),
-                field('Durum', testRunStatusLabel(run.status)),
-                field(
-                  'Sonuçlar',
-                  testSummaryLine(run.totals_passed, run.totals_failed, run.totals_skipped),
-                ),
-              ];
-              if (run.totals_skipped > 0) fields.push(field('Not', TESTS_SUMMARY_NOTE));
-              if (run.error_message) fields.push(field('Açıklama', run.error_message));
-              const runItem = {
-                title: `Test çalıştırması: ${TEST_FRAMEWORK_LONG[run.framework]} — ${formatDateTime(run.started_at)}`,
-                fields,
-              };
-              const failedItems = this.sortedTestResults(record)
-                .filter((item) => item.status === 'failed')
-                .map((item) => {
-                  const location = item.location_file
-                    ? item.location_line !== null && item.location_line !== undefined
-                      ? `${item.location_file}:${item.location_line}`
-                      : item.location_file
-                    : null;
-                  const failureFields: ReportField[] = [
-                    field('Hata mesajı', item.failure_message ?? '—'),
-                  ];
-                  if (location) failureFields.push(field('Konum', location));
-                  return { title: `Başarısız test: ${item.name}`, fields: failureFields };
-                });
-              return [runItem, ...failedItems];
-            }),
+            items: testSectionItems,
             tables: [],
           }
         : null,
@@ -3840,6 +4976,13 @@ export class MockTransport {
     approval.decided_at = this.nowIso();
     approval.decided_by = ACTIVE_ACCEPTED_BY;
     this.activePreparations.delete(approval.approval_id);
+    if (approval.kind === 'test_write') {
+      const generated = this.generatedTests.find((item) => item.id === approval.subject_id);
+      if (generated && generated.state === 'proposed') {
+        generated.state = 'rejected';
+        generated.approvalId = null;
+      }
+    }
     return { approval: this.approvalWire(approval) };
   }
 
@@ -4237,7 +5380,7 @@ export class MockTransport {
   private finishRescan(rescan: RunningRescan, outcome: RescanOutcome, cancelled: boolean): void {
     const finishedAt = this.nowIso();
     const fix = this.fixes.find((f) => f.detail.fix_id === rescan.fix_id);
-    const target = fix ? this.findFinding(fix.findingId) : null;
+    const target = fix && fix.findingId !== null ? this.findFinding(fix.findingId) : null;
     if (fix) {
       fix.detail.rescan_outcome = outcome;
     }
@@ -4432,6 +5575,7 @@ export class MockTransport {
         ? { target: p.target }
         : { target: project.path }),
       ...(typeof p.filter === 'string' && p.filter !== '' ? { filter: p.filter } : {}),
+      trigger: 'manual',
       status: 'running',
       totals_passed: 0,
       totals_failed: 0,
@@ -4576,6 +5720,8 @@ export class MockTransport {
       run_id: record.run.id,
       status,
     } satisfies TestsUpdatedEvent);
+    // #16: a single-test rerun settles the owning test fix outcome.
+    this.applyTestFixRerunOutcome(record, status);
   }
 
   private startTestsTimer(): void {
@@ -4669,6 +5815,27 @@ function fixOriginLabel(origin: string): string {
     ai_update_fix: 'AI güncelleme düzeltmesi',
   };
   return labels[origin] ?? origin;
+}
+
+function testRerunOutcomeLabel(outcome: string | null | undefined): string {
+  if (outcome === 'passed') return 'geçti';
+  if (outcome === 'failed') return 'kaldı';
+  if (outcome === 'skipped') return 'atlandı';
+  return '—';
+}
+
+function testFixResultText(detail: FixDetail): string {
+  if (detail.state !== 'applied' && detail.state !== 'reverted') {
+    return FIX_STATE_LABELS[detail.state as keyof typeof FIX_STATE_LABELS] ?? detail.state;
+  }
+  if (detail.rescan_outcome === 'verified') return 'düzeltildi ve doğrulandı';
+  if (detail.rescan_outcome === 'still_open') {
+    return detail.rerun_outcome === 'skipped'
+      ? 'hâlâ başarısız (test atlandı; doğrulanmış sayılmaz)'
+      : 'hâlâ başarısız';
+  }
+  if (detail.rescan_outcome === 'unverified') return 'doğrulanamadı';
+  return '—';
 }
 
 function approvalStatusLabel(status: string): string {

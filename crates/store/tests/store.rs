@@ -139,7 +139,7 @@ fn finding(
 #[test]
 fn open_configures_pragmas_and_records_migrations() {
     let (db, _dir) = open_db("pragmas");
-    assert_eq!(db.schema_version(), 8);
+    assert_eq!(db.schema_version(), 9);
     let conn = db.conn();
     let journal: String = conn
         .query_row("PRAGMA journal_mode", [], |r| r.get(0))
@@ -171,6 +171,7 @@ fn open_configures_pragmas_and_records_migrations() {
             (6, "ai_local_connections".to_string(), NOW.to_string()),
             (7, "active_testing".to_string(), NOW.to_string()),
             (8, "test_runs".to_string(), NOW.to_string()),
+            (9, "generated_tests_and_fixes".to_string(), NOW.to_string()),
         ]
     );
 }
@@ -404,7 +405,9 @@ fn round_three_tables_record_decisions_ai_calls_approvals_snapshots_and_fixes() 
             guard_result: "ok",
             touches_tests: false,
             test_expectation_changed: false,
+            test_result_id: None,
             created_at: NOW,
+            root_cause: None,
         },
     )
     .unwrap();
@@ -430,7 +433,9 @@ fn round_three_tables_record_decisions_ai_calls_approvals_snapshots_and_fixes() 
             guard_result: "ok",
             touches_tests: false,
             test_expectation_changed: false,
+            test_result_id: None,
             created_at: NOW,
+            root_cause: None,
         }
     )
     .is_err());
@@ -454,7 +459,7 @@ fn reopening_an_up_to_date_database_is_a_noop() {
         settings::set(&db.conn(), "telemetry_enabled", &serde_json::json!(false), NOW).unwrap();
     }
     let db = Database::open(&path, NOW2).unwrap();
-    assert_eq!(db.schema_version(), 8);
+    assert_eq!(db.schema_version(), 9);
     assert!(!dir.join("backups").exists(), "no backup when nothing is pending");
     let value = settings::get(&db.conn(), "telemetry_enabled").unwrap();
     assert_eq!(value, Some(serde_json::json!(false)));
@@ -471,7 +476,7 @@ fn pending_migration_takes_a_backup_first_and_prunes_old_ones() {
     }
     // Same database opened by the newer build -> pending migrations + backup.
     let db = Database::open(&path, NOW2).unwrap();
-    assert_eq!(db.schema_version(), 8);
+    assert_eq!(db.schema_version(), 9);
     let backups: Vec<PathBuf> = std::fs::read_dir(dir.join("backups"))
         .unwrap()
         .map(|e| e.unwrap().path())
@@ -1215,25 +1220,15 @@ fn migration_0006_preserves_ai_rows_fk_links_and_extends_the_provider_check() {
             },
         )
         .unwrap();
-        duyarga_store::repos::fixes::insert(
-            &conn,
-            &NewFixRow {
-                id: "fix-6",
-                session_id: "sess-6",
-                finding_id: Some("f-6"),
-                origin: "ai_solve",
-                ai_call_id: Some("call-6"),
-                state: "proposed",
-                base_manifest_json: "[]",
-                files_json: "[]",
-                diff_json: "{}",
-                summary_added: 1,
-                summary_removed: 1,
-                guard_result: "ok",
-                touches_tests: false,
-                test_expectation_changed: false,
-                created_at: NOW,
-            },
+        // Seed with the schema-5 column set (the repo insert targets the latest
+        // schema; `root_cause`/`test_result_id` arrive with migration 0009).
+        conn.execute(
+            "INSERT INTO fixes (id, session_id, finding_id, origin, ai_call_id, state, base_manifest_json,
+                                files_json, diff_json, summary_added, summary_removed, guard_result,
+                                touches_tests, test_expectation_changed, created_at)
+             VALUES ('fix-6', 'sess-6', 'f-6', 'ai_solve', 'call-6', 'proposed', '[]', '[]', '{}', 1, 1,
+                     'ok', 0, 0, ?1)",
+            rusqlite::params![NOW],
         )
         .unwrap();
         duyarga_store::repos::decisions::insert(
@@ -1264,7 +1259,7 @@ fn migration_0006_preserves_ai_rows_fk_links_and_extends_the_provider_check() {
     // Upgrade to the latest schema: migration 0006 rebuilds both tables with foreign keys off
     // (and later migrations apply on top).
     let db = Database::open(&path, NOW2).unwrap();
-    assert_eq!(db.schema_version(), 8);
+    assert_eq!(db.schema_version(), 9);
     assert!(dir.join("backups").exists(), "pre-5 backup was taken");
     let mut backup_names: Vec<String> = std::fs::read_dir(dir.join("backups"))
         .unwrap()
@@ -1420,25 +1415,15 @@ fn migration_0007_adds_active_testing_tables_and_rebuilds_approvals_without_null
             },
         )
         .unwrap();
-        duyarga_store::repos::fixes::insert(
-            &conn,
-            &NewFixRow {
-                id: "fix-7",
-                session_id: "sess-7",
-                finding_id: Some("f-7"),
-                origin: "ai_solve",
-                ai_call_id: None,
-                state: "proposed",
-                base_manifest_json: "[]",
-                files_json: "[]",
-                diff_json: "{}",
-                summary_added: 1,
-                summary_removed: 1,
-                guard_result: "ok",
-                touches_tests: false,
-                test_expectation_changed: false,
-                created_at: NOW,
-            },
+        // Seed with the schema-6 column set (the repo insert targets the latest
+        // schema; `root_cause`/`test_result_id` arrive with migration 0009).
+        conn.execute(
+            "INSERT INTO fixes (id, session_id, finding_id, origin, ai_call_id, state, base_manifest_json,
+                                files_json, diff_json, summary_added, summary_removed, guard_result,
+                                touches_tests, test_expectation_changed, created_at)
+             VALUES ('fix-7', 'sess-7', 'f-7', 'ai_solve', NULL, 'proposed', '[]', '[]', '{}', 1, 1,
+                     'ok', 0, 0, ?1)",
+            rusqlite::params![NOW],
         )
         .unwrap();
         conn.execute("UPDATE fixes SET approval_id = 'appr-7' WHERE id = 'fix-7'", []).unwrap();
@@ -1469,7 +1454,7 @@ fn migration_0007_adds_active_testing_tables_and_rebuilds_approvals_without_null
 
     // Upgrade to the latest schema: migration 0007 rebuilds `approvals` with foreign keys off.
     let db = Database::open(&path, NOW2).unwrap();
-    assert_eq!(db.schema_version(), 8);
+    assert_eq!(db.schema_version(), 9);
     let conn = db.conn();
     let fk: i64 = conn.query_row("PRAGMA foreign_keys", [], |r| r.get(0)).unwrap();
     assert_eq!(fk, 1, "foreign keys are re-enabled after the migration");
@@ -1639,9 +1624,10 @@ fn migration_0008_adds_test_runs_and_results_with_constraints_and_recovery() {
         insert_scan(&conn, "scan-8", "sess-8", "ws-8", NOW);
     }
 
-    // Upgrade to schema 8.
+    // Upgrade to the latest schema: migration 0008 applies on the schema-7 DB
+    // (and 0009 applies on top; the 0008 tables/constraints stay as asserted).
     let db = Database::open(&path, NOW2).unwrap();
-    assert_eq!(db.schema_version(), 8);
+    assert_eq!(db.schema_version(), 9);
     let conn = db.conn();
 
     // A run row starts as running with zero totals.
@@ -1654,6 +1640,7 @@ fn migration_0008_adds_test_runs_and_results_with_constraints_and_recovery() {
             framework: "dotnet",
             target: Some("tests/Siparis.Tests/Siparis.Tests.csproj"),
             filter: None,
+            trigger: "manual",
             started_at: NOW,
             created_at: NOW,
         },
@@ -1721,6 +1708,7 @@ fn migration_0008_adds_test_runs_and_results_with_constraints_and_recovery() {
                 remaining_steps_json: None,
                 screenshot_path: None,
                 output_excerpt: None,
+                is_generated: false,
                 created_at: NOW2,
             },
             NewTestResultRow {
@@ -1738,6 +1726,7 @@ fn migration_0008_adds_test_runs_and_results_with_constraints_and_recovery() {
                 remaining_steps_json: None,
                 screenshot_path: None,
                 output_excerpt: None,
+                is_generated: false,
                 created_at: NOW2,
             },
             NewTestResultRow {
@@ -1755,6 +1744,7 @@ fn migration_0008_adds_test_runs_and_results_with_constraints_and_recovery() {
                 remaining_steps_json: None,
                 screenshot_path: None,
                 output_excerpt: None,
+                is_generated: false,
                 created_at: NOW2,
             },
         ],
@@ -1777,6 +1767,7 @@ fn migration_0008_adds_test_runs_and_results_with_constraints_and_recovery() {
             remaining_steps_json: None,
             screenshot_path: None,
             output_excerpt: None,
+            is_generated: false,
             created_at: NOW2,
         }],
     )
@@ -1839,6 +1830,7 @@ fn migration_0008_adds_test_runs_and_results_with_constraints_and_recovery() {
             framework: "angular",
             target: Some("siparis-app"),
             filter: Some("orders"),
+            trigger: "manual",
             started_at: NOW2,
             created_at: NOW2,
         },
@@ -1871,6 +1863,7 @@ fn migration_0008_adds_test_runs_and_results_with_constraints_and_recovery() {
             framework: "dotnet",
             target: None,
             filter: None,
+            trigger: "manual",
             started_at: NOW2,
             created_at: NOW2,
         },
@@ -1896,4 +1889,304 @@ fn migration_0008_adds_test_runs_and_results_with_constraints_and_recovery() {
             rusqlite::params![NOW],
         )
         .is_err());
+}
+
+#[test]
+fn migration_0009_adds_generated_tests_and_test_fix_columns_preserving_rows() {
+    use duyarga_store::repos::{
+        ai as ai_repo, approvals as approvals_repo, decisions as decisions_repo,
+        fixes as fixes_repo, generated as generated_repo, snapshots as snapshots_repo,
+        tests as tests_repo,
+    };
+
+    let dir = temp_dir("round8-migration-0009");
+    let path = dir.join("duyarga.db");
+
+    // Build a schema-8 database with rows that reference ai_calls/approvals.
+    {
+        let db = Database::open_with_migrations(&path, &MIGRATIONS[..8], NOW).unwrap();
+        assert_eq!(db.schema_version(), 8);
+        let conn = db.conn();
+        insert_workspace(&conn, "ws-9", "C:/work/r9");
+        insert_session(&conn, "sess-9", "ws-9");
+        insert_scan(&conn, "scan-9", "sess-9", "ws-9", NOW);
+        findings::insert_many(
+            &conn,
+            &[finding(
+                "f-9",
+                "sess-9",
+                "ws-9",
+                "scan-9",
+                Origin::Code,
+                Severity::High,
+                "fp-9",
+                Some("src/A.cs"),
+                None,
+            )],
+            NOW,
+        )
+        .unwrap();
+        ai_repo::insert_call(
+            &conn,
+            &NewAiCallRow {
+                id: "call-9",
+                session_id: Some("sess-9"),
+                workspace_id: Some("ws-9"),
+                provider: "openai",
+                model: "gpt-4o-mini",
+                base_url: None,
+                purpose: "finding_fix",
+                linked_entity_type: Some("finding"),
+                linked_entity_id: Some("f-9"),
+                context_manifest_json: "{}",
+                context_hash: "hash-9",
+                context_bytes: 2,
+                status: "awaiting_approval",
+                decided_at: None,
+                decided_by: None,
+                client_request_id: None,
+                created_at: NOW,
+            },
+        )
+        .unwrap();
+        approvals_repo::insert(
+            &conn,
+            &NewApprovalRow {
+                id: "ap-9",
+                session_id: Some("sess-9"),
+                kind: "fix_apply",
+                subject_type: "fix",
+                subject_id: "fix-9",
+                payload_json: "{\"fix_id\":\"fix-9\"}",
+                payload_hash: "h9",
+                confirmations_json: None,
+                client_request_id: None,
+                requested_at: NOW,
+            },
+        )
+        .unwrap();
+        // Schema-8 column sets for the rebuilt/altered tables.
+        conn.execute(
+            "INSERT INTO fixes (id, session_id, finding_id, origin, ai_call_id, state, base_manifest_json,
+                                files_json, diff_json, summary_added, summary_removed, guard_result,
+                                touches_tests, test_expectation_changed, approval_id, created_at)
+             VALUES ('fix-9', 'sess-9', 'f-9', 'ai_solve', 'call-9', 'proposed', '[]', '[]', '{}', 0, 0,
+                     'ok', 0, 0, 'ap-9', ?1)",
+            rusqlite::params![NOW],
+        )
+        .unwrap();
+        decisions_repo::insert(
+            &conn,
+            &NewDecisionRow {
+                id: "dec-9",
+                finding_id: "f-9",
+                session_id: "sess-9",
+                option: "solve",
+                status_before: FindingStatus::Open,
+                status_after: FindingStatus::Open,
+                user_note: None,
+                own_proposal_text: None,
+                ai_call_id: Some("call-9"),
+                fix_id: Some("fix-9"),
+                approval_id: Some("ap-9"),
+                rescan_scan_id: None,
+                outcome: Some("not_applicable"),
+                is_bulk: false,
+                decided_by: "yerel kullanıcı",
+                decided_at: NOW,
+                client_request_id: None,
+            },
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO test_runs (id, session_id, workspace_id, framework, target, filter, status,
+                                     totals_passed, totals_failed, totals_skipped, totals_total,
+                                     started_at, created_at)
+             VALUES ('run-9', 'sess-9', 'ws-9', 'dotnet', 'tests/T/T.csproj', NULL, 'completed',
+                     1, 0, 0, 1, ?1, ?1)",
+            rusqlite::params![NOW],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO test_results (id, run_id, test_key, name, framework, status, created_at)
+             VALUES ('res-9', 'run-9', 'T.Pass', 'T.Pass', 'dotnet', 'passed', ?1)",
+            rusqlite::params![NOW],
+        )
+        .unwrap();
+    }
+
+    // Upgrade to schema 9 (migration 0009 rebuilds ai_calls/approvals with FKs off).
+    let db = Database::open(&path, NOW2).unwrap();
+    assert_eq!(db.schema_version(), 9);
+    let conn = db.conn();
+    let fk: i64 = conn.query_row("PRAGMA foreign_keys", [], |r| r.get(0)).unwrap();
+    assert_eq!(fk, 1, "foreign keys are re-enabled after the migration");
+
+    // Existing rows survived; links into ai_calls/approvals were not nulled.
+    let call = ai_repo::get_call(&conn, "call-9").unwrap().expect("ai_calls row preserved");
+    assert_eq!(call.status, "awaiting_approval");
+    let fix = fixes_repo::get(&conn, "fix-9").unwrap().unwrap();
+    assert_eq!(fix.ai_call_id.as_deref(), Some("call-9"));
+    assert_eq!(fix.approval_id.as_deref(), Some("ap-9"));
+    assert!(fix.root_cause.is_none());
+    assert!(fix.rerun_run_id.is_none());
+    assert!(fix.rerun_outcome.is_none());
+    let dec_call: Option<String> = conn
+        .query_row("SELECT ai_call_id FROM finding_decisions WHERE id = 'dec-9'", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(dec_call.as_deref(), Some("call-9"), "finding_decisions.ai_call_id must survive");
+    let run = tests_repo::get_run(&conn, "run-9").unwrap().unwrap();
+    assert_eq!(run.trigger, "manual", "existing runs default to the manual trigger");
+    let res = tests_repo::get_result(&conn, "res-9").unwrap().unwrap();
+    assert!(!res.is_generated, "existing results are not generated");
+
+    // Extended CHECK vocabularies.
+    conn.execute(
+        "INSERT INTO ai_calls (id, session_id, workspace_id, provider, model, purpose, context_manifest_json,
+                               context_hash, context_bytes, status, created_at)
+         VALUES ('gen-call', 'sess-9', 'ws-9', 'openai', 'gpt-4o-mini', 'generate_tests', '{}', 'h', 2,
+                 'awaiting_approval', ?1)",
+        rusqlite::params![NOW],
+    )
+    .expect("ai_calls.purpose accepts generate_tests (and still test_fix)");
+    conn.execute(
+        "INSERT INTO ai_calls (id, session_id, workspace_id, provider, model, purpose, context_manifest_json,
+                               context_hash, context_bytes, status, created_at)
+         VALUES ('test-fix-call', 'sess-9', 'ws-9', 'openai', 'gpt-4o-mini', 'test_fix', '{}', 'h', 2,
+                 'awaiting_approval', ?1)",
+        rusqlite::params![NOW],
+    )
+    .unwrap();
+    assert!(conn
+        .execute(
+            "INSERT INTO ai_calls (id, session_id, workspace_id, provider, model, purpose, context_manifest_json,
+                                   context_hash, context_bytes, status, created_at)
+             VALUES ('bad-purpose', 'sess-9', 'ws-9', 'openai', 'm', 'unknown_purpose', '{}', 'h', 2,
+                     'awaiting_approval', ?1)",
+            rusqlite::params![NOW],
+        )
+        .is_err());
+    approvals_repo::insert(
+        &conn,
+        &NewApprovalRow {
+            id: "ap-gen",
+            session_id: Some("sess-9"),
+            kind: "test_write",
+            subject_type: "generated_test",
+            subject_id: "gen-1",
+            payload_json: "{}",
+            payload_hash: "h",
+            confirmations_json: None,
+            client_request_id: None,
+            requested_at: NOW,
+        },
+    )
+    .expect("approvals.kind accepts test_write");
+
+    // generated_tests repository + state machine.
+    generated_repo::insert(
+        &conn,
+        &NewGeneratedTestRow {
+            id: "gen-1",
+            session_id: "sess-9",
+            workspace_id: "ws-9",
+            target: "dotnet",
+            ai_call_id: Some("gen-call"),
+            selection_json: r#"{"modules":[{"name":"SiparisService"}]}"#,
+            files_json: "[]",
+            state: "proposed",
+            guard_result: "ok",
+            test_expectation_changed: false,
+            expectation_change_files_json: "[]",
+            created_at: NOW,
+        },
+    )
+    .unwrap();
+    let gen = generated_repo::get(&conn, "gen-1").unwrap().unwrap();
+    assert_eq!(gen.state, "proposed");
+    assert_eq!(gen.workspace_id, "ws-9");
+    assert!(!gen.test_expectation_changed);
+    assert!(generated_repo::set_approval(&conn, "gen-1", "ap-gen").unwrap());
+    snapshots_repo::insert(
+        &conn,
+        &NewSnapshotRow {
+            id: "snap-9",
+            session_id: "sess-9",
+            workspace_id: "ws-9",
+            purpose: "test_write",
+            ref_id: "gen-1",
+            dir_path: "snapshots/snap-9",
+            manifest_json: "[]",
+            file_count: 0,
+            bytes: 0,
+            created_at: NOW,
+        },
+    )
+    .unwrap();
+    assert!(generated_repo::mark_approved_written(&conn, "gen-1", "ap-gen", "snap-9", NOW2).unwrap());
+    assert!(!generated_repo::mark_rejected(&conn, "gen-1").unwrap(), "approved_written is terminal");
+    assert!(!generated_repo::mark_failed(&conn, "gen-1").unwrap());
+    assert!(generated_repo::set_run(&conn, "gen-1", "run-9").unwrap());
+    let gen = generated_repo::get(&conn, "gen-1").unwrap().unwrap();
+    assert_eq!(gen.state, "approved_written");
+    assert_eq!(gen.snapshot_id.as_deref(), Some("snap-9"));
+    assert_eq!(gen.run_id.as_deref(), Some("run-9"));
+    assert_eq!(generated_repo::list_for_session(&conn, "sess-9").unwrap().len(), 1);
+
+    // generated_tests CHECKs: state and target are closed vocabularies.
+    assert!(conn
+        .execute(
+            "INSERT INTO generated_tests (id, session_id, workspace_id, target, selection_json, files_json, state, created_at)
+             VALUES ('gen-bad-state', 'sess-9', 'ws-9', 'dotnet', '{}', '[]', 'done', ?1)",
+            rusqlite::params![NOW],
+        )
+        .is_err());
+    assert!(conn
+        .execute(
+            "INSERT INTO generated_tests (id, session_id, workspace_id, target, selection_json, files_json, state, created_at)
+             VALUES ('gen-bad-target', 'sess-9', 'ws-9', 'angular', '{}', '[]', 'proposed', ?1)",
+            rusqlite::params![NOW],
+        )
+        .is_err());
+
+    // test_runs.trigger accepts generated_tests / fix_rerun, rejects unknown values.
+    conn.execute(
+        "INSERT INTO test_runs (id, session_id, workspace_id, framework, status, \"trigger\", started_at, created_at)
+         VALUES ('run-gen', 'sess-9', 'ws-9', 'dotnet', 'running', 'generated_tests', ?1, ?1)",
+        rusqlite::params![NOW],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO test_runs (id, session_id, workspace_id, framework, status, \"trigger\", started_at, created_at)
+         VALUES ('run-rerun', 'sess-9', 'ws-9', 'dotnet', 'running', 'fix_rerun', ?1, ?1)",
+        rusqlite::params![NOW],
+    )
+    .unwrap();
+    assert!(conn
+        .execute(
+            "INSERT INTO test_runs (id, session_id, workspace_id, framework, status, \"trigger\", started_at, created_at)
+             VALUES ('run-bad-trigger', 'sess-9', 'ws-9', 'dotnet', 'running', 'scheduled', ?1, ?1)",
+            rusqlite::params![NOW],
+        )
+        .is_err());
+
+    // fixes.rerun_outcome CHECK + accepted values.
+    assert!(conn
+        .execute("UPDATE fixes SET rerun_outcome = 'error' WHERE id = 'fix-9'", [])
+        .is_err());
+    conn.execute("UPDATE fixes SET rerun_outcome = 'passed', rerun_run_id = 'run-rerun' WHERE id = 'fix-9'", [])
+        .unwrap();
+    let fix = fixes_repo::get(&conn, "fix-9").unwrap().unwrap();
+    assert_eq!(fix.rerun_outcome.as_deref(), Some("passed"));
+    assert_eq!(fix.rerun_run_id.as_deref(), Some("run-rerun"));
+
+    // Session delete cascades new rows; workspace stays RESTRICT.
+    conn.execute("DELETE FROM sessions WHERE id = 'sess-9'", []).unwrap();
+    assert!(generated_repo::get(&conn, "gen-1").unwrap().is_none(), "generated_tests cascade with the session");
+    assert!(ai_repo::get_call(&conn, "gen-call").unwrap().is_none());
+    insert_session(&conn, "sess-keep", "ws-9");
+    assert!(
+        conn.execute("DELETE FROM workspaces WHERE id = 'ws-9'", []).is_err(),
+        "workspace stays RESTRICT while any session references it"
+    );
 }

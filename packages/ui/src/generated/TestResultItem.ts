@@ -14,4 +14,8 @@ test_key: string,
 /**
  * Display name (test title / fully qualified name).
  */
-name: string, framework: TestFramework, status: TestOutcome, duration_ms: number | null, failure_message?: string, location_file?: string, location_line?: number, stack_trace?: string, remaining_steps?: Array<string>, screenshot_path?: string, output_excerpt?: string, };
+name: string, framework: TestFramework, status: TestOutcome, duration_ms: number | null, failure_message?: string, location_file?: string, location_line?: number, stack_trace?: string, remaining_steps?: Array<string>, screenshot_path?: string, output_excerpt?: string, 
+/**
+ * True when the result belongs to a run of AI-generated tests (#14); omitted otherwise.
+ */
+is_generated?: boolean, };

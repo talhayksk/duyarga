@@ -69,6 +69,25 @@ pub fn pending_for_subject(
         .optional()?)
 }
 
+/// Newest approval of any status opened for a subject (e.g. a generated test).
+pub fn latest_for_subject(
+    conn: &Connection,
+    subject_type: &str,
+    subject_id: &str,
+) -> Result<Option<ApprovalRow>, StoreError> {
+    Ok(conn
+        .query_row(
+            &format!(
+                "SELECT {APPROVAL_COLUMNS} FROM approvals
+                 WHERE subject_type = ?1 AND subject_id = ?2
+                 ORDER BY requested_at DESC, id DESC LIMIT 1"
+            ),
+            params![subject_type, subject_id],
+            ApprovalRow::from_row,
+        )
+        .optional()?)
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 struct ApprovalCursor {
     requested_at: String,

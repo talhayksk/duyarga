@@ -167,6 +167,14 @@ pub enum ErrorCode {
     TestRunNotFound,
     /// Another test run is already executing in this process.
     TestRunAlreadyRunning,
+    /// No `generated_tests` row with the given id exists.
+    GeneratedTestNotFound,
+    /// No `test_results` row with the given id exists.
+    TestResultNotFound,
+    /// A target file changed after the proposal was prepared; nothing is overwritten.
+    TargetFileChanged,
+    /// The AI response could not be parsed into valid, safe generated test files.
+    TestGenerationBadResponse,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
@@ -303,6 +311,10 @@ impl ErrorCode {
             RunnerMissing => "RUNNER_MISSING",
             TestRunNotFound => "TEST_RUN_NOT_FOUND",
             TestRunAlreadyRunning => "TEST_RUN_ALREADY_RUNNING",
+            GeneratedTestNotFound => "GENERATED_TEST_NOT_FOUND",
+            TestResultNotFound => "TEST_RESULT_NOT_FOUND",
+            TargetFileChanged => "TARGET_FILE_CHANGED",
+            TestGenerationBadResponse => "TEST_GENERATION_BAD_RESPONSE",
         }
     }
 }

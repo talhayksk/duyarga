@@ -9,11 +9,13 @@ pub mod approval_cmd;
 pub mod decision_cmd;
 pub mod engine;
 pub mod fix_cmd;
+pub mod generate_cmd;
 pub mod kb_cmd;
 pub mod mapping;
 pub mod report_cmd;
 pub mod scan_cmd;
 pub mod settings;
+pub mod test_fix_cmd;
 pub mod tests_cmd;
 
 pub use engine::{AiRuntime, Engine, EngineConfig};

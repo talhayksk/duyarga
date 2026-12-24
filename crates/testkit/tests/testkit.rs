@@ -10,9 +10,9 @@ use duyarga_testkit::angular::{
     REASON_KARMA_UNSUPPORTED, REASON_NO_TEST_TARGET, REASON_UNSUPPORTED_RUNNER,
 };
 use duyarga_testkit::dotnet::{
-    build_dotnet_args, discover_dotnet, escape_dotnet_filter, infer_dotnet_runner, resolve_dotnet_target,
-    run_dotnet_with, validate_target_path, DotnetRunRequest, DotnetRunStatus, ProcessLauncher, SpawnOutput,
-    SpawnSpec,
+    build_dotnet_args, build_dotnet_args_exact, discover_dotnet, escape_dotnet_filter, infer_dotnet_runner,
+    resolve_dotnet_target, run_dotnet_with, validate_target_path, DotnetRunRequest, DotnetRunStatus,
+    ProcessLauncher, SpawnOutput, SpawnSpec,
 };
 use duyarga_testkit::error::{TestkitError, TestkitErrorKind};
 use duyarga_testkit::model::{
@@ -390,6 +390,27 @@ fn dotnet_command_args_are_fixed_and_filter_is_escaped() {
     assert_eq!(infer_dotnet_runner("<Project></Project>"), None);
 }
 
+#[test]
+fn dotnet_exact_filter_is_emitted_for_the_single_test_rerun() {
+    // Substring filter stays the default (`~`).
+    let approx = build_dotnet_args_exact("run-1", "T.csproj", Path::new("/runs/run-1"), Some("OrderTests"), false);
+    let pos = approx.iter().position(|a| a == "--filter").unwrap();
+    assert_eq!(approx[pos + 1], "FullyQualifiedName~OrderTests");
+    // Exact FullyQualifiedName filter for the single-test rerun (#16).
+    let exact = build_dotnet_args_exact(
+        "run-1",
+        "T.csproj",
+        Path::new("/runs/run-1"),
+        Some(r#"Siparis.Tests.OrderTests.Import "quoted""#),
+        true,
+    );
+    let pos = exact.iter().position(|a| a == "--filter").unwrap();
+    assert_eq!(
+        exact[pos + 1],
+        r#"FullyQualifiedName=Siparis.Tests.OrderTests.Import \"quoted\""#
+    );
+}
+
 /// Fake launcher: records the spec, optionally writes a TRX file into the
 /// results directory and returns a scripted output.
 struct FakeLauncher {
@@ -449,6 +470,7 @@ fn dotnet_request(ws: &Path, results_dir: &Path, filter: Option<&str>) -> Dotnet
         workspace: ws.to_path_buf(),
         target: "tests/Order.Tests/Order.Tests.csproj".into(),
         filter: filter.map(|f| f.to_string()),
+        filter_exact: false,
         results_dir: results_dir.to_path_buf(),
         timeout_ms: 60_000,
     }

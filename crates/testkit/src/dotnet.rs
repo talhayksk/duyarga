@@ -260,12 +260,26 @@ pub fn escape_dotnet_filter(filter: &str) -> String {
     filter.replace('\\', "\\\\").replace('"', "\\\"")
 }
 
-/// Fixed `dotnet` argument list for one test run.
+/// Fixed `dotnet` argument list for one test run. `filter` defaults to a
+/// substring match (`FullyQualifiedName~<escaped>`); `build_dotnet_args_exact`
+/// is the single-test rerun form (`FullyQualifiedName=<escaped>`, #16).
 pub fn build_dotnet_args(
     run_id: &str,
     target: &str,
     results_dir: &Path,
     filter: Option<&str>,
+) -> Vec<String> {
+    build_dotnet_args_exact(run_id, target, results_dir, filter, false)
+}
+
+/// Fixed `dotnet` argument list; `exact_filter = true` emits the exact
+/// `FullyQualifiedName=<escaped>` filter used by the single-test rerun (#16).
+pub fn build_dotnet_args_exact(
+    run_id: &str,
+    target: &str,
+    results_dir: &Path,
+    filter: Option<&str>,
+    exact_filter: bool,
 ) -> Vec<String> {
     let mut args: Vec<String> = vec![
         "test".to_string(),
@@ -280,7 +294,8 @@ pub fn build_dotnet_args(
     ];
     if let Some(filter) = filter.map(str::trim).filter(|f| !f.is_empty()) {
         args.push("--filter".to_string());
-        args.push(format!("FullyQualifiedName~{}", escape_dotnet_filter(filter)));
+        let operator = if exact_filter { "=" } else { "~" };
+        args.push(format!("FullyQualifiedName{operator}{}", escape_dotnet_filter(filter)));
     }
     args
 }
@@ -343,6 +358,8 @@ pub struct DotnetRunRequest {
     /// Resolved workspace-relative `.csproj`/`.sln` path.
     pub target: String,
     pub filter: Option<String>,
+    /// When true `filter` is an exact `FullyQualifiedName` (single-test rerun, #16).
+    pub filter_exact: bool,
     /// `<appdata>/runs/<run_id>` — TRX output goes here.
     pub results_dir: PathBuf,
     pub timeout_ms: u64,
@@ -448,7 +465,13 @@ pub fn run_dotnet_with(
             format!("cannot create results directory: {err}"),
         ));
     }
-    let args = build_dotnet_args(&request.run_id, &request.target, &request.results_dir, request.filter.as_deref());
+    let args = build_dotnet_args_exact(
+        &request.run_id,
+        &request.target,
+        &request.results_dir,
+        request.filter.as_deref(),
+        request.filter_exact,
+    );
     let spec = SpawnSpec {
         program,
         args,

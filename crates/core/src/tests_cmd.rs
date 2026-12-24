@@ -151,6 +151,7 @@ pub(crate) fn test_run_dto(row: &TestRunRow) -> TestRun {
         framework: row.framework_enum(),
         target: row.target.clone(),
         filter: row.filter.clone(),
+        trigger: Some(row.trigger.clone()),
         status: row.status_enum(),
         totals_passed: row.totals_passed,
         totals_failed: row.totals_failed,
@@ -196,6 +197,7 @@ pub(crate) fn test_result_dto(row: &TestResultRow) -> Result<TestResultItem, Api
         remaining_steps,
         screenshot_path: row.screenshot_path.clone(),
         output_excerpt: row.output_excerpt.clone(),
+        is_generated: if row.is_generated { Some(true) } else { None },
     })
 }
 
@@ -417,6 +419,9 @@ struct RunTaskContext {
     workspace_path: std::path::PathBuf,
     target: String,
     filter: Option<String>,
+    filter_exact: bool,
+    /// All results of this run are marked `is_generated` (trigger `generated_tests`, #14).
+    is_generated: bool,
     run_dir: std::path::PathBuf,
     db: Arc<duyarga_store::Database>,
     events: Arc<dyn duyarga_contract::EventSink>,
@@ -459,6 +464,7 @@ fn finalize_task(
             screenshot_path: r.screenshot_path.as_deref(),
             output_excerpt: r.output_excerpt.as_deref(),
             created_at: &now,
+            is_generated: ctx.is_generated,
         })
         .collect();
     let cancelled = outcome.status == TestRunStatus::Cancelled;
@@ -542,6 +548,7 @@ fn run_task(ctx: RunTaskContext, token: Arc<CancelToken>) {
                 workspace: ctx.workspace_path.clone(),
                 target: ctx.target.clone(),
                 filter: ctx.filter.clone(),
+                filter_exact: ctx.filter_exact,
                 results_dir: ctx.run_dir.clone(),
                 timeout_ms: DEFAULT_DOTNET_TIMEOUT_MS,
             };
@@ -606,6 +613,25 @@ fn run_task(ctx: RunTaskContext, token: Arc<CancelToken>) {
     finalize_task(&ctx, outcome, duration_ms, emit_progress);
 }
 
+/// Internal start request shared by `tests.run` and the approved flows of
+/// #14/#16 (generated-tests auto-run, single-test fix rerun).
+pub(crate) struct StartRunSpec {
+    pub workspace: WorkspaceRow,
+    pub framework: TestFramework,
+    /// Explicit target (`.csproj`/`.sln` path or Angular project name); `None`
+    /// resolves from discovery.
+    pub explicit_target: Option<String>,
+    pub filter: Option<String>,
+    /// True when `filter` is an exact `FullyQualifiedName` (fix rerun).
+    pub filter_exact: bool,
+    /// `manual` | `generated_tests` | `fix_rerun`
+    pub trigger: &'static str,
+    /// Mark all results of the run as `is_generated`.
+    pub is_generated: bool,
+    /// Attach to this session; `None` opens/uses the workspace's test session.
+    pub session_id: Option<String>,
+}
+
 impl Engine {
     pub(crate) fn cmd_tests_discover(&self, params: Value) -> Result<Value, ApiError> {
         self.require_privacy_consent()?;
@@ -632,6 +658,29 @@ impl Engine {
             }
         }
         let workspace = self.active_workspace_row()?.ok_or_else(no_active_workspace)?;
+        let row = self.start_test_run_internal(StartRunSpec {
+            workspace,
+            framework,
+            explicit_target,
+            filter,
+            filter_exact: false,
+            trigger: "manual",
+            is_generated: false,
+            session_id: None,
+        })?;
+        to_value(TestRunDetail {
+            run: test_run_dto(&row),
+            results: Vec::new(),
+        })
+    }
+
+    /// Shared start path of `tests.run` and the internal runs of #14/#16
+    /// (`generated_tests` auto-run, `fix_rerun` single-test rerun). Callers
+    /// validate consent/params first. Target resolution is file-based; an
+    /// unsupported project never creates a run row.
+    pub(crate) fn start_test_run_internal(&self, spec: StartRunSpec) -> Result<TestRunRow, ApiError> {
+        let framework = spec.framework;
+        let workspace = spec.workspace;
         duyarga_scan::walk::normalize_root(Path::new(&workspace.path)).map_err(map_scan_error)?;
 
         let run_id = new_id();
@@ -656,7 +705,6 @@ impl Engine {
                 .remove(&run_id);
         };
 
-        // Target resolution is file-based; an unsupported project never creates a run row.
         let resolved: Result<(String, Option<TestRunner>), ApiError> = (|| {
             let workspace_path = Path::new(&workspace.path);
             match framework {
@@ -670,7 +718,7 @@ impl Engine {
                             "No runnable .NET/C# test project was found in this workspace.".to_string(),
                         ));
                     }
-                    let target = resolve_dotnet_target(workspace_path, &discovery, explicit_target.as_deref())
+                    let target = resolve_dotnet_target(workspace_path, &discovery, spec.explicit_target.as_deref())
                         .map_err(|err| map_testkit_error(&err, framework))?;
                     Ok((target.rel_path, target.runner))
                 }
@@ -683,7 +731,7 @@ impl Engine {
                             "This workspace has no angular.json (Angular/TypeScript project).".to_string(),
                         ));
                     }
-                    let project = resolve_angular_project(&discovery, explicit_target.as_deref())
+                    let project = resolve_angular_project(&discovery, spec.explicit_target.as_deref())
                         .map_err(|err| map_testkit_error(&err, framework))?;
                     if let Some(err) = unsupported_project_error(&project) {
                         return Err(map_testkit_error(&err, framework));
@@ -701,12 +749,15 @@ impl Engine {
         };
 
         let now = now_utc();
-        let session_id = match self.ensure_test_session(&workspace.id, &now) {
-            Ok(sid) => sid,
-            Err(err) => {
-                release_slot(self);
-                return Err(err);
-            }
+        let session_id = match spec.session_id.clone() {
+            Some(sid) => sid,
+            None => match self.ensure_test_session(&workspace.id, &now) {
+                Ok(sid) => sid,
+                Err(err) => {
+                    release_slot(self);
+                    return Err(err);
+                }
+            },
         };
         let insert = {
             let conn = self.db.conn();
@@ -718,7 +769,8 @@ impl Engine {
                     workspace_id: &workspace.id,
                     framework: framework.as_str(),
                     target: Some(&target),
-                    filter: filter.as_deref(),
+                    filter: spec.filter.as_deref(),
+                    trigger: spec.trigger,
                     started_at: &now,
                     created_at: &now,
                 },
@@ -739,7 +791,9 @@ impl Engine {
             framework,
             workspace_path: std::path::PathBuf::from(&workspace.path),
             target,
-            filter,
+            filter: spec.filter,
+            filter_exact: spec.filter_exact,
+            is_generated: spec.is_generated,
             run_dir,
             db: self.db.clone(),
             events: self.sink.clone(),
@@ -774,21 +828,15 @@ impl Engine {
                 }));
             }
         }
-        let row = {
-            let conn = self.db.conn();
-            tests_repo::get_run(&conn, &run_id)
-                .map_err(map_store_error)?
-                .ok_or_else(|| test_run_not_found(&run_id))?
-        };
-        to_value(TestRunDetail {
-            run: test_run_dto(&row),
-            results: Vec::new(),
-        })
+        let conn = self.db.conn();
+        tests_repo::get_run(&conn, &run_id)
+            .map_err(map_store_error)?
+            .ok_or_else(|| test_run_not_found(&run_id))
     }
 
     /// Attaches a test run to the workspace's latest active session, opening
     /// "Test oturumu — YYYY-MM-DD" when none exists (same rule as active runs).
-    fn ensure_test_session(&self, workspace_id: &str, now: &str) -> Result<String, ApiError> {
+    pub(crate) fn ensure_test_session(&self, workspace_id: &str, now: &str) -> Result<String, ApiError> {
         let conn = self.db.conn();
         match sessions::find_latest_active(&conn, workspace_id).map_err(map_store_error)? {
             Some(session) if session.status == SessionStatus::Active => Ok(session.id),

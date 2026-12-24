@@ -9,6 +9,7 @@ pub mod verify;
 
 pub use error::{FixError, FixErrorKind};
 pub use proposal::{
-    parse_proposal, prepare_patch, PreparedFile, PreparedPatch, StructuredEdit, StructuredProposal,
+    parse_proposal, parse_test_fix_proposal, prepare_patch, PreparedFile, PreparedPatch,
+    StructuredEdit, StructuredProposal, TestFixProposal,
 };
 pub use verify::{evaluate_rescan, RescanOutcome};

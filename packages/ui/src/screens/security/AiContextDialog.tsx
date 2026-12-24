@@ -45,6 +45,8 @@ export interface AiContextDialogProps {
   onApprove: () => void;
   onDeny: () => void;
   onCloseError: () => void;
+  /** Optional waiting copy override (e.g. "Testler üretiliyor…" for #14). */
+  waitingLabel?: string;
 }
 
 export function AiContextDialog({
@@ -55,6 +57,7 @@ export function AiContextDialog({
   onApprove,
   onDeny,
   onCloseError,
+  waitingLabel = CONTEXT_WAITING,
 }: AiContextDialogProps) {
   const [expanded, setExpanded] = useState<Set<number>>(() => new Set());
 
@@ -102,7 +105,7 @@ export function AiContextDialog({
         }
       >
         <p role="status" className={styles.guidanceTitle}>
-          {CONTEXT_WAITING}
+          {waitingLabel}
         </p>
         <p id="context-destination">{body}</p>
         {cliNote ? (

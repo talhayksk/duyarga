@@ -558,6 +558,8 @@ fn round_three_command_dtos_round_trip_and_validate_params() {
         executed_at: None,
         invalidated_reason: None,
         result: None,
+        generated_test_id: None,
+        test_run_id: None,
     };
     let v = serde_json::to_value(&approval).unwrap();
     assert!(v["result"].is_null());
@@ -1234,15 +1236,21 @@ fn round_six_active_testing_contract() {
         executed_at: Some("2026-12-23T10:00:01.000Z".into()),
         invalidated_reason: None,
         result: Some(json!({ "active_run_id": "run-1" })),
+        generated_test_id: None,
+        test_run_id: None,
     };
     let decided = ApprovalsDecideResult {
         approval: approval.clone(),
         active_run_id: None,
+        generated_test_id: None,
+        test_run_id: None,
     };
     assert!(serde_json::to_value(&decided).unwrap().get("active_run_id").is_none());
     let decided = ApprovalsDecideResult {
         approval,
         active_run_id: Some("run-1".into()),
+        generated_test_id: None,
+        test_run_id: None,
     };
     let back: ApprovalsDecideResult =
         serde_json::from_value(serde_json::to_value(&decided).unwrap()).unwrap();
@@ -1341,6 +1349,7 @@ fn round_seven_tests_contract() {
         framework: TestFramework::Dotnet,
         target: Some("tests/Siparis.Tests/Siparis.Tests.csproj".into()),
         filter: None,
+        trigger: None,
         status: TestRunStatus::Completed,
         totals_passed: 38,
         totals_failed: 2,
@@ -1378,6 +1387,7 @@ fn round_seven_tests_contract() {
         remaining_steps: None,
         screenshot_path: None,
         output_excerpt: None,
+        is_generated: None,
     };
     let wire = serde_json::to_value(&failed).unwrap();
     assert_eq!(wire["status"], "failed");
@@ -1403,6 +1413,7 @@ fn round_seven_tests_contract() {
         remaining_steps: None,
         screenshot_path: None,
         output_excerpt: None,
+        is_generated: None,
     };
     assert_eq!(serde_json::to_value(&skipped).unwrap()["status"], "skipped");
 
@@ -1486,4 +1497,349 @@ fn round_seven_tests_contract() {
     let wire = updated.to_json();
     assert_eq!(wire["name"], "evt.tests.updated");
     assert_eq!(wire["payload"], json!({ "run_id": "run-1", "status": "cancelled" }));
+}
+
+#[test]
+fn round_eight_generated_tests_and_test_fix_contract() {
+    // New error codes and their stable wire strings.
+    let cases = [
+        (ErrorCode::GeneratedTestNotFound, "GENERATED_TEST_NOT_FOUND"),
+        (ErrorCode::TestResultNotFound, "TEST_RESULT_NOT_FOUND"),
+        (ErrorCode::TargetFileChanged, "TARGET_FILE_CHANGED"),
+        (ErrorCode::TestGenerationBadResponse, "TEST_GENERATION_BAD_RESPONSE"),
+    ];
+    for (code, wire) in cases {
+        assert_eq!(serde_json::to_value(code).unwrap(), json!(wire));
+        assert_eq!(code.code_str(), wire);
+        let parsed: ErrorCode = serde_json::from_value(json!(wire)).unwrap();
+        assert_eq!(parsed, code);
+    }
+
+    // Vocabularies: generation targets and HTTP methods.
+    assert_eq!(
+        TestGenerationTarget::ALL.iter().map(|t| t.as_str()).collect::<Vec<_>>(),
+        vec!["dotnet", "angular_e2e"]
+    );
+    assert_eq!(
+        TestHttpMethod::ALL.iter().map(|m| m.as_str()).collect::<Vec<_>>(),
+        vec!["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"]
+    );
+    assert_eq!(serde_json::to_value(TestHttpMethod::Post).unwrap(), json!("POST"));
+    assert_eq!(serde_json::to_value(TestGenerationTarget::Dotnet).unwrap(), json!("dotnet"));
+
+    // Selection params: optional parts default to absent, unknown fields rejected.
+    let selection: TestGenerateSelection = serde_json::from_value(json!({
+        "endpoints": [{ "method": "GET", "path": "/api/siparisler", "description": "Sipariş listesi" }],
+        "modules": [{ "name": "Siparis.Application/SiparisService" }],
+        "project": "tests/Siparis.Tests/Siparis.Tests.csproj",
+        "test_env_url": "https://staging.example.com"
+    }))
+    .unwrap();
+    assert_eq!(selection.endpoints.as_ref().unwrap().len(), 1);
+    assert_eq!(selection.endpoints.as_ref().unwrap()[0].method, TestHttpMethod::Get);
+    assert_eq!(selection.modules.as_ref().unwrap()[0].description, None);
+    let wire = serde_json::to_value(&selection).unwrap();
+    let back: TestGenerateSelection = serde_json::from_value(wire).unwrap();
+    assert_eq!(back, selection);
+    let empty: TestGenerateSelection = serde_json::from_value(json!({})).unwrap();
+    assert_eq!(empty, TestGenerateSelection::default());
+    assert!(serde_json::from_value::<TestEndpointSelection>(json!({ "method": "TRACE", "path": "/x" })).is_err());
+    assert!(serde_json::from_value::<TestEndpointSelection>(json!({
+        "method": "GET", "path": "/x", "extra": true
+    }))
+    .is_err());
+
+    let prepare_params: TestsGeneratePrepareParams = serde_json::from_value(json!({
+        "target": "dotnet",
+        "selection": { "modules": [{ "name": "SiparisService" }] }
+    }))
+    .unwrap();
+    assert_eq!(prepare_params.target, TestGenerationTarget::Dotnet);
+    assert_eq!(prepare_params.client_request_id, None);
+    assert!(serde_json::from_value::<TestsGeneratePrepareParams>(json!({
+        "target": "dotnet", "selection": {}, "extra": true
+    }))
+    .is_err());
+
+    let write_params: TestsGeneratePrepareWriteParams =
+        serde_json::from_value(json!({ "generated_test_id": "gt-1" })).unwrap();
+    assert_eq!(write_params.generated_test_id, "gt-1");
+    let get_params: TestsGenerateGetParams =
+        serde_json::from_value(json!({ "generated_test_id": "gt-1" })).unwrap();
+    assert_eq!(get_params.generated_test_id, "gt-1");
+    let fix_params: TestsFixPrepareAiParams =
+        serde_json::from_value(json!({ "test_result_id": "res-1" })).unwrap();
+    assert_eq!(fix_params.test_result_id, "res-1");
+    assert!(serde_json::from_value::<TestsFixPrepareAiParams>(json!({ "test_result_id": "r", "x": 1 })).is_err());
+
+    // Generated test proposal DTOs.
+    let file = GeneratedTestFile {
+        path: "tests/Siparis.Tests/OrderApiTests.cs".into(),
+        is_new: true,
+        change_type: "add".into(),
+        content_sha256: "a".repeat(64),
+        diff: "--- a/x\n+++ b/x\n".into(),
+        content: Some("public class OrderApiTests {}".into()),
+        expectation_changed: false,
+    };
+    let wire = serde_json::to_value(&file).unwrap();
+    assert_eq!(wire["is_new"], true);
+    assert_eq!(wire["change_type"], "add");
+    assert_eq!(wire["content"], "public class OrderApiTests {}");
+    let back: GeneratedTestFile = serde_json::from_value(wire).unwrap();
+    assert_eq!(back, file);
+    let no_content = GeneratedTestFile { content: None, ..file.clone() };
+    assert!(serde_json::to_value(&no_content).unwrap().get("content").is_none());
+
+    let generated = GeneratedTest {
+        id: "gt-1".into(),
+        session_id: "sess-1".into(),
+        target: TestGenerationTarget::Dotnet,
+        selection: selection.clone(),
+        files: vec![file.clone()],
+        state: "proposed".into(),
+        approval_id: None,
+        snapshot_id: None,
+        ai_call_id: Some("call-1".into()),
+        run_id: None,
+        test_expectation_changed: true,
+        expectation_change_files: vec!["tests/Siparis.Tests/OrderTests.cs".into()],
+        created_at: "2026-12-24T09:00:00.000Z".into(),
+        written_at: None,
+    };
+    let wire = serde_json::to_value(&generated).unwrap();
+    assert_eq!(wire["state"], "proposed");
+    assert_eq!(wire["target"], "dotnet");
+    assert_eq!(wire["test_expectation_changed"], true);
+    let back: GeneratedTest = serde_json::from_value(wire).unwrap();
+    assert_eq!(back, generated);
+
+    let write_payload = TestWriteApprovalPayload {
+        kind: "test_write".into(),
+        generated_test_id: "gt-1".into(),
+        target: TestGenerationTarget::Dotnet,
+        session_id: "sess-1".into(),
+        test_env_url: Some("https://staging.example.com".into()),
+        test_project: "tests/Siparis.Tests/Siparis.Tests.csproj".into(),
+        files: vec![TestWriteFile {
+            path: "tests/Siparis.Tests/OrderApiTests.cs".into(),
+            change_type: "add".into(),
+            is_new: true,
+            content_sha256: "a".repeat(64),
+            content: "public class OrderApiTests {}".into(),
+            diff: "--- a/x\n+++ b/x\n".into(),
+        }],
+        run_after_approval: true,
+        test_expectation_changed: false,
+        expectation_change_files: vec![],
+        requires_confirmations: vec![],
+        statements: vec!["1 yeni dosya yazılacak; 0 mevcut dosya değiştirilecek.".into()],
+        reversibility: "Geri alınabilir".into(),
+    };
+    let wire = serde_json::to_value(&write_payload).unwrap();
+    assert_eq!(wire["kind"], "test_write");
+    assert_eq!(wire["run_after_approval"], true);
+    assert_eq!(wire["files"][0]["content"], "public class OrderApiTests {}");
+    let back: TestWriteApprovalPayload = serde_json::from_value(wire).unwrap();
+    assert_eq!(back, write_payload);
+
+    let prepare_result = TestGeneratePrepareResult {
+        ai_call_id: "call-1".into(),
+        provider: Some(AiProvider::OpenAi),
+        connection_kind: AiConnectionKind::Byok,
+        provider_label: "OpenAI".into(),
+        display_name: "OpenAI".into(),
+        model: "gpt-4o-mini".into(),
+        context_hash: "b".repeat(64),
+        context_bytes: 120,
+        status: "awaiting_approval".into(),
+        items: vec![],
+        not_sent: vec!["projenin geri kalanı".into()],
+    };
+    let wire = serde_json::to_value(&prepare_result).unwrap();
+    assert_eq!(wire["connection_kind"], "byok");
+    assert_eq!(wire["provider"], "openai");
+    let back: TestGeneratePrepareResult = serde_json::from_value(wire).unwrap();
+    assert_eq!(back, prepare_result);
+    let write_result = TestGeneratePrepareWriteResult {
+        approval_id: "ap-1".into(),
+        payload_hash: "c".repeat(64),
+        payload: write_payload,
+    };
+    let back: TestGeneratePrepareWriteResult =
+        serde_json::from_value(serde_json::to_value(&write_result).unwrap()).unwrap();
+    assert_eq!(back, write_result);
+
+    let fix_result = TestFixPrepareAiResult {
+        ai_call_id: "call-2".into(),
+        test_result_id: "res-1".into(),
+        provider: None,
+        connection_kind: AiConnectionKind::Cli,
+        provider_label: "CLI: opencode (kendi oturumu)".into(),
+        display_name: "CLI: opencode (kendi oturumu)".into(),
+        model: "cli-default".into(),
+        context_hash: "d".repeat(64),
+        context_bytes: 200,
+        status: "awaiting_approval".into(),
+        items: vec![],
+        not_sent: vec![],
+    };
+    let wire = serde_json::to_value(&fix_result).unwrap();
+    assert_eq!(wire["provider"], Value::Null);
+    assert_eq!(wire["connection_kind"], "cli");
+    let back: TestFixPrepareAiResult = serde_json::from_value(wire).unwrap();
+    assert_eq!(back, fix_result);
+
+    // Additive fields on existing DTOs: optional when absent, carried when present.
+    let run = TestRun {
+        id: "run-1".into(),
+        session_id: "sess-1".into(),
+        workspace_id: "ws-1".into(),
+        framework: TestFramework::Dotnet,
+        target: Some("tests/T/T.csproj".into()),
+        filter: None,
+        trigger: Some("generated_tests".into()),
+        status: TestRunStatus::Running,
+        totals_passed: 0,
+        totals_failed: 0,
+        totals_skipped: 0,
+        totals_total: 0,
+        started_at: "2026-12-24T09:00:00.000Z".into(),
+        finished_at: None,
+        duration_ms: None,
+        error_code: None,
+        error_message: None,
+    };
+    let wire = serde_json::to_value(&run).unwrap();
+    assert_eq!(wire["trigger"], "generated_tests");
+    let legacy_run: TestRun = serde_json::from_value(json!({
+        "id": "run-1", "session_id": "s", "workspace_id": "w", "framework": "dotnet",
+        "status": "running", "totals_passed": 0, "totals_failed": 0, "totals_skipped": 0,
+        "totals_total": 0, "started_at": "2026-12-24T09:00:00.000Z"
+    }))
+    .unwrap();
+    assert_eq!(legacy_run.trigger, None);
+
+    let result_with_flag = TestResultItem {
+        id: "res-1".into(),
+        run_id: "run-1".into(),
+        test_key: "T.Generated".into(),
+        name: "T.Generated".into(),
+        framework: TestFramework::Dotnet,
+        status: TestOutcome::Passed,
+        duration_ms: Some(3),
+        failure_message: None,
+        location_file: None,
+        location_line: None,
+        stack_trace: None,
+        remaining_steps: None,
+        screenshot_path: None,
+        output_excerpt: None,
+        is_generated: Some(true),
+    };
+    assert_eq!(serde_json::to_value(&result_with_flag).unwrap()["is_generated"], true);
+    let legacy_item: TestResultItem = serde_json::from_value(json!({
+        "id": "res-1", "run_id": "run-1", "test_key": "k", "name": "n", "framework": "dotnet",
+        "status": "passed"
+    }))
+    .unwrap();
+    assert_eq!(legacy_item.is_generated, None);
+    assert!(serde_json::to_value(&legacy_item).unwrap().get("is_generated").is_none());
+
+    let decide = AiDecideResult {
+        ai_call_id: "call-1".into(),
+        status: "succeeded".into(),
+        decision: AiCallDecision::Approve,
+        fix_id: None,
+        guard_result: Some("ok".into()),
+        summary: Some("özet".into()),
+        generated_test_id: Some("gt-1".into()),
+    };
+    let wire = serde_json::to_value(&decide).unwrap();
+    assert_eq!(wire["generated_test_id"], "gt-1");
+    assert_eq!(serde_json::to_value(&AiDecideResult { generated_test_id: None, ..decide }).unwrap().get("generated_test_id"), None);
+
+    let approval = Approval {
+        approval_id: "ap-1".into(),
+        session_id: Some("sess-1".into()),
+        kind: "test_write".into(),
+        subject_type: "generated_test".into(),
+        subject_id: "gt-1".into(),
+        status: "executed".into(),
+        payload: json!({ "kind": "test_write" }),
+        payload_hash: "e".repeat(64),
+        confirmations: None,
+        client_request_id: None,
+        requested_at: "2026-12-24T09:00:00.000Z".into(),
+        decided_at: Some("2026-12-24T09:00:01.000Z".into()),
+        decided_by: Some("yerel kullanıcı".into()),
+        executed_at: Some("2026-12-24T09:00:01.000Z".into()),
+        invalidated_reason: None,
+        result: Some(json!({ "test_run_id": "run-1" })),
+        generated_test_id: Some("gt-1".into()),
+        test_run_id: Some("run-1".into()),
+    };
+    let wire = serde_json::to_value(&approval).unwrap();
+    assert_eq!(wire["generated_test_id"], "gt-1");
+    assert_eq!(wire["test_run_id"], "run-1");
+    let back: Approval = serde_json::from_value(wire).unwrap();
+    assert_eq!(back, approval);
+    let no_new_fields = Approval {
+        generated_test_id: None,
+        test_run_id: None,
+        ..approval.clone()
+    };
+    assert!(serde_json::to_value(&no_new_fields).unwrap().get("generated_test_id").is_none());
+    assert!(serde_json::to_value(&no_new_fields).unwrap().get("test_run_id").is_none());
+    let decided = ApprovalsDecideResult {
+        approval: approval.clone(),
+        active_run_id: None,
+        generated_test_id: Some("gt-1".into()),
+        test_run_id: Some("run-1".into()),
+    };
+    let wire = serde_json::to_value(&decided).unwrap();
+    assert_eq!(wire["generated_test_id"], "gt-1");
+    assert_eq!(wire["test_run_id"], "run-1");
+    let back: ApprovalsDecideResult = serde_json::from_value(wire).unwrap();
+    assert_eq!(back, decided);
+
+    // FixDetail additive test-fix fields (always present; null for finding fixes).
+    let detail = FixDetail {
+        fix_id: "fix-1".into(),
+        session_id: "sess-1".into(),
+        finding_id: None,
+        ai_call_id: Some("call-2".into()),
+        approval_id: None,
+        origin: "ai_test_fix".into(),
+        state: "proposed".into(),
+        summary: "Test beklentisini düzelt".into(),
+        files: vec![],
+        summary_added: 1,
+        summary_removed: 1,
+        guard_result: "ok".into(),
+        touches_tests: true,
+        test_expectation_changed: false,
+        base_manifest: vec![],
+        snapshot_id: None,
+        rescan_scan_id: None,
+        rescan_outcome: None,
+        created_at: "2026-12-24T09:00:00.000Z".into(),
+        applied_at: None,
+        reverted_at: None,
+        invalidated_reason: None,
+        own_proposal_text: None,
+        root_cause: Some("Beklenen değer güncel değil.".into()),
+        test_result_id: Some("res-1".into()),
+        rerun_run_id: Some("run-2".into()),
+        rerun_outcome: Some("passed".into()),
+        rerun_note: None,
+    };
+    let wire = serde_json::to_value(&detail).unwrap();
+    assert_eq!(wire["root_cause"], "Beklenen değer güncel değil.");
+    assert_eq!(wire["test_result_id"], "res-1");
+    assert_eq!(wire["rerun_run_id"], "run-2");
+    assert_eq!(wire["rerun_outcome"], "passed");
+    assert_eq!(wire["rerun_note"], Value::Null);
+    let back: FixDetail = serde_json::from_value(wire).unwrap();
+    assert_eq!(back, detail);
 }

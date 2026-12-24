@@ -8,9 +8,9 @@
 import { describe, expect, it } from 'vitest';
 import { screen, waitFor, within } from '@testing-library/react';
 import type { TestRun } from '../../ipc/contract';
+import { TEST_FIX_BUTTON } from '../../domain/testAi';
 import {
   TEST_DETAIL_AI_INVITE,
-  TEST_DETAIL_AI_SOON,
   TEST_DETAIL_BACK,
   TEST_DETAIL_NO_STACK,
   TEST_DETAIL_NOT_FOUND,
@@ -86,10 +86,12 @@ describe('E-33 Başarısız test ayrıntısı (.NET)', () => {
     await user.click(toggle);
     expect(screen.queryByRole('region', { name: TEST_DETAIL_STACK_LABEL })).not.toBeInTheDocument();
 
-    // No functional AI button this round: invite + honest "yakında" note.
-    expect(screen.queryByRole('button', { name: /Kök nedeni açıkla/ })).not.toBeInTheDocument();
+    // Without an AI key the fix button is disabled with the "AI anahtarı bağla" invite.
+    const fixButton = screen.getByTestId('test-fix-button');
+    expect(fixButton).toBeDisabled();
+    expect(fixButton).toHaveTextContent(TEST_FIX_BUTTON);
     expect(screen.getByText(TEST_DETAIL_AI_INVITE)).toBeInTheDocument();
-    expect(screen.getByTestId('test-ai-soon')).toHaveTextContent(TEST_DETAIL_AI_SOON);
+    expect(screen.queryByTestId('test-ai-soon')).not.toBeInTheDocument();
 
     // "AI anahtarı bağla" opens Settings → AI (E-07).
     await user.click(
@@ -115,7 +117,7 @@ describe('E-33 Başarısız test ayrıntısı (.NET)', () => {
     expect(window.location.hash).toContain(`run=${run.id}`);
   });
 
-  it('when AI is connected it shows only the honest "yakında" note (no invite, no fake button)', async () => {
+  it('when AI is connected it enables "Kök nedeni açıkla ve düzeltme öner" (no invite)', async () => {
     const mock = createMock();
     await seedReady(mock, { completedScan: true });
     mock.connectAi({ provider: 'openai', apiKey: 'sk-test-1234567890abcd' });
@@ -126,10 +128,12 @@ describe('E-33 Başarısız test ayrıntısı (.NET)', () => {
       level: 2,
       name: 'Import_Json_Dosyasi_Siparis_Uretir',
     });
-    expect(screen.getByTestId('test-ai-soon')).toHaveTextContent(TEST_DETAIL_AI_SOON);
+    const fixButton = screen.getByTestId('test-fix-button');
+    expect(fixButton).toBeEnabled();
+    expect(fixButton).toHaveTextContent(TEST_FIX_BUTTON);
+    expect(screen.queryByTestId('test-ai-soon')).not.toBeInTheDocument();
     expect(screen.queryByText(TEST_DETAIL_AI_INVITE)).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'AI anahtarı bağla' })).not.toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: /Kök nedeni açıkla/ })).not.toBeInTheDocument();
   });
 
   it('renders passed and skipped tests honestly (no failure blocks)', async () => {

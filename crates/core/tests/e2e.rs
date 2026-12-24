@@ -177,7 +177,7 @@ fn app_info_and_bootstrap_report_the_documented_initial_state() {
     let (engine, _sink, _dir) = open_engine("bootstrap");
     let info = ok(engine.call("app.info", json!({})));
     assert_eq!(info["contract_version"], 1);
-    assert_eq!(info["db_schema"], 8);
+    assert_eq!(info["db_schema"], 9);
     assert_eq!(info["app_version"], env!("CARGO_PKG_VERSION"));
     assert_eq!(info["platform"], std::env::consts::OS);
 
@@ -1277,6 +1277,8 @@ fn kb_status_and_offline_guarantee() {
         "active_cmd.rs",
         "report_cmd.rs",
         "tests_cmd.rs",
+        "generate_cmd.rs",
+        "test_fix_cmd.rs",
     ];
     for name in core_files {
         let file = root.join("crates/core/src").join(name);

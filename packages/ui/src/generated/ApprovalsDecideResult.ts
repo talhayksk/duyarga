@@ -5,4 +5,13 @@ export type ApprovalsDecideResult = { approval: Approval,
 /**
  * Set when an `active_run` approval was approved and the run row was created (#11).
  */
-active_run_id?: string, };
+active_run_id?: string, 
+/**
+ * Set when a `test_write` approval was decided: the generated test proposal (#14).
+ */
+generated_test_id?: string, 
+/**
+ * Set when the approved action started a test run: generated-tests auto-run (#14)
+ * or the single-test rerun of a test fix (#16).
+ */
+test_run_id?: string, };

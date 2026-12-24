@@ -30,7 +30,11 @@ import type {
   WorkspaceKind,
   Origin,
   Severity,
+  TestEndpointSelection,
   TestFramework,
+  TestGenerationTarget,
+  TestGenerateSelection,
+  TestModuleSelection,
   TestOutcome,
   TestRunStatus,
 } from './contract';
@@ -1527,9 +1531,11 @@ export interface AiUpdatedEventView {
   aiCallId: string | null;
   status: string;
   fixId: string | null;
+  /** Additive for `generate_tests` calls (#14): the proposed generated test row. */
+  generatedTestId: string | null;
 }
 
-/** `evt.ai.updated {ai_call_id?, status, fix_id?}` (BE `AiUpdatedEvent`). */
+/** `evt.ai.updated {ai_call_id?, status, fix_id?, generated_test_id?}` (BE `AiUpdatedEvent`). */
 export function toAiUpdatedEvent(payload: unknown): AiUpdatedEventView | null {
   if (typeof payload !== 'object' || payload === null) return null;
   const r = payload as Record<string, unknown>;
@@ -1539,6 +1545,7 @@ export function toAiUpdatedEvent(payload: unknown): AiUpdatedEventView | null {
     aiCallId: readString(r.ai_call_id) ?? readString(r.aiCallId),
     status,
     fixId: readString(r.fix_id) ?? readString(r.fixId),
+    generatedTestId: readString(r.generated_test_id) ?? readString(r.generatedTestId),
   };
 }
 
@@ -1588,18 +1595,30 @@ export interface FixFileView {
 export interface FixProposalView {
   fixId: string;
   findingId: string | null;
-  /** `ai_solve` | `ai_own_proposal` | `user_edited` | … (BE `FixDetail.origin`). */
+  /** `ai_solve` | `ai_own_proposal` | `user_edited` | `ai_test_fix` | … (BE `FixDetail.origin`). */
   origin: string | null;
   /** Typed instruction of the "Kendi önerimi uygula" flow (#09), null otherwise. */
   ownProposalText: string | null;
   state: FixState;
   summary: string | null;
+  /** Root-cause paragraph of a failed-test fix (#16); null for finding fixes. */
+  rootCause: string | null;
+  /** `test_results.id` of the failed test a `ai_test_fix` proposal belongs to (#16). */
+  testResultId: string | null;
+  /** Single-test rerun run id of a `ai_test_fix` proposal (#16). */
+  rerunRunId: string | null;
+  /** Outcome of that single-test rerun (`passed` | `failed` | `skipped`) (#16). */
+  rerunOutcome: TestRerunOutcome | null;
+  /** Fixed Turkish note about the rerun (skipped / still failed / not run) (#16). */
+  rerunNote: string | null;
   files: FixFileView[];
   added: number;
   removed: number;
   touchesTests: boolean;
   testExpectationChange: boolean;
   guardResult: string | null;
+  /** True when the test guard blocks the proposal (test removal/skip/.only/binary). */
+  guardBlocked: boolean;
   approvalId: string | null;
   snapshotId: string | null;
   rescanScanId: string | null;
@@ -1715,8 +1734,14 @@ function normalizeFixState(value: string | null): FixState {
     : 'proposed';
 }
 
+export type TestRerunOutcome = 'passed' | 'failed' | 'skipped';
+
 function normalizeOutcome(value: string | null): RescanOutcome | null {
   return value === 'verified' || value === 'still_open' || value === 'unverified' ? value : null;
+}
+
+function normalizeRerunOutcome(value: string | null): TestRerunOutcome | null {
+  return value === 'passed' || value === 'failed' || value === 'skipped' ? value : null;
 }
 
 /** `fix.get` / `fix.prepareApply.payload` — accepts nested `{fix}` and payload-only shapes. */
@@ -1775,6 +1800,11 @@ export function toFixProposalView(raw: unknown): FixProposalView | null {
       readString(src.own_proposal_text) ?? readString(src.ownProposalText) ?? null,
     state: normalizeFixState(readString(src.state)),
     summary: readString(src.summary),
+    rootCause: readString(src.root_cause) ?? readString(src.rootCause) ?? null,
+    testResultId: readString(src.test_result_id) ?? readString(src.testResultId) ?? null,
+    rerunRunId: readString(src.rerun_run_id) ?? readString(src.rerunRunId) ?? null,
+    rerunOutcome: normalizeRerunOutcome(readString(src.rerun_outcome) ?? readString(src.rerunOutcome)),
+    rerunNote: readString(src.rerun_note) ?? readString(src.rerunNote) ?? null,
     files,
     added,
     removed,
@@ -1785,6 +1815,7 @@ export function toFixProposalView(raw: unknown): FixProposalView | null {
       requiresConfirmations.includes('test_expectation_change') ||
       guard === 'expectation_requires_confirm',
     guardResult: guard,
+    guardBlocked: guard !== null && guard.startsWith('blocked'),
     approvalId: readString(src.approval_id) ?? readString(outer.approval_id),
     snapshotId: readString(src.snapshot_id),
     rescanScanId: readString(src.rescan_scan_id),
@@ -1858,6 +1889,9 @@ export interface ApprovalDecisionView {
   rescanScanId: string | null;
   rescanOutcome: RescanOutcome | null;
   findingStatus: string | null;
+  /** Additive (#14/#16): generated test row / started test run id. */
+  generatedTestId: string | null;
+  testRunId: string | null;
 }
 
 /** `approvals.decide` result (BE `{approval: Approval}`; `approval.result` is parsed JSON). */
@@ -1876,7 +1910,10 @@ export function toApprovalDecisionView(raw: unknown): ApprovalDecisionView | nul
       : typeof outer.result === 'object' && outer.result !== null
         ? (outer.result as Record<string, unknown>)
         : {};
-  const outcomeRaw = readString(resultRaw.rescan_outcome) ?? readString(resultRaw.rescan_outcome);
+  const outcomeRaw =
+    readString(resultRaw.rescan_outcome) ??
+    readString(resultRaw.rerun_outcome) ??
+    readString(resultRaw.rescan_outcome);
   return {
     approvalId,
     status: readString(approval.status) ?? 'executed',
@@ -1885,6 +1922,16 @@ export function toApprovalDecisionView(raw: unknown): ApprovalDecisionView | nul
     rescanScanId: readString(resultRaw.rescan_scan_id),
     rescanOutcome: normalizeOutcome(outcomeRaw),
     findingStatus: readString(resultRaw.finding_status),
+    generatedTestId:
+      readString(outer.generated_test_id) ??
+      readString(approval.generated_test_id) ??
+      readString(resultRaw.generated_test_id) ??
+      (approval.subject_type === 'generated_test' ? readString(approval.subject_id) : null),
+    testRunId:
+      readString(outer.test_run_id) ??
+      readString(approval.test_run_id) ??
+      readString(resultRaw.test_run_id) ??
+      readString(resultRaw.rerun_run_id),
   };
 }
 
@@ -2480,6 +2527,7 @@ export function toTestResultView(
     screenshotPath: readString(r.screenshot_path) ?? readString(r.screenshot_ref),
     outputExcerpt: readString(r.output_excerpt) ?? readString(r.output_tail),
     skipReason: readString(r.skip_reason),
+    isGenerated: readBool(r.is_generated) ?? readBool(r.isGenerated) ?? false,
   };
 }
 
@@ -2594,4 +2642,319 @@ export function testResultFilterLabel(filter: TestResultFilter): string {
   if (filter === 'failed') return TESTS_FILTER_FAILED;
   if (filter === 'skipped') return TESTS_FILTER_SKIPPED;
   return TESTS_FILTER_ALL;
+}
+
+/* ------------------------------------------------------------------ */
+/* Round 8 (#14/#16): AI test generation and failed-test fix           */
+/* ------------------------------------------------------------------ */
+
+export function readTestGenerationTarget(value: unknown): TestGenerationTarget {
+  return value === 'angular_e2e' ? 'angular_e2e' : 'dotnet';
+}
+
+export interface TestWriteFileView {
+  path: string;
+  fileName: string;
+  changeType: 'add' | 'modify';
+  isNew: boolean;
+  contentSha256: string;
+  content: string;
+  diff: string;
+  /** True when this modify changes an existing test file's expectation (#14/#16). */
+  expectationChanged: boolean;
+  added: number;
+  removed: number;
+  lines: FixLineView[];
+}
+
+/** One proposed generated test file (`TestWriteFile` / `GeneratedTestFile`): new files render their content as added lines. */
+export function toTestWriteFileView(raw: unknown): TestWriteFileView | null {
+  if (typeof raw !== 'object' || raw === null) return null;
+  const r = raw as Record<string, unknown>;
+  const path = readString(r.path) ?? '';
+  if (path === '') return null;
+  const isNew = readBool(r.is_new) ?? readString(r.change_type) !== 'modify';
+  const changeType: 'add' | 'modify' = isNew ? 'add' : 'modify';
+  const content = readString(r.content) ?? '';
+  const diff = readString(r.diff) ?? '';
+  let lines = diff.trim() !== '' ? toFixLines(diff) : [];
+  if (lines.length === 0 && content !== '') {
+    lines = content.split(/\r?\n/).map((text, index) => ({
+      kind: 'add' as const,
+      marker: '+' as const,
+      spokenKind: 'Eklendi' as const,
+      oldLine: null,
+      newLine: index + 1,
+      text,
+    }));
+  }
+  const added = lines.filter((line) => line.kind === 'add').length;
+  const removed = lines.filter((line) => line.kind === 'del').length;
+  return {
+    path,
+    fileName: path.slice(path.lastIndexOf('/') + 1),
+    changeType,
+    isNew,
+    contentSha256: readString(r.content_sha256) ?? readString(r.contentSha256) ?? '',
+    content,
+    diff,
+    expectationChanged: readBool(r.expectation_changed) ?? readBool(r.expectationChanged) ?? false,
+    added,
+    removed,
+    lines,
+  };
+}
+
+export interface TestWritePayloadView {
+  kind: string;
+  generatedTestId: string;
+  target: TestGenerationTarget;
+  sessionId: string;
+  testEnvUrl: string | null;
+  testProject: string;
+  files: TestWriteFileView[];
+  runAfterApproval: boolean;
+  testExpectationChanged: boolean;
+  expectationChangeFiles: string[];
+  requiresConfirmations: string[];
+  statements: string[];
+  reversibility: string;
+}
+
+function readStringList(value: unknown): string[] {
+  return Array.isArray(value) ? value.filter((item): item is string => typeof item === 'string') : [];
+}
+
+function toTestWritePayloadView(raw: unknown): TestWritePayloadView | null {
+  if (typeof raw !== 'object' || raw === null) return null;
+  const r = raw as Record<string, unknown>;
+  const rawFiles = Array.isArray(r.files) ? r.files : [];
+  const files = rawFiles
+    .map((file) => toTestWriteFileView(file))
+    .filter((file): file is TestWriteFileView => file !== null);
+  const expectationFiles = readStringList(r.expectation_change_files ?? r.expectationChangeFiles);
+  const requires = readStringList(r.requires_confirmations ?? r.requiresConfirmations);
+  const testExpectationChanged =
+    readBool(r.test_expectation_changed) ??
+    readBool(r.testExpectationChanged) ??
+    requires.includes('test_expectation_change');
+  return {
+    kind: readString(r.kind) ?? 'test_write',
+    generatedTestId: readString(r.generated_test_id) ?? readString(r.generatedTestId) ?? '',
+    target: readTestGenerationTarget(r.target),
+    sessionId: readString(r.session_id) ?? readString(r.sessionId) ?? '',
+    testEnvUrl: readString(r.test_env_url) ?? readString(r.testEnvUrl),
+    testProject: readString(r.test_project) ?? readString(r.testProject) ?? '',
+    files,
+    runAfterApproval: readBool(r.run_after_approval) ?? readBool(r.runAfterApproval) ?? true,
+    testExpectationChanged: testExpectationChanged === true || requires.includes('test_expectation_change'),
+    expectationChangeFiles: expectationFiles,
+    requiresConfirmations: requires,
+    statements: readStringList(r.statements),
+    reversibility: readString(r.reversibility) ?? '',
+  };
+}
+
+export interface GeneratedTestView {
+  id: string;
+  sessionId: string;
+  target: TestGenerationTarget;
+  selection: TestGenerateSelection;
+  files: TestWriteFileView[];
+  state: string;
+  approvalId: string | null;
+  snapshotId: string | null;
+  aiCallId: string | null;
+  runId: string | null;
+  testExpectationChanged: boolean;
+  expectationChangeFiles: string[];
+  createdAt: string | null;
+  writtenAt: string | null;
+}
+
+function toSelectionView(raw: unknown): TestGenerateSelection {
+  if (typeof raw !== 'object' || raw === null) return {};
+  const r = raw as Record<string, unknown>;
+  const methods: ReadonlyArray<string> = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS'];
+  const endpoints = Array.isArray(r.endpoints)
+    ? r.endpoints
+        .map((item) => {
+          if (typeof item !== 'object' || item === null) return null;
+          const e = item as Record<string, unknown>;
+          const method = readString(e.method);
+          const path = readString(e.path);
+          if (!method || !path || !methods.includes(method)) return null;
+          const description = readString(e.description);
+          return {
+            method: method as TestEndpointSelection['method'],
+            path,
+            ...(description ? { description } : {}),
+          };
+        })
+        .filter((item): item is TestEndpointSelection => item !== null)
+    : [];
+  const modules = Array.isArray(r.modules)
+    ? r.modules
+        .map((item) => {
+          if (typeof item !== 'object' || item === null) return null;
+          const m = item as Record<string, unknown>;
+          const name = readString(m.name);
+          if (!name) return null;
+          const description = readString(m.description);
+          return { name, ...(description ? { description } : {}) };
+        })
+        .filter((item): item is TestModuleSelection => item !== null)
+    : [];
+  const project = readString(r.project);
+  const testEnvUrl = readString(r.test_env_url) ?? readString(r.testEnvUrl);
+  return {
+    ...(endpoints.length > 0 ? { endpoints } : {}),
+    ...(modules.length > 0 ? { modules } : {}),
+    ...(project ? { project } : {}),
+    ...(testEnvUrl ? { test_env_url: testEnvUrl } : {}),
+  };
+}
+
+/** `tests.generate.get` result (`GeneratedTest`) -> view model. */
+export function toGeneratedTestView(raw: unknown): GeneratedTestView | null {
+  if (typeof raw !== 'object' || raw === null) return null;
+  const outer = raw as Record<string, unknown>;
+  const r =
+    typeof outer.generated_test === 'object' && outer.generated_test !== null
+      ? (outer.generated_test as Record<string, unknown>)
+      : outer;
+  const id = readString(r.id) ?? readString(r.generated_test_id) ?? readString(r.generatedTestId);
+  if (id === null || id === '') return null;
+  const rawFiles = Array.isArray(r.files) ? r.files : [];
+  const files = rawFiles
+    .map((file) => toTestWriteFileView(file))
+    .filter((file): file is TestWriteFileView => file !== null);
+  return {
+    id,
+    sessionId: readString(r.session_id) ?? '',
+    target: readTestGenerationTarget(r.target),
+    selection: toSelectionView(r.selection),
+    files,
+    state: readString(r.state) ?? 'proposed',
+    approvalId: readString(r.approval_id),
+    snapshotId: readString(r.snapshot_id),
+    aiCallId: readString(r.ai_call_id),
+    runId: readString(r.run_id),
+    testExpectationChanged: readBool(r.test_expectation_changed) ?? false,
+    expectationChangeFiles: readStringList(r.expectation_change_files),
+    createdAt: readString(r.created_at),
+    writtenAt: readString(r.written_at),
+  };
+}
+
+/** `tests.generate.prepareWrite` result (`{approval_id, payload}`) -> E-32 view model. */
+export function toTestWriteApprovalView(raw: unknown): {
+  approvalId: string;
+  payload: TestWritePayloadView | null;
+} | null {
+  if (typeof raw !== 'object' || raw === null) return null;
+  const outer = raw as Record<string, unknown>;
+  const r =
+    typeof outer.approval === 'object' && outer.approval !== null
+      ? (outer.approval as Record<string, unknown>)
+      : outer;
+  const approvalId = readString(r.approval_id) ?? readString(outer.approval_id);
+  if (approvalId === null) return null;
+  const payloadRaw =
+    typeof r.payload === 'object' && r.payload !== null
+      ? r.payload
+      : typeof outer.payload === 'object' && outer.payload !== null
+        ? outer.payload
+        : r;
+  return { approvalId, payload: toTestWritePayloadView(payloadRaw) };
+}
+
+/** `ai.decide` result: generated test id for `generate_tests` calls (#14). */
+export function readGeneratedTestIdFromDecision(result: unknown): string | null {
+  if (typeof result !== 'object' || result === null) return null;
+  const rec = result as Record<string, unknown>;
+  const direct = readString(rec.generated_test_id) ?? readString(rec.generatedTestId);
+  if (direct) return direct;
+  const approval = rec.approval;
+  if (typeof approval === 'object' && approval !== null) {
+    const a = approval as Record<string, unknown>;
+    const inner = a.result;
+    if (typeof inner === 'object' && inner !== null) {
+      const r = inner as Record<string, unknown>;
+      const nested = readString(r.generated_test_id) ?? readString(r.generatedTestId);
+      if (nested) return nested;
+    }
+    if (a.subject_type === 'generated_test') return readString(a.subject_id);
+  }
+  return null;
+}
+
+/** `approvals.decide` result: started test run id (generated run or single-test rerun). */
+export function readTestRunIdFromDecision(result: unknown): string | null {
+  if (typeof result !== 'object' || result === null) return null;
+  const rec = result as Record<string, unknown>;
+  const direct = readString(rec.test_run_id) ?? readString(rec.testRunId);
+  if (direct) return direct;
+  const approval = rec.approval;
+  if (typeof approval === 'object' && approval !== null) {
+    const a = approval as Record<string, unknown>;
+    const inner = a.result;
+    if (typeof inner === 'object' && inner !== null) {
+      const r = inner as Record<string, unknown>;
+      const nested =
+        readString(r.test_run_id) ?? readString(r.rerun_run_id) ?? readString(r.testRunId);
+      if (nested) return nested;
+    }
+  }
+  return null;
+}
+
+/** Converts proposed generated test files to the shared B-02 diff viewer model. */
+export function testWriteFilesToFixFiles(files: readonly TestWriteFileView[]): FixFileView[] {
+  return files.map((file) => ({
+    path: file.path,
+    fileName: file.fileName,
+    changeType: file.isNew ? 'new' : 'modify',
+    added: file.added,
+    removed: file.removed,
+    isTestFile: true,
+    lines: file.lines,
+  }));
+}
+
+/** #14: context-aware error copy for the test-generation flow (explains guard/selection errors). */
+export function testGenerationErrorMessage(error: unknown): string {
+  const like = toErrorLike(error);
+  if (like.code === 'FIX_GUARD_BLOCKED') {
+    return 'Bu öneri testi siliyor/atlıyor; Duyarga testleri onayınız olmadan silemez veya atlayamaz — öneri uygulanamaz.';
+  }
+  if (like.code === 'INVALID_PARAMS') {
+    const details =
+      typeof like.details === 'object' && like.details !== null
+        ? (like.details as Record<string, unknown>)
+        : {};
+    const field = readString(details.field);
+    if (field === 'selection' || field?.startsWith('selection.')) {
+      return 'Seçim geçersiz veya eksik. Uç nokta yolu / ile başlamalı; API testleri için test ortamı adresi gerekli.';
+    }
+  }
+  return userMessageForError(like);
+}
+
+/** #16: context-aware error copy for the failed-test fix flow (test-result specific reasons). */
+export function testFixErrorMessage(error: unknown): string {
+  const like = toErrorLike(error);
+  if (like.code === 'FIX_NOT_APPLICABLE') {
+    const details =
+      typeof like.details === 'object' && like.details !== null
+        ? (like.details as Record<string, unknown>)
+        : {};
+    if (readString(details.test_result_id)) {
+      return 'Bu test için AI düzeltmesi uygulanamaz (test başarısız değil veya desteklenen .NET testi değil). Durum değişmedi.';
+    }
+  }
+  if (like.code === 'FIX_BAD_RESPONSE') {
+    return 'Öneri üretilemedi: AI yanıtı uygulanabilir bir düzeltme içermiyor. Yeniden deneyin.';
+  }
+  return userMessageForError(like);
 }

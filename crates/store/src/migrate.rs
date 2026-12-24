@@ -75,9 +75,15 @@ pub const MIGRATIONS: &[Migration] = &[
         sql: include_str!("../migrations/0008_test_runs.sql"),
         foreign_keys_off: false,
     },
+    Migration {
+        version: 9,
+        name: "generated_tests_and_fixes",
+        sql: include_str!("../migrations/0009_generated_tests_and_fixes.sql"),
+        foreign_keys_off: true,
+    },
 ];
 
-pub const LATEST_SCHEMA_VERSION: u32 = 8;
+pub const LATEST_SCHEMA_VERSION: u32 = 9;
 pub const BACKUP_KEEP: usize = 2;
 
 pub fn latest_version(migrations: &[Migration]) -> u32 {

@@ -70,6 +70,8 @@ pub struct SessionReportData {
     pub test_runs: Vec<TestRunRow>,
     /// Results of those runs, in run then result order.
     pub test_results: Vec<TestResultRow>,
+    /// Generated test proposals of the session (#14), oldest first.
+    pub generated_tests: Vec<GeneratedTestRow>,
 }
 
 fn query_rows<T>(
@@ -164,6 +166,7 @@ pub fn load_session_report(
     let active_evidence = crate::repos::active::evidence_for_session(conn, session_id)?;
     let test_runs = crate::repos::tests::runs_for_session(conn, session_id)?;
     let test_results = crate::repos::tests::results_for_session(conn, session_id)?;
+    let generated_tests = crate::repos::generated::list_for_session(conn, session_id)?;
     Ok(Some(SessionReportData {
         session,
         workspace,
@@ -180,5 +183,6 @@ pub fn load_session_report(
         active_evidence,
         test_runs,
         test_results,
+        generated_tests,
     }))
 }

@@ -161,6 +161,12 @@ const MESSAGES: Record<string, string> = {
   TEST_RESULT_NOT_FOUND: 'Test sonucu bulunamadı.',
   TEST_RUN_ALREADY_RUNNING:
     'Zaten sürmekte olan bir test çalıştırması var. Önce onu iptal edin.',
+  /* --- round 8 (#14/#16 AI test generation and failed-test fix) codes from crates/contract ErrorCode --- */
+  GENERATED_TEST_NOT_FOUND: 'Üretilen test kaydı bulunamadı.',
+  TARGET_FILE_CHANGED:
+    'Dosya onaydan önce değişti; yeni dosyalar için yeniden öneri isteyin.',
+  TEST_GENERATION_BAD_RESPONSE:
+    'Test üretilemedi: AI yanıtı çalıştırılabilir test dosyası içermiyor. Yeniden deneyin.',
   /* test_runs.error_code reason codes (testkit) kept here for run-state copy */
   NO_TEST_PROJECTS: 'Bu projede test projesi bulunamadı. Desteklenen ilk set: .NET/C# + Angular/TypeScript.',
   TARGET_REQUIRED: 'Birden fazla test projesi var; hangisinin çalıştırılacağı belirtilmedi.',

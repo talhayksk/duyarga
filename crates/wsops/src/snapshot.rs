@@ -123,11 +123,18 @@ pub fn take_snapshot(
 }
 
 /// Atomically writes `(relative path, bytes)` pairs inside the workspace and
-/// returns the written SHA-256 per path.
+/// returns the written SHA-256 per path. Existing files are resolved through
+/// `resolve_in_workspace`; new generated files (#14) use the lexical
+/// confinement of `absolute_in_workspace` (still rejecting symlinked parents
+/// that escape the workspace).
 pub fn apply_writes(root: &Path, writes: &[(String, Vec<u8>)]) -> Result<Vec<(String, String)>, WsError> {
     let mut out = Vec::with_capacity(writes.len());
     for (rel, bytes) in writes {
-        let abs = resolve_in_workspace(root, rel)?;
+        let abs = match resolve_in_workspace(root, rel) {
+            Ok(path) => path,
+            Err(e) if e.kind == WsErrorKind::NotFound => absolute_in_workspace(root, rel)?,
+            Err(e) => return Err(e),
+        };
         write_atomic(&abs, bytes)?;
         out.push((rel.clone(), sha256_hex(bytes)));
     }

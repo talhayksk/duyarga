@@ -7,6 +7,7 @@ use duyarga_contract::vocab::{
     Severity, WorkspaceKind,
 };
 use rusqlite::Row;
+use serde::{Deserialize, Serialize};
 
 fn parse_enum<T: std::str::FromStr<Err = String>>(wire: String, column: &str) -> rusqlite::Result<T> {
     wire.parse::<T>().map_err(|e| {
@@ -756,7 +757,7 @@ impl AiConnectionRow {
 pub const FIX_COLUMNS: &str = "id, session_id, finding_id, test_result_id, update_id, origin, ai_call_id, state, \
 base_manifest_json, files_json, diff_json, summary_added, summary_removed, guard_result, touches_tests, \
 test_expectation_changed, approval_id, snapshot_id, applied_at, rescan_scan_id, rescan_outcome, reverted_at, \
-invalidated_reason, created_at";
+invalidated_reason, created_at, root_cause, rerun_run_id, rerun_outcome, rerun_note";
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct FixRow {
@@ -784,6 +785,14 @@ pub struct FixRow {
     pub reverted_at: Option<String>,
     pub invalidated_reason: Option<String>,
     pub created_at: String,
+    /// Root-cause paragraph of a test fix (#16).
+    pub root_cause: Option<String>,
+    /// `test_runs.id` of the single-test rerun of a test fix (#16).
+    pub rerun_run_id: Option<String>,
+    /// `passed` | `failed` | `skipped` (#16).
+    pub rerun_outcome: Option<String>,
+    /// Fixed Turkish note when the rerun could not verify (e.g. skipped) (#16).
+    pub rerun_note: Option<String>,
 }
 
 impl FixRow {
@@ -813,6 +822,10 @@ impl FixRow {
             reverted_at: row.get("reverted_at")?,
             invalidated_reason: row.get("invalidated_reason")?,
             created_at: row.get("created_at")?,
+            root_cause: row.get("root_cause")?,
+            rerun_run_id: row.get("rerun_run_id")?,
+            rerun_outcome: row.get("rerun_outcome")?,
+            rerun_note: row.get("rerun_note")?,
         })
     }
 }
@@ -821,6 +834,8 @@ pub struct NewFixRow<'a> {
     pub id: &'a str,
     pub session_id: &'a str,
     pub finding_id: Option<&'a str>,
+    /// Failed test result a test fix repairs (#16); `None` for finding fixes.
+    pub test_result_id: Option<&'a str>,
     pub origin: &'a str,
     pub ai_call_id: Option<&'a str>,
     pub state: &'a str,
@@ -833,6 +848,8 @@ pub struct NewFixRow<'a> {
     pub touches_tests: bool,
     pub test_expectation_changed: bool,
     pub created_at: &'a str,
+    /// Root-cause paragraph of a test fix (#16).
+    pub root_cause: Option<&'a str>,
 }
 
 // ---------------------------------------------------------------------------
@@ -1181,7 +1198,7 @@ impl ActiveEvidenceViewRow {
 
 pub const TEST_RUN_COLUMNS: &str = "id, session_id, workspace_id, framework, target, filter, status, \
 totals_passed, totals_failed, totals_skipped, totals_total, started_at, finished_at, duration_ms, \
-error_code, error_message, created_at";
+error_code, error_message, created_at, trigger";
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct TestRunRow {
@@ -1192,6 +1209,8 @@ pub struct TestRunRow {
     pub framework: String,
     pub target: Option<String>,
     pub filter: Option<String>,
+    /// `manual` | `generated_tests` | `fix_rerun` | `update_verification`
+    pub trigger: String,
     pub status: String,
     pub totals_passed: u32,
     pub totals_failed: u32,
@@ -1214,6 +1233,7 @@ impl TestRunRow {
             framework: row.get("framework")?,
             target: row.get("target")?,
             filter: row.get("filter")?,
+            trigger: row.get("trigger")?,
             status: row.get("status")?,
             totals_passed: row.get::<_, i64>("totals_passed")?.max(0) as u32,
             totals_failed: row.get::<_, i64>("totals_failed")?.max(0) as u32,
@@ -1248,13 +1268,15 @@ pub struct NewTestRunRow<'a> {
     pub framework: &'a str,
     pub target: Option<&'a str>,
     pub filter: Option<&'a str>,
+    /// `manual` (default) | `generated_tests` | `fix_rerun` (#14/#16).
+    pub trigger: &'a str,
     pub started_at: &'a str,
     pub created_at: &'a str,
 }
 
 pub const TEST_RESULT_COLUMNS: &str = "id, run_id, test_key, name, framework, status, duration_ms, \
 failure_message, location_file, location_line, stack_trace, remaining_steps_json, screenshot_path, \
-output_excerpt, created_at";
+output_excerpt, created_at, is_generated";
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct TestResultRow {
@@ -1274,6 +1296,8 @@ pub struct TestResultRow {
     pub screenshot_path: Option<String>,
     pub output_excerpt: Option<String>,
     pub created_at: String,
+    /// True when this result belongs to a run of AI-generated tests (#14).
+    pub is_generated: bool,
 }
 
 impl TestResultRow {
@@ -1294,6 +1318,7 @@ impl TestResultRow {
             screenshot_path: row.get("screenshot_path")?,
             output_excerpt: row.get("output_excerpt")?,
             created_at: row.get("created_at")?,
+            is_generated: row.get::<_, i64>("is_generated")? != 0,
         })
     }
 }
@@ -1313,6 +1338,96 @@ pub struct NewTestResultRow<'a> {
     pub remaining_steps_json: Option<&'a str>,
     pub screenshot_path: Option<&'a str>,
     pub output_excerpt: Option<&'a str>,
+    pub created_at: &'a str,
+    /// Mark all results of a generated-tests run as generated (#14).
+    pub is_generated: bool,
+}
+
+// ---------------------------------------------------------------------------
+// generated_tests (#14) — AI-generated .NET test proposals
+// ---------------------------------------------------------------------------
+
+pub const GENERATED_TEST_COLUMNS: &str = "id, session_id, workspace_id, target, ai_call_id, selection_json, \
+files_json, state, approval_id, snapshot_id, run_id, guard_result, test_expectation_changed, \
+expectation_change_files_json, created_at, written_at";
+
+/// One stored file of `generated_tests.files_json`: the full proposed content,
+/// its hashes, the unified diff and the per-file test-guard classification.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct GeneratedTestFileRecord {
+    pub path: String,
+    pub is_new: bool,
+    /// `add` | `modify`
+    pub change_type: String,
+    pub content_sha256: String,
+    /// Hash of the existing file at proposal time (only for `modify`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_sha256: Option<String>,
+    pub diff: String,
+    /// Complete proposed text content written on approval.
+    pub content: String,
+    /// True when this `modify` changes an existing test file's expectation.
+    #[serde(default)]
+    pub expectation_changed: bool,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct GeneratedTestRow {
+    pub id: String,
+    pub session_id: String,
+    pub workspace_id: String,
+    /// `dotnet` | `angular_e2e`
+    pub target: String,
+    pub ai_call_id: Option<String>,
+    pub selection_json: String,
+    pub files_json: String,
+    /// `proposed` | `approved_written` | `rejected` | `failed`
+    pub state: String,
+    pub approval_id: Option<String>,
+    pub snapshot_id: Option<String>,
+    pub run_id: Option<String>,
+    pub guard_result: String,
+    pub test_expectation_changed: bool,
+    pub expectation_change_files_json: String,
+    pub created_at: String,
+    pub written_at: Option<String>,
+}
+
+impl GeneratedTestRow {
+    pub fn from_row(row: &Row<'_>) -> rusqlite::Result<Self> {
+        Ok(Self {
+            id: row.get("id")?,
+            session_id: row.get("session_id")?,
+            workspace_id: row.get("workspace_id")?,
+            target: row.get("target")?,
+            ai_call_id: row.get("ai_call_id")?,
+            selection_json: row.get("selection_json")?,
+            files_json: row.get("files_json")?,
+            state: row.get("state")?,
+            approval_id: row.get("approval_id")?,
+            snapshot_id: row.get("snapshot_id")?,
+            run_id: row.get("run_id")?,
+            guard_result: row.get("guard_result")?,
+            test_expectation_changed: row.get::<_, i64>("test_expectation_changed")? != 0,
+            expectation_change_files_json: row.get("expectation_change_files_json")?,
+            created_at: row.get("created_at")?,
+            written_at: row.get("written_at")?,
+        })
+    }
+}
+
+pub struct NewGeneratedTestRow<'a> {
+    pub id: &'a str,
+    pub session_id: &'a str,
+    pub workspace_id: &'a str,
+    pub target: &'a str,
+    pub ai_call_id: Option<&'a str>,
+    pub selection_json: &'a str,
+    pub files_json: &'a str,
+    pub state: &'a str,
+    pub guard_result: &'a str,
+    pub test_expectation_changed: bool,
+    pub expectation_change_files_json: &'a str,
     pub created_at: &'a str,
 }
 

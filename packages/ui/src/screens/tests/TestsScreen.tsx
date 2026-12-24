@@ -11,7 +11,7 @@
  * use honest copy. "Test üret" is a disabled "yakında" placeholder this round
  * (#14/#17 are later tickets); no AI call is made here.
  */
-import { useEffect, useState } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { Tab, TabList, TabPanel, Tabs } from 'react-aria-components';
 import { useNavigate, useSearchParams } from 'react-router-dom';
@@ -37,7 +37,6 @@ import {
   TESTS_FILTER_EMPTY,
   TESTS_FRAMEWORK_UNSUPPORTED,
   TESTS_GENERATE,
-  TESTS_GENERATE_SOON_NOTE,
   TESTS_HISTORY_CURRENT,
   TESTS_HISTORY_LABEL,
   TESTS_INTRO,
@@ -78,11 +77,46 @@ import {
   type TestResultView,
   type TestRunView,
 } from '../../domain/tests';
+import {
+  TEST_GEN_AI_INVITE,
+  TEST_GEN_AI_LOCKED_NOTE,
+  TEST_GEN_ANGULAR_SOON_NOTE,
+  TEST_GEN_BUTTON,
+  TEST_GEN_CLOSE,
+  TEST_GEN_ERROR_TITLE,
+  TEST_GEN_EYEBROW,
+  TEST_GEN_NO_PROJECT_NOTE,
+  TEST_GEN_PREPARING_PROPOSAL,
+  TEST_GEN_RETRY,
+  TEST_GEN_WAITING,
+  TEST_WRITE_CANCEL,
+  TEST_WRITE_EYEBROW,
+  TEST_WRITE_GENERATED_TAG,
+  TEST_WRITE_TITLE,
+} from '../../domain/testAi';
 import { useTestsStore } from '../../state/testsStore';
+import {
+  approveTestGenContext,
+  approveTestWrite,
+  cancelTestWrite,
+  closeTestGenError,
+  closeTestGenForm,
+  denyTestGenContext,
+  openTestGenForm,
+  requestNewGeneration,
+  submitTestGen,
+  useTestGenStore,
+} from '../../state/testGenStore';
+import { AiKeyLink } from '../../components/AiKeyLink';
+import { AiContextDialog } from '../security/AiContextDialog';
 import { Button } from '../../components/Button';
 import { cx } from '../../components/cx';
 import { EmptyState, ErrorBox } from '../../components/Feedback';
+import { ModalDialog } from '../../components/ModalDialog';
 import { ScreenTitle } from '../../components/ScreenTitle';
+import { TestGenDialog } from './TestGenDialog';
+import { TestWriteDialog } from './TestWriteDialog';
+import { useTestAiFlow } from './useTestAiFlow';
 import styles from '../screens.module.css';
 
 function outcomeClass(outcome: TestOutcome): string | undefined {
@@ -103,6 +137,20 @@ export function TestsScreen({ shell }: { shell: ShellData }) {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const [searchParams, setSearchParams] = useSearchParams();
+
+  useTestAiFlow();
+  const genStep = useTestGenStore((s) => s.step);
+  const genAiCall = useTestGenStore((s) => s.aiCall);
+  const genContextPhase = useTestGenStore((s) => s.contextPhase);
+  const genContextError = useTestGenStore((s) => s.contextError);
+  const genContextBusy = useTestGenStore((s) => s.contextBusy);
+  const genPayload = useTestGenStore((s) => s.payload);
+  const genContextChanged = useTestGenStore((s) => s.contextChangedMessage);
+  const genTargetChanged = useTestGenStore((s) => s.targetChangedMessage);
+  const genWriting = useTestGenStore((s) => s.writing);
+  const genWriteError = useTestGenStore((s) => s.writeError);
+  const genError = useTestGenStore((s) => s.error);
+  const genSelection = useTestGenStore((s) => s.selection);
 
   const discoveryQuery = useTestsDiscovery();
   const discovery = discoveryQuery.data ?? null;
@@ -208,6 +256,168 @@ export function TestsScreen({ shell }: { shell: ShellData }) {
 
   const anyRunning = trackedRun !== null && isTestRunRunning(trackedRun.status);
   const canRun = projectReady && !anyRunning && !starting;
+  const aiConnected = shell.ai.connected;
+  const canGenerateProject =
+    framework === 'dotnet' && !unsupportedWorkspace && frameworkProject !== null && projectSupported && !zeroTests;
+
+  function renderGenerateButton() {
+    if (framework !== 'dotnet') {
+      return (
+        <Button variant="secondary" disabled title={TEST_GEN_ANGULAR_SOON_NOTE}>
+          {TESTS_GENERATE} <span className={styles.soonTag}>{TESTS_SOON}</span>
+        </Button>
+      );
+    }
+    if (!canGenerateProject) {
+      return (
+        <Button
+          variant="secondary"
+          disabled
+          title={TEST_GEN_NO_PROJECT_NOTE}
+          data-testid="tests-generate-button"
+        >
+          {TEST_GEN_BUTTON}
+        </Button>
+      );
+    }
+    if (!aiConnected) {
+      return (
+        <Button
+          variant="secondary"
+          disabled
+          title={TEST_GEN_AI_LOCKED_NOTE}
+          data-testid="tests-generate-button"
+        >
+          {TEST_GEN_BUTTON}
+        </Button>
+      );
+    }
+    return (
+      <Button
+        variant="secondary"
+        onClick={() => openTestGenForm()}
+        disabled={anyRunning || starting}
+        data-testid="tests-generate-button"
+      >
+        {TEST_GEN_BUTTON}
+      </Button>
+    );
+  }
+
+  function renderGenerateNote(): ReactNode {
+    if (framework !== 'dotnet') {
+      return <p className={styles.small}>{TEST_GEN_ANGULAR_SOON_NOTE}</p>;
+    }
+    if (!canGenerateProject) {
+      return <p className={styles.small}>{TEST_GEN_NO_PROJECT_NOTE}</p>;
+    }
+    if (!aiConnected) {
+      return (
+        <>
+          <p className={styles.small}>{TEST_GEN_AI_INVITE}</p>
+          <div>
+            <AiKeyLink />
+          </div>
+        </>
+      );
+    }
+    return null;
+  }
+
+  function renderTestGenDialogs(): ReactNode {
+    if (genStep === 'form' || genStep === 'preparing') {
+      return (
+        <TestGenDialog
+          busy={genStep === 'preparing'}
+          onCancel={closeTestGenForm}
+          onSubmit={(selection) => void submitTestGen(client, queryClient, selection)}
+        />
+      );
+    }
+    if (genStep === 'context' && genAiCall) {
+      return (
+        <AiContextDialog
+          call={genAiCall}
+          phase={genContextPhase}
+          busy={genContextBusy}
+          error={genContextError}
+          waitingLabel={TEST_GEN_WAITING}
+          onApprove={() => void approveTestGenContext(client, queryClient)}
+          onDeny={() => void denyTestGenContext(client, queryClient)}
+          onCloseError={closeTestGenError}
+        />
+      );
+    }
+    if (genStep === 'loading_proposal') {
+      return (
+        <ModalDialog
+          title={TEST_WRITE_TITLE}
+          eyebrow={TEST_WRITE_EYEBROW}
+          onClose={() => void cancelTestWrite(client, queryClient)}
+          footer={
+            <Button variant="secondary" onClick={() => void cancelTestWrite(client, queryClient)}>
+              {TEST_WRITE_CANCEL}
+            </Button>
+          }
+        >
+          <p role="status">{TEST_GEN_PREPARING_PROPOSAL}</p>
+        </ModalDialog>
+      );
+    }
+    if (genStep === 'approval' && genPayload) {
+      return (
+        <TestWriteDialog
+          payload={genPayload}
+          contextChangedMessage={genContextChanged}
+          targetChangedMessage={genTargetChanged}
+          busy={genWriting}
+          error={genWriteError}
+          onApprove={(confirmations) => {
+            void (async () => {
+              const result = await approveTestWrite(client, queryClient, confirmations);
+              if (result.runId) {
+                setFilter('all');
+                setStartError(null);
+                setSearchParams(
+                  { framework: 'dotnet', run: result.runId },
+                  { replace: true },
+                );
+              }
+            })();
+          }}
+          onCancel={() => void cancelTestWrite(client, queryClient)}
+          onRequestNew={() => void requestNewGeneration(client, queryClient)}
+        />
+      );
+    }
+    if (genStep === 'error') {
+      return (
+        <ModalDialog
+          title={TEST_GEN_ERROR_TITLE}
+          eyebrow={TEST_GEN_EYEBROW}
+          onClose={closeTestGenError}
+          footer={
+            <>
+              <Button variant="secondary" onClick={closeTestGenError}>
+                {TEST_GEN_CLOSE}
+              </Button>
+              {genSelection ? (
+                <Button
+                  variant="primary"
+                  onClick={() => void submitTestGen(client, queryClient, genSelection)}
+                >
+                  {TEST_GEN_RETRY}
+                </Button>
+              ) : null}
+            </>
+          }
+        >
+          <ErrorBox message={genError ?? errorMessage({ code: 'TEST_GENERATION_BAD_RESPONSE' })} />
+        </ModalDialog>
+      );
+    }
+    return null;
+  }
 
   function handleTabChange(key: string | number) {
     const next: TestFramework = key === 'angular' ? 'angular' : 'dotnet';
@@ -477,6 +687,14 @@ export function TestsScreen({ shell }: { shell: ShellData }) {
                               <span className={cx(styles.testStatus, outcomeClass(result.outcome))}>
                                 {testOutcomeLabel(result.outcome)}
                               </span>
+                              {result.isGenerated ? (
+                                <span
+                                  className={styles.testGeneratedTag}
+                                  data-testid="test-generated-tag"
+                                >
+                                  {TEST_WRITE_GENERATED_TAG}
+                                </span>
+                              ) : null}
                               <span className={styles.testDuration}>
                                 {formatTestDuration(result.durationMs)}
                               </span>
@@ -511,11 +729,9 @@ export function TestsScreen({ shell }: { shell: ShellData }) {
             >
               {starting ? TESTS_STARTING : run.status === 'completed' || results.length > 0 ? TESTS_RERUN : TESTS_RUN}
             </Button>
-            <Button variant="secondary" disabled title={TESTS_GENERATE_SOON_NOTE}>
-              {TESTS_GENERATE} <span className={styles.soonTag}>{TESTS_SOON}</span>
-            </Button>
+            {renderGenerateButton()}
           </div>
-          <p className={styles.small}>{TESTS_GENERATE_SOON_NOTE}</p>
+          {renderGenerateNote()}
         </section>
         {renderHistorySelect(run.id)}
       </div>
@@ -527,12 +743,16 @@ export function TestsScreen({ shell }: { shell: ShellData }) {
       return (
         <EmptyState
           actions={
-            <Button variant="primary" disabled data-testid="tests-run-button">
-              {TESTS_RUN}
-            </Button>
+            <>
+              <Button variant="primary" disabled data-testid="tests-run-button">
+                {TESTS_RUN}
+              </Button>
+              {renderGenerateButton()}
+            </>
           }
         >
           <p className={styles.lead}>{TESTS_UNSUPPORTED_PROJECT}</p>
+          {renderGenerateNote()}
         </EmptyState>
       );
     }
@@ -540,12 +760,16 @@ export function TestsScreen({ shell }: { shell: ShellData }) {
       return (
         <EmptyState
           actions={
-            <Button variant="primary" disabled data-testid="tests-run-button">
-              {TESTS_RUN}
-            </Button>
+            <>
+              <Button variant="primary" disabled data-testid="tests-run-button">
+                {TESTS_RUN}
+              </Button>
+              {renderGenerateButton()}
+            </>
           }
         >
           <p className={styles.lead}>{testFrameworkEmptyMessage(framework)}</p>
+          {renderGenerateNote()}
         </EmptyState>
       );
     }
@@ -559,12 +783,16 @@ export function TestsScreen({ shell }: { shell: ShellData }) {
       return (
         <EmptyState
           actions={
-            <Button variant="primary" disabled data-testid="tests-run-button">
-              {TESTS_RUN}
-            </Button>
+            <>
+              <Button variant="primary" disabled data-testid="tests-run-button">
+                {TESTS_RUN}
+              </Button>
+              {renderGenerateButton()}
+            </>
           }
         >
           <p className={styles.lead}>{message}</p>
+          {renderGenerateNote()}
         </EmptyState>
       );
     }
@@ -572,12 +800,16 @@ export function TestsScreen({ shell }: { shell: ShellData }) {
       return (
         <EmptyState
           actions={
-            <Button variant="primary" disabled data-testid="tests-run-button">
-              {TESTS_RUN}
-            </Button>
+            <>
+              <Button variant="primary" disabled data-testid="tests-run-button">
+                {TESTS_RUN}
+              </Button>
+              {renderGenerateButton()}
+            </>
           }
         >
           <p className={styles.lead}>{TESTS_NO_TESTS}</p>
+          {renderGenerateNote()}
         </EmptyState>
       );
     }
@@ -712,14 +944,12 @@ export function TestsScreen({ shell }: { shell: ShellData }) {
               >
                 {starting ? TESTS_STARTING : TESTS_RUN}
               </Button>
-              <Button variant="secondary" disabled title={TESTS_GENERATE_SOON_NOTE}>
-                {TESTS_GENERATE} <span className={styles.soonTag}>{TESTS_SOON}</span>
-              </Button>
+              {renderGenerateButton()}
             </>
           }
         >
           <p className={styles.lead}>{TESTS_NOT_RUN_YET}</p>
-          <p className={styles.small}>{TESTS_GENERATE_SOON_NOTE}</p>
+          {renderGenerateNote()}
         </EmptyState>
         {renderHistorySelect(effectiveRunId)}
       </div>
@@ -729,6 +959,7 @@ export function TestsScreen({ shell }: { shell: ShellData }) {
   const activePanel = renderFrameworkPanel();
 
   return (
+    <>
     <div className={styles.page}>
       <ScreenTitle>{TESTS_SCREEN_TITLE}</ScreenTitle>
       <p className={styles.activeIntro}>{TESTS_INTRO}</p>
@@ -753,6 +984,8 @@ export function TestsScreen({ shell }: { shell: ShellData }) {
         ))}
       </Tabs>
     </div>
+    {renderTestGenDialogs()}
+    </>
   );
 }
 

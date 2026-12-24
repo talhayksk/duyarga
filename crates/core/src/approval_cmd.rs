@@ -8,8 +8,10 @@ use crate::engine::{
     LOCAL_USER,
 };
 use crate::fix_cmd::{fix_option_for_origin, fix_own_proposal_text, rebuild_patch};
+use crate::generate_cmd::approve_test_write;
 use crate::mapping::{approval_row_to_dto, map_scan_error, map_store_error, map_write_error};
 use crate::scan_cmd::new_finding_row;
+use crate::test_fix_cmd::{load_session_workspace, rerun_test_fix_test};
 use duyarga_contract::commands::*;
 use duyarga_contract::error::{ApiError, ErrorCode};
 use duyarga_contract::event::{
@@ -22,7 +24,8 @@ use duyarga_fix::RescanOutcome;
 use duyarga_scan::pipeline::{run_passive, PassiveScanInput};
 use duyarga_store::db::immediate_transaction;
 use duyarga_store::repos::{
-    approvals, decisions, findings, fixes as fixes_repo, scans, sessions, snapshots, workspaces,
+    approvals, decisions, findings, fixes as fixes_repo, generated as generated_repo, scans,
+    sessions, snapshots, tests as tests_repo, workspaces,
 };
 use duyarga_store::rows::*;
 use duyarga_store::StoreError;
@@ -47,6 +50,14 @@ pub(crate) fn approval_already_decided(row: &ApprovalRow) -> ApiError {
         format!("Approval {} is no longer pending (status '{}').", row.id, row.status),
         json!({ "approval_id": row.id, "status": row.status }),
     )
+}
+
+/// Serializes the merged confirmation flags (`None` when no flag is present).
+pub(crate) fn approval_confirmations_json(merged: &ApprovalConfirmations) -> Option<String> {
+    if merged.major_risk.is_none() && merged.test_expectation_change.is_none() {
+        return None;
+    }
+    serde_json::to_string(merged).ok()
 }
 
 pub(crate) fn fix_prepare_apply_result_from_row(row: &ApprovalRow) -> Result<FixPrepareApplyResult, ApiError> {
@@ -264,6 +275,10 @@ impl Engine {
                                 }
                             }
                         }
+                        if changed && row.kind == "test_write" && row.subject_type == "generated_test" {
+                            // Rejected generated tests never touch the workspace (#14).
+                            generated_repo::mark_rejected(tx, &row.subject_id)?;
+                        }
                         Ok(changed)
                     })
                     .map_err(map_write_error)?
@@ -302,18 +317,34 @@ impl Engine {
                     approvals::get(&conn, &row.id).map_err(map_store_error)?
                 }
                 .ok_or_else(|| approval_not_found(&row.id))?;
+                let rejected_generated = if row.kind == "test_write" && row.subject_type == "generated_test" {
+                    Some(row.subject_id.clone())
+                } else {
+                    None
+                };
                 to_value(ApprovalsDecideResult {
                     approval: approval_row_to_dto(&updated)?,
                     active_run_id: None,
+                    generated_test_id: rejected_generated,
+                    test_run_id: None,
                 })
             }
             ApprovalDecision::Approve => {
-                let active_run_id = match row.kind.as_str() {
+                let mut active_run_id: Option<String> = None;
+                let mut generated_test_id: Option<String> = None;
+                let mut test_run_id: Option<String> = None;
+                match row.kind.as_str() {
                     "fix_apply" => {
-                        self.approve_fix_apply(&row, &merged, &now)?;
-                        None
+                        test_run_id = self.approve_fix_apply(&row, &merged, &now)?;
                     }
-                    "active_run" => Some(self.approve_active_run(&row, &payload, &now)?),
+                    "test_write" => {
+                        let outcome = approve_test_write(self, &row, &payload, &merged, &now)?;
+                        generated_test_id = Some(outcome.generated_test_id);
+                        test_run_id = outcome.test_run_id;
+                    }
+                    "active_run" => {
+                        active_run_id = Some(self.approve_active_run(&row, &payload, &now)?);
+                    }
                     other => {
                         return Err(ApiError::with_details(
                             ErrorCode::Unsupported,
@@ -321,7 +352,7 @@ impl Engine {
                             json!({ "approval_id": row.id, "kind": row.kind }),
                         ));
                     }
-                };
+                }
                 let updated = {
                     let conn = self.db.conn();
                     approvals::get(&conn, &row.id).map_err(map_store_error)?
@@ -330,6 +361,8 @@ impl Engine {
                 to_value(ApprovalsDecideResult {
                     approval: approval_row_to_dto(&updated)?,
                     active_run_id,
+                    generated_test_id,
+                    test_run_id,
                 })
             }
         }
@@ -398,7 +431,7 @@ impl Engine {
         approval: &ApprovalRow,
         merged: &ApprovalConfirmations,
         now: &str,
-    ) -> Result<(), ApiError> {
+    ) -> Result<Option<String>, ApiError> {
         let fix = {
             let conn = self.db.conn();
             fixes_repo::get(&conn, &approval.subject_id).map_err(map_store_error)?
@@ -414,6 +447,9 @@ impl Engine {
                 "The fix is no longer proposed; the approval was invalidated.",
                 json!({ "approval_id": approval.id, "fix_id": fix.id, "reason": "fix_not_proposed", "retryable": false }),
             ));
+        }
+        if fix.origin == "ai_test_fix" || (fix.finding_id.is_none() && fix.test_result_id.is_some()) {
+            return self.approve_test_fix_apply(approval, &fix, merged, now);
         }
         let finding_id = fix
             .finding_id
@@ -632,7 +668,261 @@ impl Engine {
         if !executed {
             return Err(ApiError::internal("approval could not be marked executed"));
         }
-        Ok(())
+        Ok(None)
+    }
+
+    /// #16: applies an approved test fix (`origin='ai_test_fix'`), snapshots the
+    /// target files (`purpose='test_fix_apply'`), reruns ONLY the related failed
+    /// test (`trigger='fix_rerun'`) and records `verified` / `still_open` /
+    /// `unverified`. No finding side effects (test fixes have no finding).
+    fn approve_test_fix_apply(
+        &self,
+        approval: &ApprovalRow,
+        fix: &FixRow,
+        merged: &ApprovalConfirmations,
+        now: &str,
+    ) -> Result<Option<String>, ApiError> {
+        let test_result_id = fix
+            .test_result_id
+            .clone()
+            .ok_or_else(|| ApiError::internal("test fix has no test_result_id"))?;
+        let result = {
+            let conn = self.db.conn();
+            tests_repo::get_result(&conn, &test_result_id).map_err(map_store_error)?
+        };
+        let Some(result) = result else {
+            {
+                let mut conn = self.db.conn();
+                let _ = immediate_transaction(&mut conn, |tx| {
+                    approvals::invalidate(tx, &approval.id, now, "test_result_missing")?;
+                    fixes_repo::mark_invalidated(tx, &fix.id, "test_result_missing")?;
+                    Ok(())
+                });
+            }
+            self.emit(Event::FixUpdated(FixUpdatedEvent {
+                fix_id: fix.id.clone(),
+                state: "invalidated".to_string(),
+                rescan_outcome: None,
+            }));
+            return Err(ApiError::with_details(
+                ErrorCode::TestResultNotFound,
+                "The failed test result of this fix no longer exists; the approval was invalidated.",
+                json!({ "approval_id": approval.id, "fix_id": fix.id, "test_result_id": test_result_id, "reason": "test_result_missing", "retryable": false }),
+            ));
+        };
+        let (_session, workspace) = load_session_workspace(self, &fix.session_id)?;
+        let root = Path::new(&workspace.path);
+        // 1) Re-verify the workspace base state (file hashes at proposal time).
+        let base_manifest: Vec<FixBaseFile> = serde_json::from_str(&fix.base_manifest_json)
+            .map_err(|e| ApiError::internal(format!("fixes.base_manifest_json invalid: {e}")))?;
+        let mut changed: Vec<String> = Vec::new();
+        for entry in &base_manifest {
+            let current = file_sha256(root, &entry.path).map_err(|e| ApiError::internal(e.message))?;
+            if current.as_deref() != Some(entry.sha256.as_str()) {
+                changed.push(entry.path.clone());
+            }
+        }
+        if !changed.is_empty() {
+            return Err(self.invalidate_for_context_change(
+                approval,
+                fix,
+                now,
+                "context_changed",
+                changed,
+                "The workspace files changed after the fix was prepared; the approval was invalidated.",
+            ));
+        }
+        // 2) Guard + expectation confirmation before consuming the approval.
+        if fix.guard_result.starts_with("blocked_") {
+            return Err(ApiError::with_details(
+                ErrorCode::FixGuardBlocked,
+                "The test guard blocked this fix; it cannot be applied.",
+                json!({ "approval_id": approval.id, "fix_id": fix.id, "guard_result": fix.guard_result }),
+            ));
+        }
+        if fix.guard_result == "expectation_requires_confirm" && merged.test_expectation_change != Some(true) {
+            return Err(ApiError::with_details(
+                ErrorCode::ApprovalConfirmationRequired,
+                "This fix changes test expectations; confirm with test_expectation_change=true.",
+                json!({
+                    "approval_id": approval.id,
+                    "fix_id": fix.id,
+                    "required": ["test_expectation_change"],
+                }),
+            ));
+        }
+        // 3) Rebuild the patch from the stored structured edits against the verified files.
+        let patch = match rebuild_patch(root, &fix.diff_json) {
+            Ok(p) => p,
+            Err(err) => return Err(self.fail_fix_apply(&approval.id, &fix.id, now, "rebuild_failed", &err.message)),
+        };
+        for file in &patch.files {
+            let expected = base_manifest.iter().find(|b| b.path == file.path);
+            if expected.map(|b| b.sha256.as_str()) != Some(file.before_sha256.as_str()) {
+                return Err(self.invalidate_for_context_change(
+                    approval,
+                    fix,
+                    now,
+                    "context_changed",
+                    vec![file.path.clone()],
+                    "The workspace files changed after the fix was prepared; the approval was invalidated.",
+                ));
+            }
+        }
+        // 4) Consume the single-use approval (pending → approved).
+        let confirmation_flag = merged.test_expectation_change == Some(true);
+        let confirmations_json = approval_confirmations_json(merged);
+        let approved = {
+            let mut conn = self.db.conn();
+            immediate_transaction(&mut conn, |tx| {
+                let changed = approvals::mark_approved(
+                    tx,
+                    &approval.id,
+                    now,
+                    LOCAL_USER,
+                    confirmations_json.as_deref(),
+                )?;
+                if changed && confirmation_flag {
+                    fixes_repo::set_test_expectation_changed(tx, &fix.id)?;
+                }
+                Ok(changed)
+            })
+            .map_err(map_write_error)?
+        };
+        if !approved {
+            let current = {
+                let conn = self.db.conn();
+                approvals::get(&conn, &approval.id).map_err(map_store_error)?
+            }
+            .ok_or_else(|| approval_not_found(&approval.id))?;
+            return Err(approval_already_decided(&current));
+        }
+        // 5) Snapshot → atomic write → record snapshot → fix applied.
+        let snapshot_id = new_id();
+        let snapshot_dir = self.data_dir.join("snapshots").join(&snapshot_id);
+        let paths: Vec<String> = patch.files.iter().map(|f| f.path.clone()).collect();
+        let taken = match take_snapshot(&snapshot_dir, root, &paths) {
+            Ok(t) => t,
+            Err(e) => {
+                let _ = std::fs::remove_dir_all(&snapshot_dir);
+                return Err(self.fail_fix_apply(
+                    &approval.id,
+                    &fix.id,
+                    &now_utc(),
+                    "snapshot_failed",
+                    &format!("Creating the rollback snapshot failed: {}", e.message),
+                ));
+            }
+        };
+        let writes: Vec<(String, Vec<u8>)> = patch
+            .files
+            .iter()
+            .map(|f| (f.path.clone(), f.after.as_bytes().to_vec()))
+            .collect();
+        let written = match apply_writes(root, &writes) {
+            Ok(w) => w,
+            Err(e) => {
+                let _ = restore_snapshot(&snapshot_dir, root, &taken.manifest);
+                let _ = std::fs::remove_dir_all(&snapshot_dir);
+                return Err(self.fail_fix_apply(
+                    &approval.id,
+                    &fix.id,
+                    &now_utc(),
+                    "write_failed",
+                    &format!("Writing the approved patch failed (snapshot restored): {}", e.message),
+                ));
+            }
+        };
+        let after_hashes: HashMap<String, String> = written.into_iter().collect();
+        let mut manifest: Vec<ManifestEntry> = taken.manifest.clone();
+        for entry in &mut manifest {
+            entry.sha256_after = after_hashes.get(&entry.path).cloned();
+        }
+        let manifest_json =
+            serde_json::to_string(&manifest).map_err(|e| ApiError::internal(e.to_string()))?;
+        {
+            let mut conn = self.db.conn();
+            let inserted: Result<(), StoreError> = immediate_transaction(&mut conn, |tx| {
+                snapshots::insert(
+                    tx,
+                    &NewSnapshotRow {
+                        id: &snapshot_id,
+                        session_id: &fix.session_id,
+                        workspace_id: &workspace.id,
+                        purpose: "test_fix_apply",
+                        ref_id: &fix.id,
+                        dir_path: &format!("snapshots/{snapshot_id}"),
+                        manifest_json: &manifest_json,
+                        file_count: taken.file_count,
+                        bytes: taken.bytes,
+                        created_at: now,
+                    },
+                )?;
+                let changed = fixes_repo::mark_applied(tx, &fix.id, &approval.id, &snapshot_id, now)?;
+                if !changed {
+                    return Err(StoreError::invalid("fix is no longer proposed"));
+                }
+                Ok(())
+            });
+            if let Err(e) = inserted {
+                let _ = restore_snapshot(&snapshot_dir, root, &manifest);
+                let _ = std::fs::remove_dir_all(&snapshot_dir);
+                return Err(self.fail_fix_apply(
+                    &approval.id,
+                    &fix.id,
+                    &now_utc(),
+                    "apply_record_failed",
+                    &format!("Recording the applied fix failed (snapshot restored): {}", e.message),
+                ));
+            }
+        }
+        self.emit(Event::FixUpdated(FixUpdatedEvent {
+            fix_id: fix.id.clone(),
+            state: "applied".to_string(),
+            rescan_outcome: None,
+        }));
+
+        // 6) Rerun ONLY the related failed test (synchronous wait like the finding rescan).
+        let outcome = rerun_test_fix_test(self, &result, &workspace);
+        {
+            let conn = self.db.conn();
+            fixes_repo::set_rerun(
+                &conn,
+                &fix.id,
+                outcome.rerun_run_id.as_deref(),
+                outcome.rerun_outcome.as_deref(),
+                outcome.rerun_note.as_deref(),
+                &outcome.rescan_outcome,
+            )
+            .map_err(map_write_error)?;
+        }
+        self.emit(Event::FixUpdated(FixUpdatedEvent {
+            fix_id: fix.id.clone(),
+            state: "applied".to_string(),
+            rescan_outcome: Some(outcome.rescan_outcome.clone()),
+        }));
+        let executed_at = now_utc();
+        let result_json = json!({
+            "fix_id": fix.id,
+            "snapshot_id": snapshot_id,
+            "test_result_id": test_result_id,
+            "test_run_id": outcome.rerun_run_id,
+            "rerun_run_id": outcome.rerun_run_id,
+            "rerun_outcome": outcome.rerun_outcome,
+            "rerun_note": outcome.rerun_note,
+            "rescan_outcome": outcome.rescan_outcome,
+            "test_expectation_changed": fix.test_expectation_changed || confirmation_flag,
+        })
+        .to_string();
+        let executed = {
+            let conn = self.db.conn();
+            approvals::mark_executed(&conn, &approval.id, &executed_at, &result_json)
+                .map_err(map_write_error)?
+        };
+        if !executed {
+            return Err(ApiError::internal("approval could not be marked executed"));
+        }
+        Ok(outcome.rerun_run_id)
     }
 
     fn run_fix_rescan(

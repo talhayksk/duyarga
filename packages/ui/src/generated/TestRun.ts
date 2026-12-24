@@ -9,4 +9,8 @@ export type TestRun = { id: string, session_id: string, workspace_id: string, fr
 /**
  * Resolved target: .NET workspace-relative `.csproj`/`.sln` path, Angular project name.
  */
-target?: string, filter?: string, status: TestRunStatus, totals_passed: number, totals_failed: number, totals_skipped: number, totals_total: number, started_at: string, finished_at?: string, duration_ms: number | null, error_code?: string, error_message?: string, };
+target?: string, filter?: string, 
+/**
+ * `manual` | `generated_tests` | `fix_rerun` | `update_verification` (#14/#16).
+ */
+trigger?: string, status: TestRunStatus, totals_passed: number, totals_failed: number, totals_skipped: number, totals_total: number, started_at: string, finished_at?: string, duration_ms: number | null, error_code?: string, error_message?: string, };

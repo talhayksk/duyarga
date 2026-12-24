@@ -10,14 +10,15 @@
  * or not a key is connected, explanation/fix is not implemented yet (#16) and
  * the honest "AI ile açıklama ve düzeltme yakında" note is shown.
  */
-import { useState } from 'react';
+import { useState, type ReactNode } from 'react';
+import { useQueryClient } from '@tanstack/react-query';
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { errorCode, errorMessage } from '../../ipc/adapters';
+import { useIpc } from '../../app/ipcContext';
 import { useTestRunDetail } from '../../app/queries';
 import { formatDateTime } from '../../domain/format';
 import {
   TEST_DETAIL_AI_INVITE,
-  TEST_DETAIL_AI_SOON,
   TEST_DETAIL_BACK,
   TEST_DETAIL_DURATION_LABEL,
   TEST_DETAIL_LOCATION_LABEL,
@@ -42,15 +43,46 @@ import {
   testOutcomeLabel,
   testScreenshotSavedLine,
 } from '../../domain/tests';
+import {
+  TEST_FIX_ANGULAR_NOTE,
+  TEST_FIX_BUTTON,
+  TEST_FIX_CLOSE,
+  TEST_FIX_ERROR_TITLE,
+  TEST_FIX_EYEBROW,
+  TEST_FIX_PREPARING,
+  TEST_FIX_RETRY,
+  TEST_FIX_TITLE,
+  TEST_FIX_WAITING,
+  TEST_WRITE_GENERATED_TAG,
+} from '../../domain/testAi';
 import type { ShellData } from '../../ipc/adapters';
+import {
+  approveTestFix,
+  approveTestFixContext,
+  closeTestFix,
+  closeTestFixError,
+  denyTestFixContext,
+  rejectTestFix,
+  requestNewTestFixProposal,
+  revertTestFix,
+  startTestFix,
+  useTestFixStore,
+} from '../../state/testFixStore';
 import { AiKeyLink } from '../../components/AiKeyLink';
 import { Button } from '../../components/Button';
 import { cx } from '../../components/cx';
 import { ErrorBox } from '../../components/Feedback';
+import { ModalDialog } from '../../components/ModalDialog';
 import { ScreenTitle } from '../../components/ScreenTitle';
+import { AiContextDialog } from '../security/AiContextDialog';
+import { TestFixDialog } from './TestFixDialog';
+import { TestFixOutcomeDialog } from './TestFixOutcomeDialog';
+import { useTestAiFlow } from './useTestAiFlow';
 import styles from '../screens.module.css';
 
 export function TestDetailScreen({ shell }: { shell: ShellData }) {
+  const { client } = useIpc();
+  const queryClient = useQueryClient();
   const navigate = useNavigate();
   const { runId: runIdParam } = useParams();
   const [searchParams] = useSearchParams();
@@ -58,6 +90,28 @@ export function TestDetailScreen({ shell }: { shell: ShellData }) {
   const testKey = searchParams.get('test');
   const detailQuery = useTestRunDetail(runId === '' ? null : runId);
   const [stackOpen, setStackOpen] = useState(false);
+
+  useTestAiFlow();
+  const fixStep = useTestFixStore((s) => s.step);
+  const fixAiCall = useTestFixStore((s) => s.aiCall);
+  const fixContextPhase = useTestFixStore((s) => s.contextPhase);
+  const fixContextError = useTestFixStore((s) => s.contextError);
+  const fixContextBusy = useTestFixStore((s) => s.contextBusy);
+  const fixProposal = useTestFixStore((s) => s.fix);
+  const fixContextChanged = useTestFixStore((s) => s.contextChangedMessage);
+  const fixDiffError = useTestFixStore((s) => s.diffError);
+  const fixApplying = useTestFixStore((s) => s.applying);
+  const fixRerunOutcome = useTestFixStore((s) => s.rerunOutcome);
+  const fixRerunResult = useTestFixStore((s) => s.rerunResult);
+  const fixRerunRun = useTestFixStore((s) => s.rerunRun);
+  const fixReverting = useTestFixStore((s) => s.reverting);
+  const fixReverted = useTestFixStore((s) => s.reverted);
+  const fixResultError = useTestFixStore((s) => s.resultError);
+  const fixError = useTestFixStore((s) => s.error);
+  const fixTestName = useTestFixStore((s) => s.testName);
+  const fixTestResultId = useTestFixStore((s) => s.testResultId);
+  const fixTestKey = useTestFixStore((s) => s.testKey);
+  const fixRunId = useTestFixStore((s) => s.runId);
 
   const detail = detailQuery.data ?? null;
   const backRoute = detail
@@ -129,7 +183,128 @@ export function TestDetailScreen({ shell }: { shell: ShellData }) {
         ? styles.testStatusSkipped
         : styles.testStatusPassed;
 
+  const fixPreparing = fixStep === 'preparing_ai' || fixStep === 'preparing_fix';
+  const outcomeDialogTestName = fixTestName ?? selected.name;
+
+  const fixTarget = selected;
+  function startFix() {
+    if (fixStep === 'preparing_ai') return;
+    void startTestFix(client, queryClient, {
+      testResultId: fixTarget.id,
+      testKey: fixTarget.testKey,
+      testName: fixTarget.name,
+      runId: run.id,
+    });
+  }
+
+  function renderFixDialogs(): ReactNode {
+    if (fixStep === 'context' && fixAiCall) {
+      return (
+        <AiContextDialog
+          call={fixAiCall}
+          phase={fixContextPhase}
+          busy={fixContextBusy}
+          error={fixContextError}
+          waitingLabel={TEST_FIX_WAITING}
+          onApprove={() => void approveTestFixContext(client, queryClient)}
+          onDeny={() => void denyTestFixContext(client, queryClient)}
+          onCloseError={closeTestFixError}
+        />
+      );
+    }
+    if (fixStep === 'preparing_fix') {
+      return (
+        <ModalDialog
+          title={TEST_FIX_TITLE}
+          eyebrow={TEST_FIX_EYEBROW}
+          onClose={closeTestFix}
+          footer={
+            <Button variant="secondary" onClick={closeTestFix}>
+              {TEST_FIX_CLOSE}
+            </Button>
+          }
+        >
+          <p role="status">{TEST_FIX_WAITING}</p>
+        </ModalDialog>
+      );
+    }
+    if (fixStep === 'approval' && fixProposal) {
+      return (
+        <TestFixDialog
+          fix={fixProposal}
+          testName={outcomeDialogTestName}
+          contextChangedMessage={fixContextChanged}
+          busy={fixApplying}
+          error={fixDiffError}
+          onApprove={(confirmations) => void approveTestFix(client, queryClient, confirmations)}
+          onReject={() => void rejectTestFix(client, queryClient)}
+          onRequestNew={() => void requestNewTestFixProposal(client, queryClient)}
+        />
+      );
+    }
+    if (fixStep === 'applying' || fixStep === 'rerun' || fixStep === 'result') {
+      return (
+        <TestFixOutcomeDialog
+          step={fixStep}
+          fix={fixProposal}
+          testName={outcomeDialogTestName}
+          outcome={fixRerunOutcome}
+          rerunResult={fixRerunResult}
+          rerunRun={fixRerunRun}
+          reverting={fixReverting}
+          reverted={fixReverted}
+          resultError={fixResultError}
+          onRevert={() => void revertTestFix(client, queryClient)}
+          onBackToTests={() => {
+            closeTestFix();
+            navigate(backRoute);
+          }}
+          onOpenReport={() => {
+            closeTestFix();
+            navigate('/reports');
+          }}
+          onNewProposal={() => void requestNewTestFixProposal(client, queryClient)}
+        />
+      );
+    }
+    if (fixStep === 'error') {
+      return (
+        <ModalDialog
+          title={TEST_FIX_ERROR_TITLE}
+          eyebrow={TEST_FIX_EYEBROW}
+          onClose={closeTestFixError}
+          footer={
+            <>
+              <Button variant="secondary" onClick={closeTestFixError}>
+                {TEST_FIX_CLOSE}
+              </Button>
+              {fixTestResultId && fixTestKey && fixTestName && fixRunId ? (
+                <Button
+                  variant="primary"
+                  onClick={() =>
+                    void startTestFix(client, queryClient, {
+                      testResultId: fixTestResultId,
+                      testKey: fixTestKey,
+                      testName: fixTestName,
+                      runId: fixRunId,
+                    })
+                  }
+                >
+                  {TEST_FIX_RETRY}
+                </Button>
+              ) : null}
+            </>
+          }
+        >
+          <ErrorBox message={fixError ?? errorMessage({ code: 'FIX_BAD_RESPONSE' })} />
+        </ModalDialog>
+      );
+    }
+    return null;
+  }
+
   return (
+    <>
     <div className={styles.page}>
       <ScreenTitle>{TEST_DETAIL_TITLE}</ScreenTitle>
       <p className={styles.muted}>
@@ -150,6 +325,11 @@ export function TestDetailScreen({ shell }: { shell: ShellData }) {
           <span className={cx(styles.testStatus, statusClass)} data-testid="test-detail-status">
             {testOutcomeLabel(selected.outcome)}
           </span>
+          {selected.isGenerated ? (
+            <span className={styles.testGeneratedTag} data-testid="test-generated-tag">
+              {TEST_WRITE_GENERATED_TAG}
+            </span>
+          ) : null}
           <span>
             {TEST_DETAIL_DURATION_LABEL}: {formatTestDuration(selected.durationMs)}
           </span>
@@ -267,22 +447,50 @@ export function TestDetailScreen({ shell }: { shell: ShellData }) {
           </>
         ) : null}
 
-        <section className={styles.testAiPanel} aria-labelledby="test-ai-title">
-          <h3 id="test-ai-title" className={styles.subTitle}>
-            AI ile açıklama ve düzeltme
-          </h3>
-          {shell.ai.connected ? null : (
-            <>
-              <p className={styles.small}>{TEST_DETAIL_AI_INVITE}</p>
-              <div>
-                <AiKeyLink />
-              </div>
-            </>
-          )}
-          <p className={styles.small} data-testid="test-ai-soon">
-            {TEST_DETAIL_AI_SOON}
-          </p>
-        </section>
+        {selected.outcome === 'failed' ? (
+          <section className={styles.testAiPanel} aria-labelledby="test-ai-title">
+            <h3 id="test-ai-title" className={styles.subTitle}>
+              AI ile açıklama ve düzeltme
+            </h3>
+            {run.framework !== 'dotnet' ? (
+              <p className={styles.small} data-testid="test-fix-angular-note">
+                {TEST_FIX_ANGULAR_NOTE}
+              </p>
+            ) : shell.ai.connected ? (
+              <>
+                <div>
+                  <Button
+                    variant="primary"
+                    onClick={startFix}
+                    disabled={fixPreparing}
+                    data-testid="test-fix-button"
+                  >
+                    {fixPreparing ? TEST_FIX_PREPARING : TEST_FIX_BUTTON}
+                  </Button>
+                </div>
+                <p className={styles.small}>
+                  AI hatanın kök nedenini açıklar ve diff biçiminde düzeltme önerir; dosyalar
+                  onayınız olmadan değişmez.
+                </p>
+              </>
+            ) : (
+              <>
+                <Button
+                  variant="secondary"
+                  disabled
+                  title={TEST_DETAIL_AI_INVITE}
+                  data-testid="test-fix-button"
+                >
+                  {TEST_FIX_BUTTON}
+                </Button>
+                <p className={styles.small}>{TEST_DETAIL_AI_INVITE}</p>
+                <div>
+                  <AiKeyLink />
+                </div>
+              </>
+            )}
+          </section>
+        ) : null}
       </section>
 
       <div className={styles.consentActions}>
@@ -291,5 +499,7 @@ export function TestDetailScreen({ shell }: { shell: ShellData }) {
         </Button>
       </div>
     </div>
+    {renderFixDialogs()}
+    </>
   );
 }

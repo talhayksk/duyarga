@@ -17,6 +17,8 @@ import { browserNativeBridge, type NativeBridge } from '../ipc/native';
 import { resetAppStore, useAppStore } from '../state/appStore';
 import { resetKbStore, useKbStore } from '../state/kbStore';
 import { resetFixFlowStore } from '../state/fixFlowStore';
+import { resetTestGenStore } from '../state/testGenStore';
+import { resetTestFixStore } from '../state/testFixStore';
 import { resetActiveStore, useActiveStore } from '../state/activeStore';
 import { resetTestsStore, useTestsStore } from '../state/testsStore';
 import { toKbUpdatedEvent } from '../ipc/adapters';
@@ -250,6 +252,8 @@ export function App({ transport, native }: AppProps = {}) {
     resetAppStore();
     resetKbStore();
     resetFixFlowStore();
+    resetTestGenStore();
+    resetTestFixStore();
     resetActiveStore();
     resetTestsStore();
     if (transport) {

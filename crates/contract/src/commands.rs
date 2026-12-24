@@ -13,7 +13,8 @@ use crate::vocab::{
     ActiveCheckClass, ActiveRunStatus, AiCallDecision, AiConnectionKind, AiProvider,
     ApprovalDecision, CliAgentId, Confidence, ConsentKind, FindingDecisionOption, FindingStatus,
     FixPrepareMode, ModuleStatus, Origin, ReportFormat, ScanKind, ScanStatus, ScanTrigger, Severity,
-    TestFramework, TestOutcome, TestRunStatus, TestRunner, WorkspaceKind,
+    TestFramework, TestGenerationTarget, TestHttpMethod, TestOutcome, TestRunStatus, TestRunner,
+    WorkspaceKind,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -844,6 +845,10 @@ pub struct AiDecideResult {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub summary: Option<String>,
+    /// Set when a `generate_tests` call produced a `generated_tests` proposal (#14).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub generated_test_id: Option<String>,
 }
 
 /// One manifest item shown on the E-13 consent screen (preview only, no full content).
@@ -1053,6 +1058,16 @@ pub struct FixDetail {
     pub invalidated_reason: Option<String>,
     /// Free-text instruction of the "apply my own proposal" flow (#09); null when not applicable.
     pub own_proposal_text: Option<String>,
+    /// Root-cause paragraph of a test fix (`origin = ai_test_fix`) (#16); null otherwise.
+    pub root_cause: Option<String>,
+    /// Failed test result a test fix repairs (#16); null for finding fixes.
+    pub test_result_id: Option<String>,
+    /// `test_runs.id` of the single-test rerun of a test fix (#16).
+    pub rerun_run_id: Option<String>,
+    /// `passed` | `failed` | `skipped` outcome of that rerun (#16).
+    pub rerun_outcome: Option<String>,
+    /// Fixed Turkish note when the rerun could not verify the fix (e.g. skipped / not run) (#16).
+    pub rerun_note: Option<String>,
 }
 
 // ---------------------------------------------------------------------------
@@ -1093,6 +1108,14 @@ pub struct Approval {
     pub invalidated_reason: Option<String>,
     #[ts(type = "unknown | null")]
     pub result: Option<Value>,
+    /// Set on a `test_write` approval: the generated test proposal it writes (#14).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub generated_test_id: Option<String>,
+    /// Set when this approval started a test run (generated tests auto-run or test-fix rerun) (#14/#16).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub test_run_id: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
@@ -1148,6 +1171,15 @@ pub struct ApprovalsDecideResult {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub active_run_id: Option<String>,
+    /// Set when a `test_write` approval was decided: the generated test proposal (#14).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub generated_test_id: Option<String>,
+    /// Set when the approved action started a test run: generated-tests auto-run (#14)
+    /// or the single-test rerun of a test fix (#16).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub test_run_id: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
@@ -1582,6 +1614,10 @@ pub struct TestRun {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub filter: Option<String>,
+    /// `manual` | `generated_tests` | `fix_rerun` | `update_verification` (#14/#16).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub trigger: Option<String>,
     pub status: TestRunStatus,
     pub totals_passed: u32,
     pub totals_failed: u32,
@@ -1637,6 +1673,10 @@ pub struct TestResultItem {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub output_excerpt: Option<String>,
+    /// True when the result belongs to a run of AI-generated tests (#14); omitted otherwise.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub is_generated: Option<bool>,
 }
 
 /// Result of `tests.run` and `tests.get`: the run record and its results
@@ -1714,4 +1754,224 @@ pub struct TestsHistoryParams {
 #[ts(export)]
 pub struct TestHistoryResult {
     pub items: Vec<TestRun>,
+}
+
+// ---------------------------------------------------------------------------
+// tests.generate.* (#14) — AI-generated .NET tests: context consent → proposal
+// → write approval (+ automatic run). tests.fix.* (#16) — failed .NET test
+// root cause + approved fix + single-test rerun.
+// ---------------------------------------------------------------------------
+
+/// One API endpoint selected for .NET API test generation (E-31).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+#[serde(deny_unknown_fields)]
+pub struct TestEndpointSelection {
+    pub method: TestHttpMethod,
+    /// Endpoint path, must start with `/` (e.g. `/api/siparisler`).
+    pub path: String,
+    #[serde(default)]
+    #[ts(optional)]
+    pub description: Option<String>,
+}
+
+/// One module selected for .NET unit test generation (E-31).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+#[serde(deny_unknown_fields)]
+pub struct TestModuleSelection {
+    /// Module / class name (e.g. `Siparis.Application/SiparisService`).
+    pub name: String,
+    #[serde(default)]
+    #[ts(optional)]
+    pub description: Option<String>,
+}
+
+/// `tests.generate.prepare` selection: at least one endpoint or module; at most
+/// 20 of each; `test_env_url` is required when endpoints are selected.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default, TS)]
+#[ts(export)]
+#[serde(deny_unknown_fields)]
+pub struct TestGenerateSelection {
+    #[serde(default)]
+    #[ts(optional)]
+    pub endpoints: Option<Vec<TestEndpointSelection>>,
+    #[serde(default)]
+    #[ts(optional)]
+    pub modules: Option<Vec<TestModuleSelection>>,
+    /// Optional existing .NET test project (workspace-relative `.csproj` path).
+    #[serde(default)]
+    #[ts(optional)]
+    pub project: Option<String>,
+    /// Test environment address; absolute `http://`/`https://` URL, required with endpoints.
+    #[serde(default)]
+    #[ts(optional)]
+    pub test_env_url: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+#[serde(deny_unknown_fields)]
+pub struct TestsGeneratePrepareParams {
+    pub target: TestGenerationTarget,
+    pub selection: TestGenerateSelection,
+    #[serde(default)]
+    #[ts(optional)]
+    pub client_request_id: Option<String>,
+}
+
+/// Result of `tests.generate.prepare`: an `ai_calls` row awaiting E-13 consent
+/// (same manifest shape as `fix.prepareAi`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct TestGeneratePrepareResult {
+    pub ai_call_id: String,
+    /// BYOK provider; `null` for CLI / local connections.
+    pub provider: Option<AiProvider>,
+    /// `byok` | `cli` | `local`.
+    pub connection_kind: AiConnectionKind,
+    /// E-13 target label; `display_name` equals this value.
+    pub provider_label: String,
+    pub display_name: String,
+    pub model: String,
+    pub context_hash: String,
+    pub context_bytes: u32,
+    pub status: String,
+    pub items: Vec<AiContextItem>,
+    pub not_sent: Vec<String>,
+}
+
+/// One file of a generated test proposal (E-32 / `tests.generate.get`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct GeneratedTestFile {
+    pub path: String,
+    pub is_new: bool,
+    /// `add` | `modify`
+    pub change_type: String,
+    pub content_sha256: String,
+    pub diff: String,
+    /// Complete proposed file content; shown on E-32 and required for the approved write.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub content: Option<String>,
+    /// True when this modify changes an existing test file's expectation (#16 guard rule).
+    pub expectation_changed: bool,
+}
+
+/// One file of the `test_write` approval payload (E-32): full content + diff.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct TestWriteFile {
+    pub path: String,
+    /// `add` | `modify`
+    pub change_type: String,
+    pub is_new: bool,
+    pub content_sha256: String,
+    pub content: String,
+    pub diff: String,
+}
+
+/// Everything the E-32 "generated files" approval screen shows; stored as the
+/// `test_write` approval payload and bound by `payload_hash`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct TestWriteApprovalPayload {
+    pub kind: String,
+    pub generated_test_id: String,
+    pub target: TestGenerationTarget,
+    pub session_id: String,
+    pub test_env_url: Option<String>,
+    /// Resolved workspace-relative `.csproj`/`.sln` the generated tests will run with.
+    pub test_project: String,
+    pub files: Vec<TestWriteFile>,
+    /// Fixed true: approving writes the files and starts the test run.
+    pub run_after_approval: bool,
+    /// True when a modify changes an existing test file's expectation; requires
+    /// `confirmations.test_expectation_change=true` and is reported separately.
+    pub test_expectation_changed: bool,
+    pub expectation_change_files: Vec<String>,
+    pub requires_confirmations: Vec<String>,
+    pub statements: Vec<String>,
+    pub reversibility: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+#[serde(deny_unknown_fields)]
+pub struct TestsGeneratePrepareWriteParams {
+    pub generated_test_id: String,
+    #[serde(default)]
+    #[ts(optional)]
+    pub client_request_id: Option<String>,
+}
+
+/// Result of `tests.generate.prepareWrite`: a pending `test_write` approval (E-32).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct TestGeneratePrepareWriteResult {
+    pub approval_id: String,
+    pub payload_hash: String,
+    pub payload: TestWriteApprovalPayload,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+#[serde(deny_unknown_fields)]
+pub struct TestsGenerateGetParams {
+    pub generated_test_id: String,
+}
+
+/// A generated test proposal row (`generated_tests`), returned by
+/// `tests.generate.get` for reloading E-32 after navigation/restart.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct GeneratedTest {
+    pub id: String,
+    pub session_id: String,
+    pub target: TestGenerationTarget,
+    pub selection: TestGenerateSelection,
+    pub files: Vec<GeneratedTestFile>,
+    /// `proposed` | `approved_written` | `rejected` | `failed`
+    pub state: String,
+    pub approval_id: Option<String>,
+    pub snapshot_id: Option<String>,
+    pub ai_call_id: Option<String>,
+    pub run_id: Option<String>,
+    pub test_expectation_changed: bool,
+    pub expectation_change_files: Vec<String>,
+    pub created_at: String,
+    pub written_at: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+#[serde(deny_unknown_fields)]
+pub struct TestsFixPrepareAiParams {
+    pub test_result_id: String,
+    #[serde(default)]
+    #[ts(optional)]
+    pub client_request_id: Option<String>,
+}
+
+/// Result of `tests.fix.prepareAi`: an `ai_calls` row awaiting E-13 consent for
+/// a failed .NET test (same manifest shape as `fix.prepareAi`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct TestFixPrepareAiResult {
+    pub ai_call_id: String,
+    pub test_result_id: String,
+    /// BYOK provider; `null` for CLI / local connections.
+    pub provider: Option<AiProvider>,
+    /// `byok` | `cli` | `local`.
+    pub connection_kind: AiConnectionKind,
+    /// E-13 target label; `display_name` equals this value.
+    pub provider_label: String,
+    pub display_name: String,
+    pub model: String,
+    pub context_hash: String,
+    pub context_bytes: u32,
+    pub status: String,
+    pub items: Vec<AiContextItem>,
+    pub not_sent: Vec<String>,
 }

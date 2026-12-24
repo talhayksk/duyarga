@@ -152,6 +152,18 @@ pub fn approval_row_to_dto(row: &ApprovalRow) -> Result<Approval, ApiError> {
         parse_opt_json_col(&row.confirmations_json, "approvals.confirmations_json")?;
     let result: Option<serde_json::Value> =
         parse_opt_json_col(&row.result_json, "approvals.result_json")?;
+    let generated_test_id = if row.subject_type == "generated_test" {
+        Some(row.subject_id.clone())
+    } else {
+        None
+    };
+    let test_run_id = result.as_ref().and_then(|value| {
+        value
+            .get("test_run_id")
+            .or_else(|| value.get("rerun_run_id"))
+            .and_then(|v| v.as_str())
+            .map(|s| s.to_string())
+    });
     Ok(Approval {
         approval_id: row.id.clone(),
         session_id: row.session_id.clone(),
@@ -169,6 +181,8 @@ pub fn approval_row_to_dto(row: &ApprovalRow) -> Result<Approval, ApiError> {
         executed_at: row.executed_at.clone(),
         invalidated_reason: row.invalidated_reason.clone(),
         result,
+        generated_test_id,
+        test_run_id,
     })
 }
 

@@ -40,6 +40,7 @@ import {
   type ConsentRevokeParams,
   type ConsentsListResult,
   type FindingDetail,
+  type GeneratedTest,
   type FindingsCounts,
   type FindingsCountsParams,
   type FindingsGetParams,
@@ -99,11 +100,18 @@ import {
   type WorkspacePathParams,
   type WorkspaceSetActiveParams,
   type TestDiscoveryResult,
+  type TestFixPrepareAiResult,
+  type TestGeneratePrepareResult,
+  type TestGeneratePrepareWriteResult,
   type TestHistoryResult,
   type TestResultsResult,
   type TestRunCancelResult,
   type TestRunDetail,
   type TestsDiscoverParams,
+  type TestsFixPrepareAiParams,
+  type TestsGenerateGetParams,
+  type TestsGeneratePrepareParams,
+  type TestsGeneratePrepareWriteParams,
   type TestsHistoryParams,
   type TestsResultsParams,
   type TestsRunIdParams,
@@ -237,5 +245,12 @@ export interface MethodMap {
   'tests.get': { params: TestsRunIdParams; result: TestRunDetail };
   'tests.results': { params: TestsResultsParams; result: TestResultsResult };
   'tests.history': { params: TestsHistoryParams; result: TestHistoryResult };
+  'tests.generate.prepare': { params: TestsGeneratePrepareParams; result: TestGeneratePrepareResult };
+  'tests.generate.prepareWrite': {
+    params: TestsGeneratePrepareWriteParams;
+    result: TestGeneratePrepareWriteResult;
+  };
+  'tests.generate.get': { params: TestsGenerateGetParams; result: GeneratedTest };
+  'tests.fix.prepareAi': { params: TestsFixPrepareAiParams; result: TestFixPrepareAiResult };
   'runtime.stopAll': { params: NoParams; result: RuntimeStopAllResult };
 }

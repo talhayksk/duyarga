@@ -16,8 +16,9 @@ pub fn insert_run(conn: &Connection, r: &NewTestRunRow<'_>) -> Result<(), StoreE
     conn.execute(
         "INSERT INTO test_runs (id, session_id, workspace_id, framework, target, filter, status,
                                 totals_passed, totals_failed, totals_skipped, totals_total,
-                                started_at, finished_at, duration_ms, error_code, error_message, created_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'running', 0, 0, 0, 0, ?7, NULL, NULL, NULL, NULL, ?8)",
+                                started_at, finished_at, duration_ms, error_code, error_message, created_at,
+                                \"trigger\")
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'running', 0, 0, 0, 0, ?7, NULL, NULL, NULL, NULL, ?8, ?9)",
         params![
             r.id,
             r.session_id,
@@ -27,6 +28,7 @@ pub fn insert_run(conn: &Connection, r: &NewTestRunRow<'_>) -> Result<(), StoreE
             r.filter,
             r.started_at,
             r.created_at,
+            r.trigger,
         ],
     )?;
     Ok(())
@@ -178,8 +180,9 @@ pub fn insert_results(conn: &Connection, rows: &[NewTestResultRow<'_>]) -> Resul
     let mut stmt = conn.prepare(
         "INSERT INTO test_results (id, run_id, test_key, name, framework, status, duration_ms,
                                    failure_message, location_file, location_line, stack_trace,
-                                   remaining_steps_json, screenshot_path, output_excerpt, created_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
+                                   remaining_steps_json, screenshot_path, output_excerpt, created_at,
+                                   is_generated)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
     )?;
     for r in rows {
         stmt.execute(params![
@@ -198,9 +201,36 @@ pub fn insert_results(conn: &Connection, rows: &[NewTestResultRow<'_>]) -> Resul
             r.screenshot_path,
             r.output_excerpt,
             r.created_at,
+            if r.is_generated { 1 } else { 0 },
         ])?;
     }
     Ok(())
+}
+
+/// One result row by id (`tests.fix.prepareAi`, #16).
+pub fn get_result(conn: &Connection, id: &str) -> Result<Option<TestResultRow>, StoreError> {
+    Ok(conn
+        .query_row(
+            &format!("SELECT {TEST_RESULT_COLUMNS} FROM test_results WHERE id = ?1"),
+            params![id],
+            TestResultRow::from_row,
+        )
+        .optional()?)
+}
+
+/// One result of a run by `test_key` (single-test rerun verification, #16).
+pub fn result_for_run_key(
+    conn: &Connection,
+    run_id: &str,
+    test_key: &str,
+) -> Result<Option<TestResultRow>, StoreError> {
+    Ok(conn
+        .query_row(
+            &format!("SELECT {TEST_RESULT_COLUMNS} FROM test_results WHERE run_id = ?1 AND test_key = ?2"),
+            params![run_id, test_key],
+            TestResultRow::from_row,
+        )
+        .optional()?)
 }
 
 const OUTCOME_ORDER: &str = "CASE status WHEN 'failed' THEN 0 WHEN 'skipped' THEN 1 ELSE 2 END";
@@ -320,7 +350,8 @@ pub fn results_for_session(conn: &Connection, session_id: &str) -> Result<Vec<Te
                 r.status AS status, r.duration_ms AS duration_ms, r.failure_message AS failure_message,
                 r.location_file AS location_file, r.location_line AS location_line, r.stack_trace AS stack_trace,
                 r.remaining_steps_json AS remaining_steps_json, r.screenshot_path AS screenshot_path,
-                r.output_excerpt AS output_excerpt, r.created_at AS created_at
+                r.output_excerpt AS output_excerpt, r.created_at AS created_at,
+                r.is_generated AS is_generated
          FROM test_results r JOIN test_runs t ON t.id = r.run_id
          WHERE t.session_id = ?1
          ORDER BY t.started_at ASC, t.id ASC,

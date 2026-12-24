@@ -22,7 +22,9 @@ import type {
   LocalEndpointInfo,
   ModulesAvailability,
   RulePackStatus,
+  GeneratedTestFile,
   SkippedFile,
+  TestGenerateSelection,
   UnsupportedGroup,
   Workspace,
   WorkspaceDetection,
@@ -876,7 +878,19 @@ export const SAMPLE_FINDING_DETAILS: FindingDetail[] = [
  * snippet), and `fix.prepareUserDiff` diffs against them. Each file embeds the
  * finding's vulnerable line at the finding's `start_line`.
  */
+/** #16 mock test-fix target file (exists in the mock workspace so apply/revert are byte-identical). */
+export const TEST_FIX_SERVICE_PATH = 'src/Siparis.Api/Services/OrderImportStatusMapper.cs';
+export const TEST_FIX_SERVICE_BEFORE = [
+  'public async Task<IActionResult> Import(ImportRequest request)',
+  '{',
+  '    var order = _mapper.Map<Siparis>(request);',
+  '    await _repository.AddAsync(order);',
+  '    return StatusCode(500);',
+  '}',
+].join('\n');
+
 export const MOCK_WORKSPACE_FILES: Record<string, string> = {
+  [TEST_FIX_SERVICE_PATH]: TEST_FIX_SERVICE_BEFORE,
   'src/Siparis.Api/Services/OrderImportService.cs': [
     'using System;',
     'using System.Collections.Generic;',
@@ -1464,6 +1478,11 @@ export function buildFixProposal(
     applied_at: null,
     reverted_at: null,
     invalidated_reason: null,
+    root_cause: null,
+    test_result_id: null,
+    rerun_run_id: null,
+    rerun_outcome: null,
+    rerun_note: null,
   };
 }
 
@@ -1497,5 +1516,401 @@ export function buildApprovalPayload(
     ...(fix.own_proposal_text ? { own_proposal_text: fix.own_proposal_text } : {}),
     reversibility:
       'Geri alınabilir: uygulamadan önce geri dönüş noktası oluşturulur; tek işlemle geri alabilirsiniz.',
+  };
+}
+
+/* ------------------------------------------------------------------ */
+/* Round 8 (#14/#16): AI generated test files + failed-test fix (mock) */
+/* ------------------------------------------------------------------ */
+
+/** Deterministic 64-hex stand-in hash (mock only; same shape as MockTransport.mockSha256). */
+export function fixtureSha(text: string): string {
+  let hash = 0x811c9dc5;
+  let out = '';
+  for (let round = 0; round < 4; round += 1) {
+    for (let i = 0; i < text.length + round; i += 1) {
+      const code = text.charCodeAt(i % Math.max(text.length, 1)) + round + i;
+      hash ^= code & 0xff;
+      hash = Math.imul(hash, 0x01000193) >>> 0;
+    }
+    out += hash.toString(16).padStart(8, '0');
+  }
+  return out.repeat(2).slice(0, 64);
+}
+
+function ident(value: string): string {
+  const cleaned = value.replace(/[^A-Za-z0-9]+/g, '_').replace(/^_+|_+$/g, '');
+  return cleaned === '' ? 'Kok' : cleaned;
+}
+
+function capitalize(value: string): string {
+  return value === '' ? value : value.charAt(0).toUpperCase() + value.slice(1).toLowerCase();
+}
+
+function moduleTypeName(moduleName: string): string {
+  const segment = moduleName.includes('/') ? moduleName.slice(moduleName.lastIndexOf('/') + 1) : moduleName;
+  const cleaned = segment.replace(/[^A-Za-z0-9_]/g, '');
+  return cleaned === '' ? 'Module' : cleaned;
+}
+
+function newGeneratedFile(path: string, lines: string[]): GeneratedTestFile {
+  const content = lines.join('\n');
+  return {
+    path,
+    change_type: 'add',
+    is_new: true,
+    content_sha256: fixtureSha(content),
+    content,
+    diff: lines.map((line) => `+${line}`).join('\n'),
+    expectation_changed: false,
+  };
+}
+
+const GENERATED_CSPROJ = 'tests/Siparis.Api.Tests/Siparis.Api.Tests.csproj';
+const GENERATED_ENDPOINT_FILE = 'tests/Siparis.Api.Tests/Generated/ApiEndpointTests.cs';
+const GENERATED_MODULE_FILE = 'tests/Siparis.Api.Tests/Generated/ModuleTests.cs';
+
+/**
+ * Deterministic generated test files for a selection: one new API test file
+ * (when endpoints are selected), one new module test file (when modules are
+ * selected) and a modified test `.csproj` that compiles them. New files carry
+ * their full content; the modified project file carries a unified diff.
+ */
+export function buildGeneratedTestFiles(selection: TestGenerateSelection): GeneratedTestFile[] {
+  const endpoints = selection.endpoints ?? [];
+  const modules = selection.modules ?? [];
+  const envUrl = selection.test_env_url ?? 'http://localhost:5000';
+  const files: GeneratedTestFile[] = [];
+  const compileLines: string[] = [];
+
+  if (endpoints.length > 0) {
+    const lines: string[] = [
+      'using System.Net.Http;',
+      'using Xunit;',
+      '',
+      'namespace Siparis.Api.Tests.Generated;',
+      '',
+      'public class ApiEndpointTests',
+      '{',
+      `    private static readonly HttpClient Client = new() { BaseAddress = new Uri("${envUrl}") };`,
+    ];
+    for (const endpoint of endpoints) {
+      const method = endpoint.method.toUpperCase();
+      const testName = `${capitalize(method)}_${ident(endpoint.path)}_Donus_Doner`;
+      lines.push(
+        '',
+        '    [Fact]',
+        `    public async Task ${testName}()`,
+        '    {',
+        `        using var request = new HttpRequestMessage(new HttpMethod("${method}"), "${endpoint.path}");`,
+        '        var response = await Client.SendAsync(request);',
+        '        response.EnsureSuccessStatusCode();',
+        '    }',
+      );
+    }
+    lines.push('}');
+    files.push(newGeneratedFile(GENERATED_ENDPOINT_FILE, lines));
+    compileLines.push('<Compile Include="Generated\\ApiEndpointTests.cs" />');
+  }
+
+  if (modules.length > 0) {
+    const lines: string[] = [
+      'using Xunit;',
+      '',
+      'namespace Siparis.Api.Tests.Generated;',
+      '',
+      'public class ModuleTests',
+      '{',
+    ];
+    for (const module of modules) {
+      const typeName = moduleTypeName(module.name);
+      lines.push(
+        '',
+        '    [Fact]',
+        `    public void ${ident(typeName)}_Tur_Doner()`,
+        '    {',
+        `        var type = typeof(${typeName});`,
+        '        Assert.NotNull(type);',
+        '    }',
+      );
+    }
+    lines.push('}');
+    files.push(newGeneratedFile(GENERATED_MODULE_FILE, lines));
+    compileLines.push('<Compile Include="Generated\\ModuleTests.cs" />');
+  }
+
+  const beforeLines = [
+    '<Project Sdk="Microsoft.NET.Sdk">',
+    '  <PropertyGroup>',
+    '    <TargetFramework>net10.0</TargetFramework>',
+    '    <IsTestProject>true</IsTestProject>',
+    '  </PropertyGroup>',
+    '  <ItemGroup>',
+    '    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.12.0" />',
+    '    <PackageReference Include="xunit" Version="2.9.2" />',
+    '  </ItemGroup>',
+    '</Project>',
+  ];
+  const addedLines = [
+    '  <ItemGroup>',
+    ...compileLines.map((line) => `    ${line}`),
+    '  </ItemGroup>',
+  ];
+  const afterLines = [...beforeLines.slice(0, -1), ...addedLines, '</Project>'];
+  const csprojAfter = afterLines.join('\n');
+  const csprojDiff = [
+    ...beforeLines.slice(-2, -1).map((line) => ` ${line}`),
+    ...addedLines.map((line) => `+${line}`),
+    ' </Project>',
+  ].join('\n');
+  files.push({
+    path: GENERATED_CSPROJ,
+    change_type: 'modify',
+    is_new: false,
+    content_sha256: fixtureSha(csprojAfter),
+    content: csprojAfter,
+    diff: csprojDiff,
+    expectation_changed: false,
+  });
+  return files;
+}
+
+/** Deterministic generated-test run plan: one passing generated test per selected item. */
+export function buildGeneratedRunPlan(selection: TestGenerateSelection): MockTestPlanItem[] {
+  const plan: MockTestPlanItem[] = [];
+  for (const endpoint of selection.endpoints ?? []) {
+    const method = endpoint.method.toUpperCase();
+    const testName = `${capitalize(method)}_${ident(endpoint.path)}_Donus_Doner`;
+    plan.push({
+      test_key: `Siparis.Api.Tests.Generated.ApiEndpointTests.${testName}`,
+      name: `${method} ${endpoint.path} döner`,
+      outcome: 'passed',
+      duration_ms: 18,
+    });
+  }
+  for (const module of selection.modules ?? []) {
+    const typeName = moduleTypeName(module.name);
+    plan.push({
+      test_key: `Siparis.Api.Tests.Generated.ModuleTests.${ident(typeName)}_Tur_Doner`,
+      name: `${typeName} türü yüklenir`,
+      outcome: 'passed',
+      duration_ms: 9,
+    });
+  }
+  return plan;
+}
+
+export type MockTestFixGuard = 'ok' | 'expectation' | 'blocked';
+
+export interface MockTestFixPayload {
+  detail: FixDetail;
+  filePath: string;
+  fileBefore: string;
+  fileAfter: string;
+}
+
+const TEST_FIX_FILE = 'tests/Siparis.Api.Tests/OrderImportServiceTests.cs';
+const TEST_FIX_SERVICE_FILE = TEST_FIX_SERVICE_PATH;
+
+const TEST_FIX_TEST_BEFORE = [
+  'public class OrderImportServiceTests',
+  '{',
+  '    [Fact]',
+  '    public async Task Import_Json_Dosyasi_Siparis_Uretir()',
+  '    {',
+  '        var response = await _client.PostAsync("/api/siparisler/ice-aktar", content);',
+  '        Assert.Equal(201, response.StatusCode);',
+  '    }',
+  '}',
+].join('\n');
+
+/**
+ * Deterministic failed-test fix proposal for a test result:
+ *  - `ok`: fixes the production service status code (201) — guard `ok`;
+ *  - `expectation`: changes the test's expected status 201 → 400 — guard
+ *    `expectation_requires_confirm` (separate checkbox + report item);
+ *  - `blocked`: skips/renames the test — guard `blocked_test_removal_or_skip`
+ *    (not applicable; only [Vazgeç]).
+ */
+export function buildTestFixProposal(args: {
+  fixId: string;
+  sessionId: string;
+  aiCallId: string;
+  testResultId: string;
+  testName: string;
+  guard: MockTestFixGuard;
+  createdAt: string;
+}): MockTestFixPayload {
+  if (args.guard === 'expectation') {
+    const after = TEST_FIX_TEST_BEFORE.replace('Assert.Equal(201,', 'Assert.Equal(400,');
+    const diff = [
+      '     public async Task Import_Json_Dosyasi_Siparis_Uretir()',
+      '     {',
+      '         var response = await _client.PostAsync("/api/siparisler/ice-aktar", content);',
+      '-        Assert.Equal(201, response.StatusCode);',
+      '+        Assert.Equal(400, response.StatusCode);',
+      '     }',
+    ].join('\n');
+    return {
+      detail: {
+        fix_id: args.fixId,
+        session_id: args.sessionId,
+        finding_id: null,
+        ai_call_id: args.aiCallId,
+        approval_id: null,
+        origin: 'ai_test_fix',
+        state: 'proposed',
+        summary: `${args.testName}: beklenen değer 201 → 400`,
+        files: [
+          {
+            path: TEST_FIX_FILE,
+            change_type: 'modify',
+            added: 1,
+            removed: 1,
+            is_test_file: true,
+            diff,
+          },
+        ],
+        summary_added: 1,
+        summary_removed: 1,
+        guard_result: 'expectation_requires_confirm',
+        touches_tests: true,
+        test_expectation_changed: true,
+        base_manifest: [{ path: TEST_FIX_FILE, sha256: fixtureSha(TEST_FIX_TEST_BEFORE) }],
+        snapshot_id: null,
+        rescan_scan_id: null,
+        rescan_outcome: null,
+        created_at: args.createdAt,
+        applied_at: null,
+        reverted_at: null,
+        invalidated_reason: null,
+        own_proposal_text: null,
+        root_cause: `${args.testName} başarısız: Test gövdesi 201 bekliyor; servis hatalı girdi için 400 döndürüyor. Öneri testin beklenen değerini 201 → 400 olarak değiştiriyor.`,
+        test_result_id: args.testResultId,
+        rerun_run_id: null,
+        rerun_outcome: null,
+        rerun_note: null,
+      },
+      filePath: TEST_FIX_FILE,
+      fileBefore: TEST_FIX_TEST_BEFORE,
+      fileAfter: after,
+    };
+  }
+
+  if (args.guard === 'blocked') {
+    const after = TEST_FIX_TEST_BEFORE.replace(
+      '    [Fact]\n    public async Task Import_Json_Dosyasi_Siparis_Uretir()',
+      '    [Fact(Skip = "geçici olarak atlandı")]\n    public async Task Import_Json_Dosyasi_Siparis_Uretir_Atlandi()',
+    );
+    const diff = [
+      ' public class OrderImportServiceTests',
+      ' {',
+      '-    [Fact]',
+      '-    public async Task Import_Json_Dosyasi_Siparis_Uretir()',
+      '+    [Fact(Skip = "geçici olarak atlandı")]',
+      '+    public async Task Import_Json_Dosyasi_Siparis_Uretir_Atlandi()',
+      '     {',
+      '         var response = await _client.PostAsync("/api/siparisler/ice-aktar", content);',
+      '         Assert.Equal(201, response.StatusCode);',
+    ].join('\n');
+    return {
+      detail: {
+        fix_id: args.fixId,
+        session_id: args.sessionId,
+        finding_id: null,
+        ai_call_id: args.aiCallId,
+        approval_id: null,
+        origin: 'ai_test_fix',
+        state: 'proposed',
+        summary: `${args.testName}: öneri testi atlıyor`,
+        files: [
+          {
+            path: TEST_FIX_FILE,
+            change_type: 'modify',
+            added: 2,
+            removed: 2,
+            is_test_file: true,
+            diff,
+          },
+        ],
+        summary_added: 2,
+        summary_removed: 2,
+        guard_result: 'blocked_test_removal_or_skip',
+        touches_tests: true,
+        test_expectation_changed: false,
+        base_manifest: [{ path: TEST_FIX_FILE, sha256: fixtureSha(TEST_FIX_TEST_BEFORE) }],
+        snapshot_id: null,
+        rescan_scan_id: null,
+        rescan_outcome: null,
+        created_at: args.createdAt,
+        applied_at: null,
+        reverted_at: null,
+        invalidated_reason: null,
+        own_proposal_text: null,
+        root_cause: `${args.testName} başarısız: Öneri testi atlıyor; Duyarga testleri onayınız olmadan silemez veya atlayamaz.`,
+        test_result_id: args.testResultId,
+        rerun_run_id: null,
+        rerun_outcome: null,
+        rerun_note: null,
+      },
+      filePath: TEST_FIX_FILE,
+      fileBefore: TEST_FIX_TEST_BEFORE,
+      fileAfter: after,
+    };
+  }
+
+  const after = TEST_FIX_SERVICE_BEFORE.replace('StatusCode(500)', 'StatusCode(201)');
+  const diff = [
+    ' public async Task<IActionResult> Import(ImportRequest request)',
+    ' {',
+    '     var order = _mapper.Map<Siparis>(request);',
+    '     await _repository.AddAsync(order);',
+    '-    return StatusCode(500);',
+    '+    return StatusCode(201);',
+    ' }',
+  ].join('\n');
+  return {
+    detail: {
+      fix_id: args.fixId,
+      session_id: args.sessionId,
+      finding_id: null,
+      ai_call_id: args.aiCallId,
+      approval_id: null,
+      origin: 'ai_test_fix',
+      state: 'proposed',
+      summary: `${args.testName}: hatalı 500 durum kodu 201 olarak düzeltiliyor`,
+      files: [
+        {
+          path: TEST_FIX_SERVICE_FILE,
+          change_type: 'modify',
+          added: 1,
+          removed: 1,
+          is_test_file: false,
+          diff,
+        },
+      ],
+      summary_added: 1,
+      summary_removed: 1,
+      guard_result: 'ok',
+      touches_tests: false,
+      test_expectation_changed: false,
+      base_manifest: [{ path: TEST_FIX_SERVICE_FILE, sha256: fixtureSha(TEST_FIX_SERVICE_BEFORE) }],
+      snapshot_id: null,
+      rescan_scan_id: null,
+      rescan_outcome: null,
+      created_at: args.createdAt,
+      applied_at: null,
+      reverted_at: null,
+      invalidated_reason: null,
+      own_proposal_text: null,
+      root_cause: `${args.testName} başarısız: Sipariş içe aktarma servisi başarılı kayıtta 500 döndürüyor; beklenen 201. Hatalı durum kodu 201 olarak düzeltiliyor.`,
+      test_result_id: args.testResultId,
+      rerun_run_id: null,
+      rerun_outcome: null,
+      rerun_note: null,
+    },
+    filePath: TEST_FIX_SERVICE_FILE,
+    fileBefore: TEST_FIX_SERVICE_BEFORE,
+    fileAfter: after,
   };
 }

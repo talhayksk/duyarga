@@ -214,3 +214,54 @@ fn read_text_enforces_text_and_size_limits() {
     assert!(file_sha256(&root, "ok.txt").unwrap().is_some());
     let _ = fs::remove_dir_all(&root);
 }
+
+#[test]
+fn apply_writes_creates_new_files_inside_the_workspace_and_restore_removes_them() {
+    let root = temp_dir("apply-new");
+    write(&root, "src/existing.txt", "before\n");
+    let snap = temp_dir("apply-new-snap");
+    let paths = vec![
+        "src/existing.txt".to_string(),
+        "tests/New.Tests/NewTests.cs".to_string(),
+    ];
+    let taken = take_snapshot(&snap, &root, &paths).unwrap();
+    assert_eq!(taken.file_count, 1);
+    assert_eq!(taken.manifest[1].existed, false);
+
+    // New nested file + modified existing file are written atomically.
+    let written = apply_writes(
+        &root,
+        &[
+            ("tests/New.Tests/NewTests.cs".to_string(), b"class NewTests {}\n".to_vec()),
+            ("src/existing.txt".to_string(), b"after\n".to_vec()),
+        ],
+    )
+    .unwrap();
+    assert_eq!(written.len(), 2);
+    assert_eq!(
+        fs::read_to_string(root.join("tests/New.Tests/NewTests.cs")).unwrap(),
+        "class NewTests {}\n"
+    );
+    assert_eq!(fs::read_to_string(root.join("src/existing.txt")).unwrap(), "after\n");
+
+    // Escapes and absolute paths are still rejected for new files.
+    assert_eq!(
+        apply_writes(&root, &[("../outside.txt".to_string(), b"x".to_vec())]).unwrap_err().kind,
+        WsErrorKind::InvalidPath
+    );
+    assert_eq!(
+        apply_writes(&root, &[("/abs/outside.txt".to_string(), b"x".to_vec())]).unwrap_err().kind,
+        WsErrorKind::InvalidPath
+    );
+    assert_eq!(
+        apply_writes(&root, &[(".git/hooks/pre-commit".to_string(), b"x".to_vec())]).unwrap_err().kind,
+        WsErrorKind::InvalidPath
+    );
+
+    // Restoring the snapshot puts the existing file back and removes the new file.
+    restore_snapshot(&snap, &root, &taken.manifest).unwrap();
+    assert_eq!(fs::read_to_string(root.join("src/existing.txt")).unwrap(), "before\n");
+    assert!(!root.join("tests/New.Tests/NewTests.cs").exists());
+    let _ = fs::remove_dir_all(&root);
+    let _ = fs::remove_dir_all(&snap);
+}

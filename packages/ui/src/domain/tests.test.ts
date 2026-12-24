@@ -41,6 +41,7 @@ function result(partial: Partial<TestResultView> & Pick<TestResultView, 'name' |
     screenshotPath: null,
     outputExcerpt: null,
     skipReason: null,
+    isGenerated: false,
     ...partial,
   };
 }

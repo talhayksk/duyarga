@@ -212,6 +212,7 @@ fn empty_data() -> SessionReportData {
         active_evidence: Vec::new(),
         test_runs: Vec::new(),
         test_results: Vec::new(),
+        generated_tests: Vec::new(),
     }
 }
 
@@ -308,6 +309,10 @@ fn rich_data() -> SessionReportData {
             reverted_at: None,
             invalidated_reason: None,
             created_at: NOW.into(),
+            root_cause: None,
+            rerun_run_id: None,
+            rerun_outcome: None,
+            rerun_note: None,
         },
         FixRow {
             id: "fix-2".into(),
@@ -334,6 +339,10 @@ fn rich_data() -> SessionReportData {
             reverted_at: None,
             invalidated_reason: None,
             created_at: NOW.into(),
+            root_cause: None,
+            rerun_run_id: None,
+            rerun_outcome: None,
+            rerun_note: None,
         },
     ];
     data.approvals = vec![ApprovalRow {
@@ -574,6 +583,7 @@ fn test_results_section_lists_runs_failed_tests_location_and_the_skipped_note() 
         framework: "dotnet".into(),
         target: Some("tests/Siparis.Tests/Siparis.Tests.csproj".into()),
         filter: None,
+        trigger: "manual".into(),
         status: "completed".into(),
         totals_passed: 1,
         totals_failed: 1,
@@ -602,6 +612,7 @@ fn test_results_section_lists_runs_failed_tests_location_and_the_skipped_note() 
             remaining_steps_json: None,
             screenshot_path: None,
             output_excerpt: None,
+            is_generated: false,
             created_at: NOW.into(),
         },
         TestResultRow {
@@ -619,6 +630,7 @@ fn test_results_section_lists_runs_failed_tests_location_and_the_skipped_note() 
             remaining_steps_json: None,
             screenshot_path: None,
             output_excerpt: None,
+            is_generated: false,
             created_at: NOW.into(),
         },
         TestResultRow {
@@ -636,6 +648,7 @@ fn test_results_section_lists_runs_failed_tests_location_and_the_skipped_note() 
             remaining_steps_json: None,
             screenshot_path: None,
             output_excerpt: None,
+            is_generated: false,
             created_at: NOW.into(),
         },
     ];
@@ -693,4 +706,323 @@ fn test_results_section_lists_runs_failed_tests_location_and_the_skipped_note() 
         assert!(doc.contains("Atlanan testler geçti sayılmaz."));
         assert!(!doc.contains(RAW_AWS), "raw secret masked in rendered output");
     }
+}
+
+#[test]
+fn test_results_section_reports_generated_files_test_fixes_expectation_and_revert() {
+    let mut data = empty_data();
+    data.test_runs = vec![
+        TestRunRow {
+            id: "run-gen".into(),
+            session_id: "sess-1".into(),
+            workspace_id: "ws-1".into(),
+            framework: "dotnet".into(),
+            target: Some("tests/Order.Tests/Order.Tests.csproj".into()),
+            filter: None,
+            trigger: "generated_tests".into(),
+            status: "completed".into(),
+            totals_passed: 2,
+            totals_failed: 1,
+            totals_skipped: 1,
+            totals_total: 4,
+            started_at: "2026-12-24T09:00:00.000Z".into(),
+            finished_at: Some("2026-12-24T09:00:02.000Z".into()),
+            duration_ms: Some(2000),
+            error_code: None,
+            error_message: None,
+            created_at: "2026-12-24T09:00:00.000Z".into(),
+        },
+        TestRunRow {
+            id: "run-rerun".into(),
+            session_id: "sess-1".into(),
+            workspace_id: "ws-1".into(),
+            framework: "dotnet".into(),
+            target: Some("tests/Order.Tests/Order.Tests.csproj".into()),
+            filter: Some("Siparis.Tests.OrderTests.Import_Throws".into()),
+            trigger: "fix_rerun".into(),
+            status: "completed".into(),
+            totals_passed: 1,
+            totals_failed: 0,
+            totals_skipped: 0,
+            totals_total: 1,
+            started_at: "2026-12-24T09:01:00.000Z".into(),
+            finished_at: Some("2026-12-24T09:01:01.000Z".into()),
+            duration_ms: Some(1000),
+            error_code: None,
+            error_message: None,
+            created_at: "2026-12-24T09:01:00.000Z".into(),
+        },
+    ];
+    data.test_results = vec![TestResultRow {
+        id: "res-gen".into(),
+        run_id: "run-gen".into(),
+        test_key: "Siparis.Tests.OrderApiTests.ListsOrders".into(),
+        name: "Siparis.Tests.OrderApiTests.ListsOrders".into(),
+        framework: "dotnet".into(),
+        status: "passed".into(),
+        duration_ms: Some(5),
+        failure_message: None,
+        location_file: None,
+        location_line: None,
+        stack_trace: None,
+        remaining_steps_json: None,
+        screenshot_path: None,
+        output_excerpt: None,
+        created_at: "2026-12-24T09:00:01.000Z".into(),
+        is_generated: true,
+    }];
+    let generated_files = serde_json::json!([
+        {
+            "path": "tests/Order.Tests/OrderApiTests.cs",
+            "is_new": true,
+            "change_type": "add",
+            "content_sha256": "a",
+            "diff": "+public class OrderApiTests {}",
+            "content": "public class OrderApiTests {}",
+            "expectation_changed": false
+        },
+        {
+            "path": "tests/Order.Tests/OrderTests.cs",
+            "is_new": false,
+            "change_type": "modify",
+            "content_sha256": "b",
+            "base_sha256": "c",
+            "diff": "-        Assert.Equal(1, 1);\n+        Assert.Equal(2, 1 + 1);",
+            "content": "x",
+            "expectation_changed": true
+        }
+    ])
+    .to_string();
+    data.generated_tests = vec![GeneratedTestRow {
+        id: "gen-1".into(),
+        session_id: "sess-1".into(),
+        workspace_id: "ws-1".into(),
+        target: "dotnet".into(),
+        ai_call_id: Some("call-1".into()),
+        selection_json: r#"{"modules":[{"name":"Siparis.Application/SiparisService"}]}"#.into(),
+        files_json: generated_files,
+        state: "approved_written".into(),
+        approval_id: Some("ap-gen".into()),
+        snapshot_id: Some("snap-gen".into()),
+        run_id: Some("run-gen".into()),
+        guard_result: "expectation_requires_confirm".into(),
+        test_expectation_changed: true,
+        expectation_change_files_json: r#"["tests/Order.Tests/OrderTests.cs"]"#.into(),
+        created_at: "2026-12-24T08:59:00.000Z".into(),
+        written_at: Some("2026-12-24T09:00:00.000Z".into()),
+    }];
+    let secret_root_cause = format!("ImportLimit 1.0m döndürüyor; anahtar {RAW_AWS} sızdı");
+    let expected_root_cause = redact(&secret_root_cause);
+    let expectation_files = serde_json::json!([{
+        "path": "tests/Order.Tests/OrderTests.cs",
+        "change_type": "modified",
+        "added": 1,
+        "removed": 1,
+        "is_test_file": true,
+        "diff": "-        Assert.Equal(13.0m, x);\n+        Assert.Equal(12.0m, x);"
+    }])
+    .to_string();
+    data.fixes = vec![
+        FixRow {
+            id: "fix-1".into(),
+            session_id: "sess-1".into(),
+            finding_id: None,
+            test_result_id: Some("res-failed".into()),
+            update_id: None,
+            origin: "ai_test_fix".into(),
+            ai_call_id: Some("call-2".into()),
+            state: "applied".into(),
+            base_manifest_json: r#"[{"path":"src/OrderService.cs","sha256":"aa"}]"#.into(),
+            files_json: serde_json::json!([{
+                "path": "src/OrderService.cs",
+                "change_type": "modified",
+                "added": 1,
+                "removed": 1,
+                "is_test_file": false,
+                "diff": "-        return 1.0m;\n+        return 13.0m;"
+            }])
+            .to_string(),
+            diff_json: serde_json::json!({
+                "schema": "duyarga.fixdiff/v1",
+                "summary": "Sınırı düzelt",
+                "root_cause": secret_root_cause,
+                "edits": [],
+                "test_key": "Siparis.Tests.OrderTests.Import_Throws",
+                "test_name": "Siparis.Tests.OrderTests.Import_Throws"
+            })
+            .to_string(),
+            summary_added: 1,
+            summary_removed: 1,
+            guard_result: "ok".into(),
+            touches_tests: false,
+            test_expectation_changed: false,
+            approval_id: Some("ap-fix".into()),
+            snapshot_id: Some("snap-fix".into()),
+            applied_at: Some("2026-12-24T09:01:00.000Z".into()),
+            rescan_scan_id: None,
+            rescan_outcome: Some("verified".into()),
+            reverted_at: None,
+            invalidated_reason: None,
+            created_at: "2026-12-24T08:59:30.000Z".into(),
+            root_cause: Some(secret_root_cause.clone()),
+            rerun_run_id: Some("run-rerun".into()),
+            rerun_outcome: Some("passed".into()),
+            rerun_note: None,
+        },
+        FixRow {
+            id: "fix-2".into(),
+            session_id: "sess-1".into(),
+            finding_id: None,
+            test_result_id: Some("res-failed-2".into()),
+            update_id: None,
+            origin: "ai_test_fix".into(),
+            ai_call_id: Some("call-3".into()),
+            state: "reverted".into(),
+            base_manifest_json: r#"[{"path":"tests/Order.Tests/OrderTests.cs","sha256":"bb"}]"#.into(),
+            files_json: expectation_files,
+            diff_json: serde_json::json!({
+                "schema": "duyarga.fixdiff/v1",
+                "summary": "Beklenen değeri güncelle",
+                "root_cause": "Beklenen değer güncel değil.",
+                "edits": [],
+                "test_key": "Siparis.Tests.OrderTests.Import_Throws",
+                "test_name": "Siparis.Tests.OrderTests.Import_Throws"
+            })
+            .to_string(),
+            summary_added: 1,
+            summary_removed: 1,
+            guard_result: "expectation_requires_confirm".into(),
+            touches_tests: true,
+            test_expectation_changed: true,
+            approval_id: Some("ap-fix-2".into()),
+            snapshot_id: Some("snap-fix-2".into()),
+            applied_at: Some("2026-12-24T09:02:00.000Z".into()),
+            rescan_scan_id: None,
+            rescan_outcome: Some("still_open".into()),
+            reverted_at: Some("2026-12-24T09:03:00.000Z".into()),
+            invalidated_reason: None,
+            created_at: "2026-12-24T09:01:30.000Z".into(),
+            root_cause: Some("Beklenen değer güncel değil.".into()),
+            rerun_run_id: Some("run-rerun-2".into()),
+            rerun_outcome: Some("skipped".into()),
+            rerun_note: Some("Test atlandı; geçti sayılmaz ve doğrulanmış sayılmaz.".into()),
+        },
+    ];
+
+    let content = build_content(&data, "2026-12-24T09:05:00.000Z").unwrap();
+    assert!(content.summary.included_sections.contains(&"test_results".to_string()));
+    let section = content
+        .sections
+        .iter()
+        .find(|s| s.key == "test_results")
+        .expect("test_results section present");
+    let section_text = format!("{section:?}");
+
+    // Generated test files written + run totals/outcome.
+    let generated = section
+        .tables
+        .iter()
+        .find(|t| t.title == "Üretilen test dosyaları")
+        .expect("generated files table");
+    assert_eq!(
+        &generated.rows[0][..2],
+        &["gen-1", ".NET/C#"]
+    );
+    assert!(generated.rows[0][2].contains("tests/Order.Tests/OrderApiTests.cs (+add)"));
+    assert!(generated.rows[0][2].contains("tests/Order.Tests/OrderTests.cs (modify)"));
+    assert_eq!(generated.rows[0][3], "run-gen");
+    assert_eq!(
+        generated.rows[0][4],
+        "tamamlandı (geçti 2, kaldı 1, atlandı 1, toplam 4)"
+    );
+    assert_eq!(generated.rows[0][5], "var");
+    assert_eq!(generated.rows[0][6], "2026-12-24T09:00:00.000Z");
+
+    // Test fix item: verified, root cause masked, rerun outcome.
+    let fix_verified = section
+        .items
+        .iter()
+        .find(|i| i.title == "Test düzeltmesi fix-1 — düzeltildi ve doğrulandı")
+        .expect("verified test fix item");
+    let root_cause_field = fix_verified
+        .fields
+        .iter()
+        .find(|f| f.label == "Kök neden")
+        .unwrap();
+    assert_eq!(root_cause_field.value, expected_root_cause);
+    assert!(!root_cause_field.value.contains(RAW_AWS), "root cause is masked");
+    assert!(fix_verified.fields.iter().any(|f| f.label == "Yeniden çalıştırma" && f.value == "run-rerun (geçti)"));
+    assert!(fix_verified.fields.iter().any(|f| f.label == "Yeniden çalıştırma sonucu" && f.value == "geçti"));
+    assert!(fix_verified.fields.iter().any(|f| f.label == "Test" && f.value == "Siparis.Tests.OrderTests.Import_Throws"));
+    let body = fix_verified.body.as_deref().unwrap_or("");
+    assert!(body.contains("src/OrderService.cs"));
+    assert!(body.contains("+        return 13.0m;"));
+
+    // Second test fix: skipped rerun ⇒ "hâlâ başarısız (test atlandı...)" and revert event.
+    let fix_still = section
+        .items
+        .iter()
+        .find(|i| i.title == "Test düzeltmesi fix-2 — hâlâ başarısız (test atlandı; doğrulanmış sayılmaz)")
+        .expect("skipped rerun item");
+    assert!(fix_still.fields.iter().any(|f| f.label == "Not" && f.value.contains("Test atlandı")));
+    assert!(fix_still.fields.iter().any(|f| f.label == "Geri alma" && f.value == "2026-12-24T09:03:00.000Z"));
+    let revert_item = section
+        .items
+        .iter()
+        .find(|i| i.title == "Geri alma — fix-2")
+        .expect("revert event item");
+    assert!(revert_item.fields.iter().any(|f| f.label == "Geri alma zamanı" && f.value == "2026-12-24T09:03:00.000Z"));
+    assert!(revert_item.fields.iter().any(|f| f.value.contains("Dosyalar önceki haline döndürüldü")));
+
+    // Expectation changes are separate items (one per source).
+    let expectation_items: Vec<_> = section
+        .items
+        .iter()
+        .filter(|i| i.title.starts_with("Test beklentisi değişikliği:"))
+        .collect();
+    assert_eq!(expectation_items.len(), 2, "generated + test fix expectation items");
+    let gen_expectation = expectation_items
+        .iter()
+        .find(|i| i.title == "Test beklentisi değişikliği: tests/Order.Tests/OrderTests.cs" && i.fields.iter().any(|f| f.label == "Kaynak" && f.value == "Üretilen testler"))
+        .expect("generated expectation item");
+    assert!(gen_expectation.fields.iter().any(|f| f.value == "kullanıcı onayıyla uygulandı"));
+    let fix_expectation = expectation_items
+        .iter()
+        .find(|i| i.fields.iter().any(|f| f.label == "Kaynak" && f.value == "AI test düzeltmesi"))
+        .expect("test fix expectation item");
+    assert!(fix_expectation.fields.iter().any(|f| f.label == "Düzeltme" && f.value == "fix-2"));
+    assert!(fix_expectation.fields.iter().any(|f| f.value == "kullanıcı onayıyla uygulandı (geri alındı)"));
+
+    assert!(!section_text.contains(RAW_AWS), "raw secret never reaches the test results section");
+
+    // Deterministic across builds; HTML and Markdown carry the same model.
+    let again = build_content(&data, "2026-12-24T09:05:00.000Z").unwrap();
+    assert_eq!(content, again);
+    let html = render_html(&content);
+    let md = render_markdown(&content);
+    for doc in [&html, &md] {
+        for needle in [
+            "Test sonuçları",
+            "Üretilen test dosyaları",
+            "Test düzeltmesi fix-1 — düzeltildi ve doğrulandı",
+            "hâlâ başarısız (test atlandı; doğrulanmış sayılmaz)",
+            "Test beklentisi değişikliği: tests/Order.Tests/OrderTests.cs",
+            "Geri alma — fix-2",
+        ] {
+            assert!(doc.contains(needle), "rendered report missing {needle}");
+        }
+        assert!(!doc.contains(RAW_AWS), "raw secret leaked into rendered report");
+    }
+
+    // A proposal that was never written (no runs, no test fixes) still omits the section.
+    let mut proposed_only = empty_data();
+    proposed_only.generated_tests = vec![GeneratedTestRow {
+        state: "proposed".into(),
+        run_id: None,
+        written_at: None,
+        ..data.generated_tests[0].clone()
+    }];
+    let omitted = build_content(&proposed_only, "2026-12-24T09:05:00.000Z").unwrap();
+    assert!(omitted.summary.omitted_sections.contains(&"test_results".to_string()));
+    assert!(!omitted.summary.included_sections.contains(&"test_results".to_string()));
 }

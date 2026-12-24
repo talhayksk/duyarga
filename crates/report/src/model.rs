@@ -14,7 +14,8 @@ use duyarga_contract::vocab::{FindingStatus, Origin, ReportFormat, Severity};
 use duyarga_store::repos::reports::SessionReportData;
 use duyarga_store::rows::{
     ActiveEvidenceViewRow, ActiveRunRow, AiCallRow, ApprovalRow, AuthorizationRow, DecisionRow,
-    FindingRow, ScanRow, TestResultRow, TestRunRow, UpdateRunRow,
+    FindingRow, FixRow, GeneratedTestFileRecord, GeneratedTestRow, ScanRow, TestResultRow,
+    TestRunRow, UpdateRunRow,
 };
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -188,7 +189,7 @@ fn approval_kind_label(kind: &str) -> &str {
     match kind {
         "fix_apply" => "Düzeltmeyi uygula",
         "test_fix_apply" => "Test düzeltmesini uygula",
-        "test_generate_write" => "Test dosyası yazma",
+        "test_generate_write" | "test_write" => "Test dosyası yazma",
         "package_update" => "Paket güncellemesi",
         "active_test_run" => "Aktif test çalıştırması",
         "commit" => "Commit",
@@ -207,6 +208,7 @@ fn ai_purpose_label(purpose: &str) -> &str {
         "own_proposal_to_diff" => "Kendi önerimi uygula (diff'e çevirme)",
         "key_verify" => "Anahtar doğrulama",
         "test_generate" => "Test üretimi",
+        "generate_tests" => "Test üretimi (.NET)",
         "test_fix" => "Test düzeltmesi",
         "update_error_fix" => "Güncelleme hata düzeltmesi",
         other => other,
@@ -1153,18 +1155,155 @@ fn truncate_report_text(text: &str, max_chars: usize) -> String {
     out
 }
 
-/// "Test sonuçları" section (#13/#15): present only when the session has test
-/// runs. Lists every run (framework, status, passed/failed/skipped/total,
-/// duration, finish time, error), every failed test (name, message, file:line
-/// location) and a note listing skipped tests ("Atlanan testler geçti sayılmaz").
-/// All text passes through `clean` (masking); ordering is deterministic
-/// (runs `started_at, id`; results in the stored result order).
+fn is_test_fix(fix: &FixRow) -> bool {
+    fix.origin == "ai_test_fix" || (fix.finding_id.is_none() && fix.test_result_id.is_some())
+}
+
+fn test_generation_target_label(target: &str) -> &str {
+    match target {
+        "dotnet" => ".NET/C#",
+        "angular_e2e" => "Angular e2e",
+        other => other,
+    }
+}
+
+fn test_rerun_outcome_label(outcome: Option<&str>) -> &'static str {
+    match outcome {
+        Some("passed") => "geçti",
+        Some("failed") => "kaldı",
+        Some("skipped") => "atlandı",
+        _ => "—",
+    }
+}
+
+fn test_fix_result_label(fix: &FixRow) -> String {
+    if fix.state != "applied" && fix.state != "reverted" {
+        return fix_state_label(&fix.state).to_string();
+    }
+    match fix.rescan_outcome.as_deref() {
+        Some("verified") => "düzeltildi ve doğrulandı".to_string(),
+        Some("still_open") => {
+            if fix.rerun_outcome.as_deref() == Some("skipped") {
+                "hâlâ başarısız (test atlandı; doğrulanmış sayılmaz)".to_string()
+            } else {
+                "hâlâ başarısız".to_string()
+            }
+        }
+        Some("unverified") => "doğrulanamadı".to_string(),
+        _ => "—".to_string(),
+    }
+}
+
+fn generated_files_text(raw: &str) -> String {
+    let Ok(files) = serde_json::from_str::<Vec<GeneratedTestFileRecord>>(raw) else {
+        return "—".to_string();
+    };
+    if files.is_empty() {
+        return "—".to_string();
+    }
+    files
+        .iter()
+        .map(|f| {
+            if f.is_new {
+                format!("{} (+{})", clean(&f.path), f.change_type)
+            } else {
+                format!("{} ({})", clean(&f.path), f.change_type)
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+fn test_fix_files_text(raw: &str) -> String {
+    let files = parse_fix_files(raw);
+    if files.is_empty() {
+        return "—".to_string();
+    }
+    files
+        .iter()
+        .map(|f| {
+            format!(
+                "{} (+{} / -{}){}",
+                clean(&f.path),
+                f.added,
+                f.removed,
+                if f.is_test_file { " (test dosyası)" } else { "" }
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+fn test_fix_expectation_files(fix: &FixRow) -> Vec<String> {
+    parse_fix_files(&fix.files_json)
+        .into_iter()
+        .filter(|f| f.is_test_file)
+        .map(|f| clean(&f.path))
+        .collect()
+}
+
+fn parse_fix_diff_meta(raw: &str) -> (String, Option<String>, Option<String>) {
+    let value: Value = serde_json::from_str(raw).unwrap_or(Value::Null);
+    let summary = value
+        .get("summary")
+        .and_then(|v| v.as_str())
+        .unwrap_or_default()
+        .to_string();
+    let root = value
+        .get("root_cause")
+        .and_then(|v| v.as_str())
+        .map(|s| s.to_string());
+    let test_name = value
+        .get("test_name")
+        .and_then(|v| v.as_str())
+        .map(|s| s.to_string());
+    (summary, root, test_name)
+}
+
+fn generated_test_expectation_files(row: &GeneratedTestRow) -> Vec<String> {
+    if let Ok(files) = serde_json::from_str::<Vec<String>>(&row.expectation_change_files_json) {
+        if !files.is_empty() {
+            return files.into_iter().map(|f| clean(&f)).collect();
+        }
+    }
+    serde_json::from_str::<Vec<GeneratedTestFileRecord>>(&row.files_json)
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|f| f.expectation_changed)
+        .map(|f| clean(&f.path))
+        .collect()
+}
+
+/// "Test sonuçları" section (#13/#15 + #14/#16): present when the session has
+/// test runs, written generated test files or test fixes. Lists every run
+/// (framework, status, passed/failed/skipped/total, duration, finish time,
+/// error), every failed test (name, message, file:line location), a note
+/// listing skipped tests ("Atlanan testler geçti sayılmaz"), the generated
+/// test files that were written with their run totals, and every test fix
+/// (root cause, diff summary, rerun outcome "düzeltildi ve doğrulandı" /
+/// "hâlâ başarısız", revert event). Expectation changes are reported as a
+/// separate item ("Test beklentisi değişikliği: <dosya>"). All text passes
+/// through `clean` (masking); ordering is deterministic.
 fn test_results_section(data: &SessionReportData) -> Option<ReportSection> {
-    if data.test_runs.is_empty() {
+    let has_written_generated = data
+        .generated_tests
+        .iter()
+        .any(|g| g.state == "approved_written");
+    let has_test_fixes = data.fixes.iter().any(is_test_fix);
+    if data.test_runs.is_empty() && !has_written_generated && !has_test_fixes {
         return None;
     }
     let mut items: Vec<ReportItem> = Vec::new();
     let mut tables: Vec<ReportTable> = Vec::new();
+    let runs_by_id: BTreeMap<&str, &TestRunRow> =
+        data.test_runs.iter().map(|r| (r.id.as_str(), r)).collect();
+    let results_by_id: BTreeMap<&str, &TestResultRow> = data
+        .test_results
+        .iter()
+        .map(|r| (r.id.as_str(), r))
+        .collect();
+    let approvals_by_id: BTreeMap<&str, &ApprovalRow> =
+        data.approvals.iter().map(|a| (a.id.as_str(), a)).collect();
     let mut runs: Vec<&TestRunRow> = data.test_runs.iter().collect();
     runs.sort_by(|a, b| a.started_at.cmp(&b.started_at).then_with(|| a.id.cmp(&b.id)));
     let run_rows: Vec<Vec<String>> = runs
@@ -1264,6 +1403,205 @@ fn test_results_section(data: &SessionReportData) -> Option<ReportSection> {
             body: if body.is_empty() { None } else { Some(body) },
         });
     }
+
+    // #14: generated test files that were written, with their auto-run totals.
+    let written_generated: Vec<&GeneratedTestRow> = data
+        .generated_tests
+        .iter()
+        .filter(|g| g.state == "approved_written")
+        .collect();
+    let generated_rows: Vec<Vec<String>> = written_generated
+        .iter()
+        .map(|g| {
+            let expectation = if g.test_expectation_changed { "var" } else { "yok" };
+            let run_text = g
+                .run_id
+                .as_deref()
+                .and_then(|rid| runs_by_id.get(rid).copied())
+                .map(|r| {
+                    format!(
+                        "{} (geçti {}, kaldı {}, atlandı {}, toplam {})",
+                        test_run_status_label(&r.status),
+                        r.totals_passed,
+                        r.totals_failed,
+                        r.totals_skipped,
+                        r.totals_total
+                    )
+                })
+                .unwrap_or_else(|| "—".to_string());
+            vec![
+                clean(&g.id),
+                test_generation_target_label(&g.target).to_string(),
+                generated_files_text(&g.files_json),
+                opt_clean(g.run_id.as_deref(), "—"),
+                run_text,
+                expectation.to_string(),
+                opt_clean(g.written_at.as_deref(), "—"),
+            ]
+        })
+        .collect();
+    if let Some(t) = table(
+        "Üretilen test dosyaları",
+        &[
+            "Üretim",
+            "Hedef",
+            "Dosyalar",
+            "Koşu",
+            "Sonuç",
+            "Beklenti değişikliği",
+            "Yazılma",
+        ],
+        generated_rows,
+    ) {
+        tables.push(t);
+    }
+
+    // #16: test fixes (origin ai_test_fix) — root cause, diff summary, rerun
+    // outcome, expectation change (separate item) and revert event.
+    for fix in data.fixes.iter().filter(|f| is_test_fix(f)) {
+        let (summary, diff_root, diff_test_name) = parse_fix_diff_meta(&fix.diff_json);
+        let root_cause = fix.root_cause.clone().unwrap_or_else(|| diff_root.unwrap_or_default());
+        let linked_result = fix
+            .test_result_id
+            .as_deref()
+            .and_then(|id| results_by_id.get(id).copied());
+        let test_label = diff_test_name
+            .or_else(|| linked_result.map(|r| r.name.clone()))
+            .or_else(|| linked_result.map(|r| r.test_key.clone()))
+            .map(|name| clean(&name))
+            .unwrap_or_else(|| "—".to_string());
+        let result_text = test_fix_result_label(fix);
+        let rerun_text = match (fix.rerun_run_id.as_deref(), fix.rerun_outcome.as_deref()) {
+            (Some(run_id), Some(outcome)) => format!(
+                "{} ({})",
+                clean(run_id),
+                test_rerun_outcome_label(Some(outcome))
+            ),
+            (Some(run_id), None) => clean(run_id),
+            _ => "—".to_string(),
+        };
+        let approval_text = match &fix.approval_id {
+            Some(id) => match approvals_by_id.get(id.as_str()) {
+                Some(a) => format!("{} ({})", approval_status_label(&a.status), clean(id)),
+                None => format!("— ({})", clean(id)),
+            },
+            None => "—".to_string(),
+        };
+        let mut fields = vec![
+            field("Test", test_label.clone()),
+            field("Kaynak", fix_origin_label(&fix.origin)),
+            field("Durum", fix_state_label(&fix.state)),
+            field("Sonuç", result_text.clone()),
+            field("Kök neden", opt_clean(Some(root_cause.as_str()), "—")),
+            field("Özet", opt_clean(Some(summary.as_str()), "—")),
+            field("Dosyalar", test_fix_files_text(&fix.files_json)),
+            field("Guard", clean(&fix.guard_result)),
+            field(
+                "Test beklentisi değişikliği",
+                if fix.test_expectation_changed { "var" } else { "yok" },
+            ),
+            field("Yeniden çalıştırma", rerun_text),
+            field(
+                "Yeniden çalıştırma sonucu",
+                test_rerun_outcome_label(fix.rerun_outcome.as_deref()),
+            ),
+        ];
+        if let Some(note) = fix.rerun_note.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            fields.push(field("Not", clean(note)));
+        }
+        fields.extend([
+            field("Onay", approval_text),
+            field("Geri dönüş noktası", opt_clean(fix.snapshot_id.as_deref(), "—")),
+            field("Oluşturma", clean(&fix.created_at)),
+            field("Uygulanma", opt_clean(fix.applied_at.as_deref(), "—")),
+            field("Geri alma", opt_clean(fix.reverted_at.as_deref(), "—")),
+        ]);
+        let files = parse_fix_files(&fix.files_json);
+        let body = if files.iter().any(|f| !f.diff.trim().is_empty()) {
+            Some(
+                files
+                    .iter()
+                    .filter(|f| !f.diff.trim().is_empty())
+                    .map(|f| format!("Dosya: {}\n{}", clean(&f.path), clean(f.diff.trim_end())))
+                    .collect::<Vec<_>>()
+                    .join("\n\n"),
+            )
+        } else {
+            None
+        };
+        items.push(ReportItem {
+            title: format!("Test düzeltmesi {} — {}", clean(&fix.id), clean(&result_text)),
+            fields,
+            body,
+        });
+        // Separate item for a confirmed test expectation change of a test fix.
+        if fix.test_expectation_changed && (fix.state == "applied" || fix.state == "reverted") {
+            let expectation_files = test_fix_expectation_files(fix);
+            let files_label = if expectation_files.is_empty() {
+                "—".to_string()
+            } else {
+                expectation_files.join(", ")
+            };
+            items.push(ReportItem {
+                title: format!("Test beklentisi değişikliği: {}", files_label),
+                fields: vec![
+                    field("Kaynak", "AI test düzeltmesi"),
+                    field("Düzeltme", clean(&fix.id)),
+                    field("Test", test_label.clone()),
+                    field("Dosyalar", files_label),
+                    field(
+                        "Durum",
+                        if fix.state == "reverted" {
+                            "kullanıcı onayıyla uygulandı (geri alındı)"
+                        } else {
+                            "kullanıcı onayıyla uygulandı"
+                        },
+                    ),
+                ],
+                body: None,
+            });
+        }
+        // Revert event kept for history.
+        if fix.state == "reverted" {
+            items.push(ReportItem {
+                title: format!("Geri alma — {}", clean(&fix.id)),
+                fields: vec![
+                    field("Kaynak", "AI test düzeltmesi"),
+                    field("Düzeltme", clean(&fix.id)),
+                    field("Test", test_label.clone()),
+                    field("Geri alma zamanı", opt_clean(fix.reverted_at.as_deref(), "—")),
+                    field(
+                        "Not",
+                        "Dosyalar önceki haline döndürüldü; test beklentisi değişikliği kaydı korunur.",
+                    ),
+                ],
+                body: None,
+            });
+        }
+    }
+
+    // #14: separate item for expectation changes of written generated tests.
+    for g in &written_generated {
+        if g.test_expectation_changed {
+            let expectation_files = generated_test_expectation_files(g);
+            let files_label = if expectation_files.is_empty() {
+                "—".to_string()
+            } else {
+                expectation_files.join(", ")
+            };
+            items.push(ReportItem {
+                title: format!("Test beklentisi değişikliği: {}", files_label),
+                fields: vec![
+                    field("Kaynak", "Üretilen testler"),
+                    field("Üretim", clean(&g.id)),
+                    field("Dosyalar", files_label),
+                    field("Durum", "kullanıcı onayıyla uygulandı"),
+                ],
+                body: None,
+            });
+        }
+    }
+
     Some(ReportSection {
         key: SECTION_TEST_RESULTS.to_string(),
         title: "Test sonuçları".to_string(),

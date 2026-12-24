@@ -25,6 +25,7 @@ import {
   TESTS_UNSUPPORTED_PROJECT,
   TEST_DETAIL_TITLE,
 } from '../../domain/tests';
+import { TEST_GEN_AI_INVITE } from '../../domain/testAi';
 import { createMock, renderApp, seedReady } from '../../test/renderApp';
 
 function readyMock(workspacePath: string = MOCK_PATHS.siparis) {
@@ -57,10 +58,13 @@ describe('E-30 Testler — navigation, tabs and empty states', () => {
     const runButton = screen.getByTestId('tests-run-button');
     expect(runButton).toBeEnabled();
     expect(runButton).toHaveTextContent('Testleri çalıştır');
-    // #14/#17 are later tickets: "Test üret" is a disabled "yakında" placeholder only.
-    const generate = screen.getByRole('button', { name: /Test üret/ });
+    // #14: without an AI key "Test üret" is disabled with the "AI anahtarı bağla" invite.
+    const generate = screen.getByRole('button', { name: 'Test üret' });
     expect(generate).toBeDisabled();
-    expect(generate).toHaveTextContent('yakında');
+    expect(screen.getByText(TEST_GEN_AI_INVITE)).toBeInTheDocument();
+    expect(
+      within(screen.getByRole('main')).getByRole('button', { name: 'AI anahtarı bağla' }),
+    ).toBeInTheDocument();
 
     await user.click(angularTab);
     await waitFor(() => expect(window.location.hash).toContain('framework=angular'));

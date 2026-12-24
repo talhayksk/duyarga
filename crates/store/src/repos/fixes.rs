@@ -6,14 +6,15 @@ use rusqlite::{params, Connection, OptionalExtension};
 
 pub fn insert(conn: &Connection, f: &NewFixRow<'_>) -> Result<(), StoreError> {
     conn.execute(
-        "INSERT INTO fixes (id, session_id, finding_id, origin, ai_call_id, state, base_manifest_json, files_json,
-                            diff_json, summary_added, summary_removed, guard_result, touches_tests,
-                            test_expectation_changed, created_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
+        "INSERT INTO fixes (id, session_id, finding_id, test_result_id, origin, ai_call_id, state,
+                            base_manifest_json, files_json, diff_json, summary_added, summary_removed,
+                            guard_result, touches_tests, test_expectation_changed, created_at, root_cause)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)",
         params![
             f.id,
             f.session_id,
             f.finding_id,
+            f.test_result_id,
             f.origin,
             f.ai_call_id,
             f.state,
@@ -26,6 +27,7 @@ pub fn insert(conn: &Connection, f: &NewFixRow<'_>) -> Result<(), StoreError> {
             if f.touches_tests { 1 } else { 0 },
             if f.test_expectation_changed { 1 } else { 0 },
             f.created_at,
+            f.root_cause,
         ],
     )?;
     Ok(())
@@ -119,6 +121,25 @@ pub fn mark_reverted(conn: &Connection, id: &str, reverted_at: &str) -> Result<b
     let changed = conn.execute(
         "UPDATE fixes SET state = 'reverted', reverted_at = ?2 WHERE id = ?1 AND state = 'applied'",
         params![id, reverted_at],
+    )?;
+    Ok(changed == 1)
+}
+
+/// Records the single-test rerun of an applied test fix (#16): run id, outcome
+/// (`passed | failed | skipped`), optional note and the verification outcome
+/// (`verified | still_open | unverified`).
+pub fn set_rerun(
+    conn: &Connection,
+    id: &str,
+    rerun_run_id: Option<&str>,
+    rerun_outcome: Option<&str>,
+    rerun_note: Option<&str>,
+    rescan_outcome: &str,
+) -> Result<bool, StoreError> {
+    let changed = conn.execute(
+        "UPDATE fixes SET rerun_run_id = ?2, rerun_outcome = ?3, rerun_note = ?4, rescan_outcome = ?5
+         WHERE id = ?1 AND state = 'applied'",
+        params![id, rerun_run_id, rerun_outcome, rerun_note, rescan_outcome],
     )?;
     Ok(changed == 1)
 }

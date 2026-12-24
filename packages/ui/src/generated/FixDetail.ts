@@ -22,4 +22,24 @@ rescan_outcome: string | null, created_at: string, applied_at: string | null, re
 /**
  * Free-text instruction of the "apply my own proposal" flow (#09); null when not applicable.
  */
-own_proposal_text: string | null, };
+own_proposal_text: string | null, 
+/**
+ * Root-cause paragraph of a test fix (`origin = ai_test_fix`) (#16); null otherwise.
+ */
+root_cause: string | null, 
+/**
+ * Failed test result a test fix repairs (#16); null for finding fixes.
+ */
+test_result_id: string | null, 
+/**
+ * `test_runs.id` of the single-test rerun of a test fix (#16).
+ */
+rerun_run_id: string | null, 
+/**
+ * `passed` | `failed` | `skipped` outcome of that rerun (#16).
+ */
+rerun_outcome: string | null, 
+/**
+ * Fixed Turkish note when the rerun could not verify the fix (e.g. skipped / not run) (#16).
+ */
+rerun_note: string | null, };
