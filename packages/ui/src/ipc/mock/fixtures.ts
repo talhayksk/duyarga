@@ -56,6 +56,133 @@ export const DEFAULT_RULE_KEY_ID = 'duyarga-rules-dev-2026';
 /** Round 6 (#11/#12): written authorization accepted_by label recorded by the mock core. */
 export const ACTIVE_ACCEPTED_BY = 'yerel kullanıcı';
 
+/* ------------------------------------------------------------------ */
+/* Round 7 (#13/#15): existing .NET + Angular test plans (mock)        */
+/* ------------------------------------------------------------------ */
+
+/** One planned test result of the deterministic mock runner. */
+export interface MockTestPlanItem {
+  test_key: string;
+  name: string;
+  outcome: 'passed' | 'failed' | 'skipped';
+  duration_ms: number;
+  failure_message?: string;
+  location_file?: string;
+  location_line?: number;
+  stack_trace?: string;
+  remaining_steps?: string[];
+  screenshot_path?: string;
+  output_excerpt?: string;
+}
+
+/**
+ * .NET sample plan (xUnit, `Siparis.Api.Tests`): 3 passed, 1 failed, 1 skipped.
+ * Skipped tests are never counted as passed (K4 / #13).
+ */
+export const DOTNET_TEST_PLAN: readonly MockTestPlanItem[] = [
+  {
+    test_key: 'Siparis.Api.Tests.SiparisServiceTests.Musteri_VergiNo_Bos_Ise_Hata_Dondurur',
+    name: 'Musteri_VergiNo_Bos_Ise_Hata_Dondurur',
+    outcome: 'passed',
+    duration_ms: 42,
+  },
+  {
+    test_key: 'Siparis.Api.Tests.OrderImportServiceTests.Import_Json_Dosyasi_Siparis_Uretir',
+    name: 'Import_Json_Dosyasi_Siparis_Uretir',
+    outcome: 'failed',
+    duration_ms: 128,
+    failure_message: 'Assert.Equal() Failure: Values differ\nExpected: 201\nActual:   500',
+    location_file: 'tests/Siparis.Api.Tests/OrderImportServiceTests.cs',
+    location_line: 48,
+    stack_trace:
+      '   at Siparis.Api.Tests.OrderImportServiceTests.Import_Json_Dosyasi_Siparis_Uretir() in tests/Siparis.Api.Tests/OrderImportServiceTests.cs:line 48\n' +
+      '   at System.RuntimeMethodHandle.InvokeMethod(Object target, Void[]& arguments, Signature sig, Boolean isConstructor)\n' +
+      '   at System.Reflection.MethodBaseInvoker.InvokeWithNoArgs(Object obj, BindingFlags invokeAttr)',
+  },
+  {
+    test_key: 'Siparis.Api.Tests.SiparisServiceTests.Siparis_Olusturulunca_Stok_Azilir',
+    name: 'Siparis_Olusturulunca_Stok_Azilir',
+    outcome: 'passed',
+    duration_ms: 15,
+  },
+  {
+    test_key: 'Siparis.Api.Tests.OrderImportServiceTests.Import_Gecersiz_Dosya_Hata_Dondurur',
+    name: 'Import_Gecersiz_Dosya_Hata_Dondurur',
+    outcome: 'passed',
+    duration_ms: 9,
+  },
+  {
+    test_key: 'Siparis.Api.Tests.WindowsSelfTest',
+    name: 'WindowsSelfTest',
+    outcome: 'skipped',
+    duration_ms: 0,
+  },
+];
+
+/**
+ * Angular sample plan (Vitest, `Siparis.Web`): 2 passed, 1 failed, 1 skipped.
+ * The failed test carries remaining steps, a screenshot path and an output
+ * excerpt (E-33 Angular detail).
+ */
+export const ANGULAR_TEST_PLAN: readonly MockTestPlanItem[] = [
+  {
+    test_key: 'src/app/siparis/siparis-list.component.spec.ts > SiparisListComponent > siparişleri yükler ve listeler',
+    name: 'siparişleri yükler ve listeler',
+    outcome: 'passed',
+    duration_ms: 310,
+  },
+  {
+    test_key:
+      'src/app/siparis/siparis-list.component.spec.ts > SiparisListComponent > liste yüklenirken yükleme göstergesi görünür',
+    name: 'liste yüklenirken yükleme göstergesi görünür',
+    outcome: 'failed',
+    duration_ms: 1240,
+    failure_message: "expected 'Yükleniyor…' to be visible",
+    location_file: 'src/Siparis.Web/src/app/siparis/siparis-list.component.spec.ts',
+    location_line: 63,
+    stack_trace:
+      "AssertionError: expected 'Yükleniyor…' to be visible\n" +
+      '    at SiparisListComponent.fixture (src/Siparis.Web/src/app/siparis/siparis-list.component.spec.ts:63:22)\n' +
+      '    at UserContext.<anonymous> (src/Siparis.Web/src/app/siparis/siparis-list.component.spec.ts:58:5)',
+    remaining_steps: [
+      'Adım 4/7 kaldı: Sipariş listesi yüklenir',
+      'Adım 5/7: Satırlar görünür',
+      'Adım 6/7: Toplam tutar biçimlenir',
+      'Adım 7/7: Boş durum mesajı görünmez',
+    ],
+    screenshot_path: 'runs/test-run/shots/siparis-listesi.png',
+    output_excerpt:
+      "Yükleniyor… öğesi bulunamadı.\nSayfa: /siparisler\nDOM: <app-siparis-list><p class=\"empty\">Kayıt yok</p></app-siparis-list>",
+  },
+  {
+    test_key: 'src/app/siparis/siparis-list.component.spec.ts > SiparisListComponent > boş listede mesaj gösterilir',
+    name: 'boş listede mesaj gösterilir',
+    outcome: 'passed',
+    duration_ms: 85,
+  },
+  {
+    test_key: 'src/app/siparis/siparis-form.component.spec.ts > SiparisFormComponent > sipariş formu doğrular',
+    name: 'sipariş formu doğrular',
+    outcome: 'skipped',
+    duration_ms: 0,
+  },
+];
+
+/** Discovered test projects per mock workspace name. */
+export const MOCK_TEST_PROJECTS: Record<
+  string,
+  { dotnet: { name: string; path: string } | null; angular: { name: string; path: string } | null }
+> = {
+  SiparisYonetimi: {
+    dotnet: { name: 'Siparis.Api.Tests', path: 'tests/Siparis.Api.Tests/Siparis.Api.Tests.csproj' },
+    angular: { name: 'Siparis.Web', path: 'src/Siparis.Web/angular.json' },
+  },
+  KutuphaneApi: {
+    dotnet: { name: 'Kutuphane.Api.Tests', path: 'tests/Kutuphane.Api.Tests/Kutuphane.Api.Tests.csproj' },
+    angular: null,
+  },
+};
+
 /** Defaults mirror crates/core/src/settings.rs. */
 export const DEFAULT_SETTINGS: Record<string, unknown> = {
   auto_update_kb: true,

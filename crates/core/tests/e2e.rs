@@ -177,7 +177,7 @@ fn app_info_and_bootstrap_report_the_documented_initial_state() {
     let (engine, _sink, _dir) = open_engine("bootstrap");
     let info = ok(engine.call("app.info", json!({})));
     assert_eq!(info["contract_version"], 1);
-    assert_eq!(info["db_schema"], 7);
+    assert_eq!(info["db_schema"], 8);
     assert_eq!(info["app_version"], env!("CARGO_PKG_VERSION"));
     assert_eq!(info["platform"], std::env::consts::OS);
 
@@ -1189,15 +1189,17 @@ fn kb_status_and_offline_guarantee() {
     assert!(packs.iter().all(|p| p["signature_status"] == "bundled_seed"));
     assert!(engine.kb_db_path().exists(), "bundled seed kb.db is materialised under the data dir");
 
-    // Offline guarantee (updated for #05, #07/#08, #33 and #11/#12): the only
-    // network clients in the workspace are `reqwest` in crates/knowledge (public
+    // Offline guarantee (updated for #05, #07/#08, #33, #11/#12 and #13/#15): the
+    // only network clients in the workspace are `reqwest` in crates/knowledge (public
     // KB updates), `reqwest` in crates/ai (BYOK provider calls + loopback local
     // candidate probes/requests) and `reqwest`/`rustls` in crates/active
     // (authorized active-test requests through `ScopedClient`); `keyring` lives
     // only in crates/ai (OS secret store). The scan path
-    // (scan/wsops/fix/store/contract/kbgen) and core's scan/decision/fix/active/
-    // approval modules never reference them; every other member manifest
-    // declares no HTTP client or keychain dependency.
+    // (scan/wsops/fix/store/contract/kbgen/testkit) and core's scan/decision/fix/
+    // active/approval/tests modules never reference them; running existing tests
+    // (#13/#15) spawns local child processes only and never touches the network
+    // or an AI provider. Every other member manifest declares no HTTP client or
+    // keychain dependency.
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let manifests = [
         ("contract", include_str!("../../contract/Cargo.toml")),
@@ -1206,6 +1208,7 @@ fn kb_status_and_offline_guarantee() {
         ("scan", include_str!("../../scan/Cargo.toml")),
         ("fix", include_str!("../../fix/Cargo.toml")),
         ("report", include_str!("../../report/Cargo.toml")),
+        ("testkit", include_str!("../../testkit/Cargo.toml")),
         ("core", include_str!("../../core/Cargo.toml")),
         ("app", include_str!("../../app/Cargo.toml")),
         ("kbgen", include_str!("../../kbgen/Cargo.toml")),
@@ -1249,6 +1252,7 @@ fn kb_status_and_offline_guarantee() {
         "crates/store/src",
         "crates/contract/src",
         "crates/kbgen/src",
+        "crates/testkit/src",
     ];
     for dir in offline_dirs {
         for file in rs_files(&root.join(dir)) {
@@ -1272,6 +1276,7 @@ fn kb_status_and_offline_guarantee() {
         "approval_cmd.rs",
         "active_cmd.rs",
         "report_cmd.rs",
+        "tests_cmd.rs",
     ];
     for name in core_files {
         let file = root.join("crates/core/src").join(name);
@@ -1295,11 +1300,12 @@ fn kb_status_and_offline_guarantee() {
     let ai_cmd_src = fs::read_to_string(root.join("crates/core/src/ai_cmd.rs")).unwrap();
     assert!(ai_cmd_src.contains("self.ai_runtime.transport"));
 
-    // #33 process boundary: `std::process::Command` (and `Command::new`) exists
-    // ONLY in crates/ai/src/cli.rs across the whole workspace source tree.
+    // #33/#13-#15 process boundary: `std::process::Command` (and `Command::new`)
+    // exists ONLY in crates/ai/src/cli.rs and crates/testkit/** (dotnet test
+    // spawning + the Node sidecar client) across the whole workspace source tree.
     let member_src_dirs = [
-        "contract", "store", "wsops", "knowledge", "scan", "ai", "fix", "report", "active", "core",
-        "kbgen", "app",
+        "contract", "store", "wsops", "knowledge", "scan", "ai", "fix", "report", "active", "testkit",
+        "core", "kbgen", "app",
     ];
     let mut command_files: Vec<String> = Vec::new();
     let mut loopback_literal_files: Vec<String> = Vec::new();
@@ -1341,8 +1347,12 @@ fn kb_status_and_offline_guarantee() {
     loopback_literal_files.sort();
     assert_eq!(
         command_files,
-        vec!["crates/ai/src/cli.rs"],
-        "std::process::Command is allowed only in crates/ai/src/cli.rs"
+        vec![
+            "crates/ai/src/cli.rs",
+            "crates/testkit/src/dotnet.rs",
+            "crates/testkit/src/sidecar.rs",
+        ],
+        "std::process::Command is allowed only in crates/ai/src/cli.rs and crates/testkit (dotnet.rs, sidecar.rs)"
     );
     assert_eq!(
         loopback_literal_files,

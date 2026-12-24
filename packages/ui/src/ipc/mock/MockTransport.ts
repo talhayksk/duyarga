@@ -119,6 +119,24 @@ import type {
   SettingsGetResult,
   SettingsSetParams,
   SettingsSetResult,
+  TestDiscoveryResult,
+  TestFramework,
+  TestHistoryResult,
+  TestOutcome,
+  TestProjectInfo,
+  TestResultsResult,
+  TestRun,
+  TestRunCancelResult,
+  TestRunDetail,
+  TestRunStatus,
+  TestsDiscoverParams,
+  TestsHistoryParams,
+  TestsProgressEvent,
+  TestsResultsParams,
+  TestsRunIdParams,
+  TestsRunParams,
+  TestsUpdatedEvent,
+  TestResultItem,
   Workspace,
   WorkspaceChooseResult,
   WorkspaceDetection,
@@ -151,6 +169,12 @@ import {
 } from '../../domain/activeTest';
 import { SCAN_TOTAL_STEPS, type ScanStepKey } from '../../domain/scanProgress';
 import {
+  TESTS_SUMMARY_NOTE,
+  TEST_FRAMEWORK_LONG,
+  testRunStatusLabel,
+  testSummaryLine,
+} from '../../domain/tests';
+import {
   compareFindings,
   countFindingsByOrigin,
   countFindingsBySeverity,
@@ -159,18 +183,22 @@ import {
 import {
   ACTIVE_ACCEPTED_BY,
   AI_PROVIDERS,
+  ANGULAR_TEST_PLAN,
   CLI_AGENT_ORDER,
   DEFAULT_SETTINGS,
+  DOTNET_TEST_PLAN,
   FIRST_SCAN_ID,
   FIRST_SESSION_ID,
   MOCK_CLI_AGENTS,
   MOCK_LOCAL_CANDIDATES,
   MOCK_LOCAL_OLLAMA,
   MOCK_PATHS,
+  MOCK_TEST_PROJECTS,
   SAMPLE_FINDING_DETAILS,
   SCAN_DURATION_MS,
   KB_UPDATED_VERSION,
   MOCK_WORKSPACE_FILES,
+  type MockTestPlanItem,
   appInfo,
   buildAiContextManifest,
   buildApprovalPayload,
@@ -364,6 +392,40 @@ interface MockActiveRunRecord {
   timer: ReturnType<typeof setInterval> | null;
 }
 
+/**
+ * Round 7 (#13/#15): deterministic test-run outcomes for tests / preview.
+ *  - ok: plan runs to `completed`
+ *  - empty: no tests found for the framework (0 totals)
+ *  - karma: Angular discovery reports KARMA_UNSUPPORTED (unsupported)
+ *  - runner_missing: dotnet SDK / Node missing -> `runner_missing`
+ *  - build_failed: compilation error before tests -> `build_failed`
+ *  - unsupported: runner/config unsupported -> `unsupported`
+ *  - crashed: runner dies after two tests -> `crashed` with completed results kept
+ */
+export type MockTestsScenario =
+  | 'ok'
+  | 'empty'
+  | 'karma'
+  | 'runner_missing'
+  | 'build_failed'
+  | 'unsupported'
+  | 'crashed';
+
+interface MockTestRunRecord {
+  run: TestRun;
+  results: TestResultItem[];
+  plan: MockTestPlanItem[];
+  nextIndex: number;
+  scenario: MockTestsScenario;
+  sessionId: string;
+  workspaceId: string;
+  timer: ReturnType<typeof setInterval> | null;
+}
+
+const MOCK_BUILD_ERROR_MESSAGE =
+  'OrderImportServiceTests.cs(41,17): error CS1061: JObject türünde ToObject üyesi bulunamadı.\n' +
+  'OrderImportServiceTests.cs(52,9): error CS0029: string türü örtük olarak int türüne dönüştürülemez.';
+
 const RESCAN_FRAMES: ReadonlyArray<{ step: ScanStepKey; current: number; total: number }> = [
   { step: 'dotnet_rules', current: 2, total: SCAN_TOTAL_STEPS },
   { step: 'angular_rules', current: 3, total: SCAN_TOTAL_STEPS },
@@ -460,6 +522,14 @@ export class MockTransport {
   private activeRequestSeq = 0;
   private runningActiveRunId: string | null = null;
   private activeTimer: ReturnType<typeof setInterval> | null = null;
+
+  /* Round 7 (#13/#15) state: existing test runs + per-framework scenario overrides. */
+  private testRuns: MockTestRunRecord[] = [];
+  private testsScenario: Record<TestFramework, MockTestsScenario> = { dotnet: 'ok', angular: 'ok' };
+  private runningTestRunId: string | null = null;
+  private testsTimer: ReturnType<typeof setInterval> | null = null;
+  private testRunSeq = 0;
+  private testResultSeq = 0;
 
   /* Round 4 (#10) state: evidence report exports + simulated file system + format support. */
   private reportExports: ReportExportResult[] = [];
@@ -566,6 +636,7 @@ export class MockTransport {
     this.clearKbTimer();
     this.clearRescanTimer();
     this.clearActiveTimer();
+    this.clearTestsTimer();
   }
 
   /**
@@ -880,6 +951,99 @@ export class MockTransport {
     }
   }
 
+  /* ------------- Round 7 test / preview controls (#13/#15) ------------- */
+
+  /**
+   * Overrides the deterministic outcome of the next test runs per framework
+   * (tests / preview error demos). `karma` changes Angular discovery too.
+   */
+  setTestsScenario(config: { dotnet?: MockTestsScenario; angular?: MockTestsScenario }): void {
+    if (config.dotnet) this.testsScenario.dotnet = config.dotnet;
+    if (config.angular) this.testsScenario.angular = config.angular;
+  }
+
+  /**
+   * Emits the next `evt.tests.progress` frame of the running test run, or the
+   * terminal `evt.tests.updated` (completed / cancelled / build_failed /
+   * runner_missing / unsupported / crashed). In autoTick mode a timer calls this.
+   */
+  advanceTestRun(): void {
+    const record = this.runningTestRunRecord();
+    if (!record) return;
+    const { run, scenario } = record;
+    if (scenario === 'runner_missing') {
+      this.finishTestRun(
+        record,
+        'runner_missing',
+        run.framework === 'dotnet' ? 'DOTNET_SDK_NOT_FOUND' : 'NODE_NOT_FOUND',
+      );
+      return;
+    }
+    if (scenario === 'karma') {
+      this.finishTestRun(record, 'unsupported', 'KARMA_UNSUPPORTED');
+      return;
+    }
+    if (scenario === 'build_failed') {
+      this.finishTestRun(record, 'build_failed', 'BUILD_FAILED', MOCK_BUILD_ERROR_MESSAGE);
+      return;
+    }
+    if (scenario === 'unsupported') {
+      this.finishTestRun(record, 'unsupported', 'UNSUPPORTED_RUNNER');
+      return;
+    }
+    if (record.nextIndex >= record.plan.length) {
+      this.finishTestRun(record, 'completed');
+      return;
+    }
+    const item = record.plan[record.nextIndex]!;
+    record.nextIndex += 1;
+    this.testResultSeq += 1;
+    const result: TestResultItem = {
+      id: `test-result-${this.testResultSeq}`,
+      run_id: run.id,
+      test_key: item.test_key,
+      name: item.name,
+      framework: run.framework,
+      status: item.outcome,
+      duration_ms: item.duration_ms,
+      ...(item.failure_message ? { failure_message: item.failure_message } : {}),
+      ...(item.location_file ? { location_file: item.location_file } : {}),
+      ...(item.location_line !== undefined ? { location_line: item.location_line } : {}),
+      ...(item.stack_trace ? { stack_trace: item.stack_trace } : {}),
+      ...(item.remaining_steps ? { remaining_steps: [...item.remaining_steps] } : {}),
+      ...(item.screenshot_path ? { screenshot_path: item.screenshot_path } : {}),
+      ...(item.output_excerpt ? { output_excerpt: item.output_excerpt } : {}),
+    };
+    record.results.push(result);
+    if (item.outcome === 'passed') run.totals_passed += 1;
+    else if (item.outcome === 'failed') run.totals_failed += 1;
+    else run.totals_skipped += 1;
+    const progress: TestsProgressEvent = {
+      run_id: run.id,
+      passed: run.totals_passed,
+      failed: run.totals_failed,
+      skipped: run.totals_skipped,
+      completed: record.results.length,
+      total: record.plan.length,
+    };
+    this.emit(EVENTS.testsProgress, progress);
+    if (scenario === 'crashed' && record.nextIndex >= 2) {
+      this.finishTestRun(record, 'crashed', 'RUNNER_CRASHED');
+      return;
+    }
+    if (record.nextIndex >= record.plan.length) {
+      this.finishTestRun(record, 'completed');
+    }
+  }
+
+  /** Advances the running test run until it finishes (deterministic, bounded). */
+  advanceTestRunAll(maxSteps = 1000): void {
+    for (let i = 0; i < maxSteps; i += 1) {
+      if (!this.runningTestRunRecord()) return;
+      this.advanceTestRun();
+    }
+  }
+
   /** Current persisted status of one finding (tests). */
   getFindingStatus(findingId: string): string | null {
     for (const findings of this.sessions.values()) {
@@ -967,6 +1131,8 @@ export class MockTransport {
     reportFiles: string[];
     authorization: Authorization | null;
     activeRuns: ActiveRun[];
+    testRuns: TestRun[];
+    testResults: Record<string, TestResultItem[]>;
   } {
     const findingsCounts: Record<string, number> = {};
     for (const [id, list] of this.sessions.entries()) findingsCounts[id] = list.length;
@@ -1007,6 +1173,10 @@ export class MockTransport {
       reportFiles: [...this.reportFiles.keys()],
       authorization: this.currentAuthorization(),
       activeRuns: clone(this.activeRuns.map((record) => record.run)),
+      testRuns: clone(this.testRuns.map((record) => record.run)),
+      testResults: Object.fromEntries(
+        this.testRuns.map((record) => [record.run.id, clone(record.results)]),
+      ),
     };
   }
 
@@ -1115,6 +1285,18 @@ export class MockTransport {
         return this.listActiveRuns(params as unknown as ActiveRunListParams);
       case 'run.stop':
         return this.stopActiveRun(params as unknown as ActiveRunIdParams);
+      case 'tests.discover':
+        return this.discoverTests(params as unknown as TestsDiscoverParams);
+      case 'tests.run':
+        return this.startTestRun(params as unknown as TestsRunParams);
+      case 'tests.cancel':
+        return this.cancelTestRun(params as unknown as TestsRunIdParams);
+      case 'tests.get':
+        return this.getTestRun(params as unknown as TestsRunIdParams);
+      case 'tests.results':
+        return this.listTestResults(params as unknown as TestsResultsParams);
+      case 'tests.history':
+        return this.listTestRuns(params as unknown as TestsHistoryParams);
       case 'runtime.stopAll':
         return this.stopAll();
       default:
@@ -1726,7 +1908,18 @@ export class MockTransport {
       stopped.push(active.run.id);
       this.finishActiveRun(active, 'stopped', 'stopped_by_user');
     }
-    return { cancelled_scan_ids: id ? [id] : [], stopped_active_run_ids: stopped };
+    // #13/#15: a running test run is cancelled by the single-action stop too.
+    const tests = this.runningTestRunRecord();
+    const cancelledTests: string[] = [];
+    if (tests) {
+      cancelledTests.push(tests.run.id);
+      this.finishTestRun(tests, 'cancelled');
+    }
+    return {
+      cancelled_scan_ids: id ? [id] : [],
+      stopped_active_run_ids: stopped,
+      cancelled_test_run_ids: cancelledTests,
+    };
   }
 
   /* ----------------------------- Findings ---------------------------- */
@@ -3254,13 +3447,58 @@ export class MockTransport {
       'active_test',
     );
 
-    // Later module sections: no data in this build, so never rendered.
-    for (const key of [
-      'package_updates',
+    // 7) test_results (#13/#15): run counts, failed tests and the skipped note.
+    const sessionTestRuns = this.testRuns
+      .filter((record) => record.sessionId === sessionId)
+      .sort((a, b) => {
+        if (a.run.started_at !== b.run.started_at) return a.run.started_at < b.run.started_at ? -1 : 1;
+        return a.run.id < b.run.id ? -1 : 1;
+      });
+    push(
+      sessionTestRuns.length > 0
+        ? {
+            key: 'test_results',
+            title: 'Test sonuçları',
+            items: sessionTestRuns.flatMap((record) => {
+              const run = record.run;
+              const fields: ReportField[] = [
+                field('Çerçeve', TEST_FRAMEWORK_LONG[run.framework]),
+                field('Durum', testRunStatusLabel(run.status)),
+                field(
+                  'Sonuçlar',
+                  testSummaryLine(run.totals_passed, run.totals_failed, run.totals_skipped),
+                ),
+              ];
+              if (run.totals_skipped > 0) fields.push(field('Not', TESTS_SUMMARY_NOTE));
+              if (run.error_message) fields.push(field('Açıklama', run.error_message));
+              const runItem = {
+                title: `Test çalıştırması: ${TEST_FRAMEWORK_LONG[run.framework]} — ${formatDateTime(run.started_at)}`,
+                fields,
+              };
+              const failedItems = this.sortedTestResults(record)
+                .filter((item) => item.status === 'failed')
+                .map((item) => {
+                  const location = item.location_file
+                    ? item.location_line !== null && item.location_line !== undefined
+                      ? `${item.location_file}:${item.location_line}`
+                      : item.location_file
+                    : null;
+                  const failureFields: ReportField[] = [
+                    field('Hata mesajı', item.failure_message ?? '—'),
+                  ];
+                  if (location) failureFields.push(field('Konum', location));
+                  return { title: `Başarısız test: ${item.name}`, fields: failureFields };
+                });
+              return [runItem, ...failedItems];
+            }),
+            tables: [],
+          }
+        : null,
       'test_results',
-      'git_ci',
-      'd_events',
-    ] as const) {
+    );
+
+    // Later module sections: no data in this build, so never rendered.
+    for (const key of ['package_updates', 'git_ci', 'd_events'] as const) {
       push(null, key);
     }
 
@@ -4073,6 +4311,283 @@ export class MockTransport {
       scan_id: rescan.scan_id,
       status: scanStatus,
     } satisfies ScanUpdatedEvent);
+  }
+
+  /* ---------------- Round 7: existing tests (#13/#15) ---------------- */
+
+  /** Discovered test projects for the active workspace under the current scenarios. */
+  private testsConfigForWorkspace(ws: Workspace): {
+    dotnet: TestProjectInfo | null;
+    angular: TestProjectInfo | null;
+  } {
+    if (ws.kind === 'unsupported') return { dotnet: null, angular: null };
+    const spec = MOCK_TEST_PROJECTS[ws.name] ?? null;
+    let dotnet: TestProjectInfo | null = null;
+    let angular: TestProjectInfo | null = null;
+    if (spec?.dotnet && ws.kind !== 'angular') {
+      dotnet = {
+        framework: 'dotnet',
+        name: spec.dotnet.name,
+        path: spec.dotnet.path,
+        runner: 'xunit',
+        supported: true,
+      };
+    }
+    if (spec?.angular && ws.kind !== 'dotnet') {
+      const scenario = this.testsScenario.angular;
+      if (scenario === 'karma') {
+        angular = {
+          framework: 'angular',
+          name: spec.angular.name,
+          path: spec.angular.path,
+          runner: 'karma',
+          supported: false,
+          reason: 'KARMA_UNSUPPORTED',
+        };
+      } else {
+        angular = {
+          framework: 'angular',
+          name: spec.angular.name,
+          path: spec.angular.path,
+          runner: 'vitest',
+          supported: true,
+        };
+      }
+    }
+    return { dotnet, angular };
+  }
+
+  private discoverTests(p: TestsDiscoverParams): TestDiscoveryResult {
+    this.requireConsent();
+    const ws = this.activeWorkspace();
+    if (!ws) {
+      throw mockError('NO_ACTIVE_WORKSPACE', 'No active workspace', {});
+    }
+    if (ws.kind === 'unsupported') {
+      return { supported_frameworks: [], workspace_kind: ws.kind, projects: [] };
+    }
+    const config = this.testsConfigForWorkspace(ws);
+    const requested = p.framework === 'dotnet' || p.framework === 'angular' ? p.framework : null;
+    const projects: TestProjectInfo[] = [];
+    const supported: TestFramework[] = [];
+    for (const framework of ['dotnet', 'angular'] as const) {
+      if (requested !== null && requested !== framework) continue;
+      const project = config[framework];
+      if (!project) continue;
+      projects.push(project);
+      if (project.supported !== false) supported.push(framework);
+    }
+    return { supported_frameworks: supported, workspace_kind: ws.kind, projects };
+  }
+
+  private testRunRecord(runId: string): MockTestRunRecord | null {
+    return this.testRuns.find((record) => record.run.id === runId) ?? null;
+  }
+
+  private runningTestRunRecord(): MockTestRunRecord | null {
+    if (this.runningTestRunId === null) return null;
+    const record = this.testRunRecord(this.runningTestRunId);
+    if (!record || record.run.status !== 'running') return null;
+    return record;
+  }
+
+  private startTestRun(p: TestsRunParams): TestRunDetail {
+    this.requireConsent();
+    const ws = this.activeWorkspace();
+    if (!ws) {
+      throw mockError('NO_ACTIVE_WORKSPACE', 'No active workspace', {});
+    }
+    const framework = p.framework;
+    if (framework !== 'dotnet' && framework !== 'angular') {
+      throw mockError('INVALID_PARAMS', 'framework must be dotnet or angular', { field: 'framework' });
+    }
+    if (ws.kind === 'unsupported') {
+      throw mockError('TEST_FRAMEWORK_UNSUPPORTED', 'Project language is not supported for tests.', {});
+    }
+    const config = this.testsConfigForWorkspace(ws);
+    const project = config[framework];
+    if (!project) {
+      throw mockError(
+        'TEST_FRAMEWORK_UNSUPPORTED',
+        `No ${framework} test project in this workspace.`,
+        { framework },
+      );
+    }
+    if (this.runningTestRunRecord()) {
+      throw mockError('TEST_RUN_ALREADY_RUNNING', 'Another test run is already running.', {});
+    }
+    const sessionId = this.ensureActiveSession(ws);
+    const scenario = this.testsScenario[framework];
+    const plan: MockTestPlanItem[] =
+      scenario === 'empty' || scenario === 'karma'
+        ? []
+        : clone(Array.from(framework === 'dotnet' ? DOTNET_TEST_PLAN : ANGULAR_TEST_PLAN));
+    this.testRunSeq += 1;
+    const run: TestRun = {
+      id: `test-run-${this.testRunSeq}`,
+      session_id: sessionId,
+      workspace_id: ws.id,
+      framework,
+      ...(typeof p.target === 'string' && p.target !== ''
+        ? { target: p.target }
+        : { target: project.path }),
+      ...(typeof p.filter === 'string' && p.filter !== '' ? { filter: p.filter } : {}),
+      status: 'running',
+      totals_passed: 0,
+      totals_failed: 0,
+      totals_skipped: 0,
+      totals_total: plan.length,
+      started_at: this.nowIso(),
+      duration_ms: null,
+    };
+    const record: MockTestRunRecord = {
+      run,
+      results: [],
+      plan,
+      nextIndex: 0,
+      scenario,
+      sessionId,
+      workspaceId: ws.id,
+      timer: null,
+    };
+    this.testRuns.push(record);
+    this.runningTestRunId = run.id;
+    // Karma (or a rejected builder) is refused by the runner before any test runs.
+    if (project.supported === false) {
+      this.finishTestRun(record, 'unsupported', project.reason ?? 'KARMA_UNSUPPORTED');
+      return { run: clone(record.run), results: [] };
+    }
+    if (this.autoTick) this.startTestsTimer();
+    return { run: clone(record.run), results: [] };
+  }
+
+  private cancelTestRun(p: TestsRunIdParams): TestRunCancelResult {
+    this.requireConsent();
+    const id = typeof p.run_id === 'string' ? p.run_id : '';
+    const record = this.testRunRecord(id);
+    if (!record) {
+      throw mockError('TEST_RUN_NOT_FOUND', `No test run with id ${id}`, { run_id: id });
+    }
+    let cancelled = false;
+    if (record.run.status === 'running') {
+      this.finishTestRun(record, 'cancelled');
+      cancelled = true;
+    }
+    return { run_id: record.run.id, cancelled, status: record.run.status };
+  }
+
+  private sortedTestResults(record: MockTestRunRecord): TestResultItem[] {
+    const rank: Record<TestOutcome, number> = { failed: 0, skipped: 1, passed: 2 };
+    return clone(
+      [...record.results].sort((a, b) => {
+        const diff = rank[a.status] - rank[b.status];
+        if (diff !== 0) return diff;
+        return a.name.localeCompare(b.name, 'tr');
+      }),
+    );
+  }
+
+  private getTestRun(p: TestsRunIdParams): TestRunDetail {
+    this.requireConsent();
+    const id = typeof p.run_id === 'string' ? p.run_id : '';
+    const record = this.testRunRecord(id);
+    if (!record) {
+      throw mockError('TEST_RUN_NOT_FOUND', `No test run with id ${id}`, { run_id: id });
+    }
+    return { run: clone(record.run), results: this.sortedTestResults(record) };
+  }
+
+  private listTestResults(p: TestsResultsParams): TestResultsResult {
+    this.requireConsent();
+    const id = typeof p.run_id === 'string' ? p.run_id : '';
+    const record = this.testRunRecord(id);
+    if (!record) {
+      throw mockError('TEST_RUN_NOT_FOUND', `No test run with id ${id}`, { run_id: id });
+    }
+    let items = this.sortedTestResults(record);
+    const rawFilter = p.filter as unknown;
+    let outcomes: TestOutcome[] | null = null;
+    if (typeof rawFilter === 'string' && (rawFilter === 'passed' || rawFilter === 'failed' || rawFilter === 'skipped')) {
+      outcomes = [rawFilter];
+    } else if (typeof rawFilter === 'object' && rawFilter !== null) {
+      const value = (rawFilter as { outcome?: unknown }).outcome;
+      if (typeof value === 'string' && (value === 'passed' || value === 'failed' || value === 'skipped')) {
+        outcomes = [value];
+      } else if (Array.isArray(value)) {
+        outcomes = value.filter(
+          (item): item is TestOutcome => item === 'passed' || item === 'failed' || item === 'skipped',
+        );
+      }
+    }
+    if (outcomes && outcomes.length > 0) {
+      items = items.filter((item) => outcomes.includes(item.status));
+    }
+    const limit =
+      typeof p.limit === 'number' && Number.isFinite(p.limit)
+        ? Math.min(200, Math.max(1, Math.trunc(p.limit)))
+        : 50;
+    const start = typeof p.cursor === 'string' && p.cursor !== '' ? Number(atob(p.cursor)) || 0 : 0;
+    const page = items.slice(start, start + limit);
+    const next = start + limit < items.length ? btoa(String(start + limit)) : null;
+    return { items: page, next_cursor: next };
+  }
+
+  private listTestRuns(p: TestsHistoryParams): TestHistoryResult {
+    this.requireConsent();
+    const ws = this.activeWorkspace();
+    if (!ws) return { items: [] };
+    const framework = p.framework === 'dotnet' || p.framework === 'angular' ? p.framework : null;
+    const limit =
+      typeof p.limit === 'number' && Number.isFinite(p.limit)
+        ? Math.min(100, Math.max(1, Math.trunc(p.limit)))
+        : 20;
+    const records = this.testRuns
+      .filter((record) => record.workspaceId === ws.id)
+      .filter((record) => framework === null || record.run.framework === framework)
+      .sort((a, b) => {
+        if (a.run.started_at !== b.run.started_at) return a.run.started_at < b.run.started_at ? 1 : -1;
+        return a.run.id < b.run.id ? 1 : -1;
+      });
+    return { items: clone(records.slice(0, limit).map((record) => record.run)) };
+  }
+
+  private finishTestRun(
+    record: MockTestRunRecord,
+    status: TestRunStatus,
+    errorCode?: string,
+    errorMessageText?: string,
+  ): void {
+    if (record.timer !== null) {
+      clearInterval(record.timer);
+      record.timer = null;
+    }
+    if (this.runningTestRunId === record.run.id) {
+      this.runningTestRunId = null;
+      this.clearTestsTimer();
+    }
+    record.run.status = status;
+    if (errorCode !== undefined) record.run.error_code = errorCode;
+    if (errorMessageText !== undefined) record.run.error_message = errorMessageText;
+    const finished = this.now();
+    record.run.finished_at = finished.toISOString();
+    const start = Date.parse(record.run.started_at);
+    record.run.duration_ms = Number.isNaN(start) ? 0 : Math.max(0, finished.getTime() - start);
+    this.emit(EVENTS.testsUpdated, {
+      run_id: record.run.id,
+      status,
+    } satisfies TestsUpdatedEvent);
+  }
+
+  private startTestsTimer(): void {
+    if (this.testsTimer !== null) clearInterval(this.testsTimer);
+    this.testsTimer = setInterval(() => this.advanceTestRun(), this.tickMs);
+  }
+
+  private clearTestsTimer(): void {
+    if (this.testsTimer !== null) {
+      clearInterval(this.testsTimer);
+      this.testsTimer = null;
+    }
   }
 
   private async waitGate(method: string): Promise<void> {

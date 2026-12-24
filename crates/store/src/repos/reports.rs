@@ -66,6 +66,10 @@ pub struct SessionReportData {
     pub active_authorizations: Vec<AuthorizationRow>,
     /// Evidenced active-test findings of the session (with their request).
     pub active_evidence: Vec<ActiveEvidenceViewRow>,
+    /// Test runs of the session (#13/#15), oldest first.
+    pub test_runs: Vec<TestRunRow>,
+    /// Results of those runs, in run then result order.
+    pub test_results: Vec<TestResultRow>,
 }
 
 fn query_rows<T>(
@@ -158,6 +162,8 @@ pub fn load_session_report(
         None => Vec::new(),
     };
     let active_evidence = crate::repos::active::evidence_for_session(conn, session_id)?;
+    let test_runs = crate::repos::tests::runs_for_session(conn, session_id)?;
+    let test_results = crate::repos::tests::results_for_session(conn, session_id)?;
     Ok(Some(SessionReportData {
         session,
         workspace,
@@ -172,5 +178,7 @@ pub fn load_session_report(
         active_runs,
         active_authorizations,
         active_evidence,
+        test_runs,
+        test_results,
     }))
 }

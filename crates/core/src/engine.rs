@@ -6,8 +6,10 @@ use crate::active_cmd::ActiveRuntime;
 use crate::kb_cmd::{load_effective_rule_packs, KbRuntime, KB_RUNTIME_KEY};
 use crate::mapping::*;
 use crate::settings;
+use crate::tests_cmd::TestRuntime;
 use chrono::{DateTime, Utc};
 use duyarga_active::CancellationToken;
+use duyarga_testkit::model::CancelToken as TestCancelToken;
 use duyarga_ai::cli::{CliExecutor, ProcessCliExecutor};
 use duyarga_ai::local::{EndpointProbe, ReqwestEndpointProbe, UnavailableEndpointProbe};
 use duyarga_ai::secret::KeyringSecretStore;
@@ -30,7 +32,7 @@ use duyarga_knowledge::update::read_active_pointer;
 use duyarga_scan::rules::RuleEngine;
 use duyarga_store::repos::{
     active as active_repo, ai as ai_repo, approvals, consents, decisions, findings, kb as kb_repo,
-    scans, sessions, settings as settings_repo, workspaces,
+    scans, sessions, settings as settings_repo, tests as tests_repo, workspaces,
 };
 use duyarga_store::rows::*;
 use duyarga_store::{Database, StoreError, StoreErrorKind};
@@ -246,6 +248,10 @@ pub struct Engine {
     pub(crate) active_runtime: Arc<ActiveRuntime>,
     /// Stop tokens of active runs executing in this process (shared with the run threads).
     pub(crate) active_running: Arc<Mutex<HashMap<String, Arc<CancellationToken>>>>,
+    /// Existing-test execution dependencies (#13/#15; tests inject fakes).
+    pub(crate) test_runtime: Arc<TestRuntime>,
+    /// Cancel tokens of test runs executing in this process.
+    pub(crate) test_running: Arc<Mutex<HashMap<String, Arc<TestCancelToken>>>>,
 }
 
 impl Engine {
@@ -278,13 +284,34 @@ impl Engine {
 
     /// Opens the engine with explicit AI and active-testing runtimes (tests
     /// inject fakes for both; production uses `AiRuntime::production()` and
-    /// `ActiveRuntime::production()`).
+    /// `ActiveRuntime::production()`). Test execution uses the production
+    /// runtimes (real `dotnet` / Node sidecar).
     pub fn open_with_runtimes(
         data_dir: &Path,
         sink: Arc<dyn EventSink>,
         config: EngineConfig,
         ai_runtime: AiRuntime,
         active_runtime: Arc<ActiveRuntime>,
+    ) -> Result<Engine, ApiError> {
+        Self::open_with_test_runtimes(
+            data_dir,
+            sink,
+            config,
+            ai_runtime,
+            active_runtime,
+            Arc::new(TestRuntime::production()),
+        )
+    }
+
+    /// Opens the engine with explicit AI, active-testing and test-execution
+    /// runtimes (tests inject fakes so no real `dotnet`/`node` process runs).
+    pub fn open_with_test_runtimes(
+        data_dir: &Path,
+        sink: Arc<dyn EventSink>,
+        config: EngineConfig,
+        ai_runtime: AiRuntime,
+        active_runtime: Arc<ActiveRuntime>,
+        test_runtime: Arc<TestRuntime>,
     ) -> Result<Engine, ApiError> {
         std::fs::create_dir_all(data_dir).map_err(|e| {
             ApiError::new(
@@ -435,6 +462,9 @@ impl Engine {
             // Active runs left `running` by a crash never resume sending requests;
             // they become `failed`/`interrupted` (requests sent and scope record stay).
             active_repo::recover_running(&conn, &now).map_err(map_store_error)?;
+            // Test runs left `running` by a crash become `crashed` (no auto-restart;
+            // completed results stay).
+            tests_repo::recover_running(&conn, &now).map_err(map_store_error)?;
         }
 
         // Update runtime state: an "updating" state left by a crash resets; any
@@ -475,6 +505,8 @@ impl Engine {
             ai_runtime,
             active_runtime,
             active_running: Arc::new(Mutex::new(HashMap::new())),
+            test_runtime,
+            test_running: Arc::new(Mutex::new(HashMap::new())),
         })
     }
 
@@ -603,6 +635,12 @@ impl Engine {
             "approvals.get" => self.cmd_approvals_get(params),
             "approvals.decide" => self.cmd_approvals_decide(params),
             "approvals.cancel" => self.cmd_approvals_cancel(params),
+            "tests.discover" => self.cmd_tests_discover(params),
+            "tests.run" => self.cmd_tests_run(params),
+            "tests.cancel" => self.cmd_tests_cancel(params),
+            "tests.get" => self.cmd_tests_get(params),
+            "tests.results" => self.cmd_tests_results(params),
+            "tests.history" => self.cmd_tests_history(params),
             "runtime.stopAll" => self.cmd_runtime_stop_all(),
             other => Err(ApiError::with_details(
                 ErrorCode::UnknownMethod,

@@ -139,7 +139,7 @@ fn finding(
 #[test]
 fn open_configures_pragmas_and_records_migrations() {
     let (db, _dir) = open_db("pragmas");
-    assert_eq!(db.schema_version(), 7);
+    assert_eq!(db.schema_version(), 8);
     let conn = db.conn();
     let journal: String = conn
         .query_row("PRAGMA journal_mode", [], |r| r.get(0))
@@ -170,6 +170,7 @@ fn open_configures_pragmas_and_records_migrations() {
             (5, "reports".to_string(), NOW.to_string()),
             (6, "ai_local_connections".to_string(), NOW.to_string()),
             (7, "active_testing".to_string(), NOW.to_string()),
+            (8, "test_runs".to_string(), NOW.to_string()),
         ]
     );
 }
@@ -453,7 +454,7 @@ fn reopening_an_up_to_date_database_is_a_noop() {
         settings::set(&db.conn(), "telemetry_enabled", &serde_json::json!(false), NOW).unwrap();
     }
     let db = Database::open(&path, NOW2).unwrap();
-    assert_eq!(db.schema_version(), 7);
+    assert_eq!(db.schema_version(), 8);
     assert!(!dir.join("backups").exists(), "no backup when nothing is pending");
     let value = settings::get(&db.conn(), "telemetry_enabled").unwrap();
     assert_eq!(value, Some(serde_json::json!(false)));
@@ -470,7 +471,7 @@ fn pending_migration_takes_a_backup_first_and_prunes_old_ones() {
     }
     // Same database opened by the newer build -> pending migrations + backup.
     let db = Database::open(&path, NOW2).unwrap();
-    assert_eq!(db.schema_version(), 7);
+    assert_eq!(db.schema_version(), 8);
     let backups: Vec<PathBuf> = std::fs::read_dir(dir.join("backups"))
         .unwrap()
         .map(|e| e.unwrap().path())
@@ -1260,9 +1261,10 @@ fn migration_0006_preserves_ai_rows_fk_links_and_extends_the_provider_check() {
         .unwrap();
     }
 
-    // Upgrade to schema 6: migration 0006 rebuilds both tables with foreign keys off.
+    // Upgrade to the latest schema: migration 0006 rebuilds both tables with foreign keys off
+    // (and later migrations apply on top).
     let db = Database::open(&path, NOW2).unwrap();
-    assert_eq!(db.schema_version(), 7);
+    assert_eq!(db.schema_version(), 8);
     assert!(dir.join("backups").exists(), "pre-5 backup was taken");
     let mut backup_names: Vec<String> = std::fs::read_dir(dir.join("backups"))
         .unwrap()
@@ -1465,9 +1467,9 @@ fn migration_0007_adds_active_testing_tables_and_rebuilds_approvals_without_null
         .unwrap();
     }
 
-    // Upgrade to schema 7: migration 0007 rebuilds `approvals` with foreign keys off.
+    // Upgrade to the latest schema: migration 0007 rebuilds `approvals` with foreign keys off.
     let db = Database::open(&path, NOW2).unwrap();
-    assert_eq!(db.schema_version(), 7);
+    assert_eq!(db.schema_version(), 8);
     let conn = db.conn();
     let fk: i64 = conn.query_row("PRAGMA foreign_keys", [], |r| r.get(0)).unwrap();
     assert_eq!(fk, 1, "foreign keys are re-enabled after the migration");
@@ -1618,4 +1620,280 @@ fn migration_0007_adds_active_testing_tables_and_rebuilds_approvals_without_null
     assert_eq!(runs_left, 0, "active_runs cascade with the session");
     let auth_left: i64 = conn.query_row("SELECT COUNT(*) FROM authorizations", [], |r| r.get(0)).unwrap();
     assert_eq!(auth_left, 1, "the written authorization record is preserved (gate decision #10)");
+}
+
+#[test]
+fn migration_0008_adds_test_runs_and_results_with_constraints_and_recovery() {
+    use duyarga_store::repos::tests as tests_repo;
+
+    let dir = temp_dir("round7-migration-0008");
+    let path = dir.join("duyarga.db");
+
+    // Build a schema-7 database (migrations 1..=7, the state shipped before #13/#15).
+    {
+        let db = Database::open_with_migrations(&path, &MIGRATIONS[..7], NOW).unwrap();
+        assert_eq!(db.schema_version(), 7);
+        let conn = db.conn();
+        insert_workspace(&conn, "ws-8", "C:/work/r8");
+        insert_session(&conn, "sess-8", "ws-8");
+        insert_scan(&conn, "scan-8", "sess-8", "ws-8", NOW);
+    }
+
+    // Upgrade to schema 8.
+    let db = Database::open(&path, NOW2).unwrap();
+    assert_eq!(db.schema_version(), 8);
+    let conn = db.conn();
+
+    // A run row starts as running with zero totals.
+    tests_repo::insert_run(
+        &conn,
+        &NewTestRunRow {
+            id: "run-8",
+            session_id: "sess-8",
+            workspace_id: "ws-8",
+            framework: "dotnet",
+            target: Some("tests/Siparis.Tests/Siparis.Tests.csproj"),
+            filter: None,
+            started_at: NOW,
+            created_at: NOW,
+        },
+    )
+    .unwrap();
+    let run = tests_repo::get_run(&conn, "run-8").unwrap().expect("run row exists");
+    assert_eq!(run.status, "running");
+    assert_eq!(run.totals_total, 0);
+    assert_eq!(run.framework, "dotnet");
+    assert_eq!(run.target.as_deref(), Some("tests/Siparis.Tests/Siparis.Tests.csproj"));
+
+    // CHECK constraints: framework, status and result status are closed sets.
+    assert!(conn
+        .execute(
+            "INSERT INTO test_runs (id, session_id, workspace_id, framework, status, started_at, created_at)
+             VALUES ('bad-fw', 'sess-8', 'ws-8', 'angular_e2e', 'running', ?1, ?1)",
+            rusqlite::params![NOW],
+        )
+        .is_err());
+    assert!(conn
+        .execute(
+            "INSERT INTO test_runs (id, session_id, workspace_id, framework, status, started_at, created_at)
+             VALUES ('bad-status', 'sess-8', 'ws-8', 'angular', 'interrupted', ?1, ?1)",
+            rusqlite::params![NOW],
+        )
+        .is_err());
+    assert!(conn
+        .execute(
+            "INSERT INTO test_runs (id, session_id, workspace_id, framework, status, totals_passed, started_at, created_at)
+             VALUES ('bad-total', 'sess-8', 'ws-8', 'angular', 'completed', -1, ?1, ?1)",
+            rusqlite::params![NOW],
+        )
+        .is_err());
+    assert!(conn
+        .execute(
+            "INSERT INTO test_results (id, run_id, test_key, name, framework, status, created_at)
+             VALUES ('bad-outcome', 'run-8', 'k', 'n', 'dotnet', 'error', ?1)",
+            rusqlite::params![NOW],
+        )
+        .is_err());
+    assert!(conn
+        .execute(
+            "INSERT INTO test_results (id, run_id, test_key, name, framework, status, remaining_steps_json, created_at)
+             VALUES ('bad-json', 'run-8', 'k', 'n', 'dotnet', 'failed', 'not-json', ?1)",
+            rusqlite::params![NOW],
+        )
+        .is_err());
+
+    // Results are inserted; UNIQUE(run_id, test_key) rejects duplicates.
+    tests_repo::insert_results(
+        &conn,
+        &[
+            NewTestResultRow {
+                id: "res-8-pass",
+                run_id: "run-8",
+                test_key: "Siparis.Tests.OrderTests.Creates",
+                name: "Siparis.Tests.OrderTests.Creates",
+                framework: "dotnet",
+                status: "passed",
+                duration_ms: Some(5),
+                failure_message: None,
+                location_file: None,
+                location_line: None,
+                stack_trace: None,
+                remaining_steps_json: None,
+                screenshot_path: None,
+                output_excerpt: None,
+                created_at: NOW2,
+            },
+            NewTestResultRow {
+                id: "res-8-fail",
+                run_id: "run-8",
+                test_key: "Siparis.Tests.OrderTests.Imports",
+                name: "Siparis.Tests.OrderTests.Imports",
+                framework: "dotnet",
+                status: "failed",
+                duration_ms: Some(12),
+                failure_message: Some("Assert.Equal() Failure"),
+                location_file: Some("tests/Siparis.Tests/OrderTests.cs"),
+                location_line: Some(42),
+                stack_trace: Some("at ... in tests/Siparis.Tests/OrderTests.cs:line 42"),
+                remaining_steps_json: None,
+                screenshot_path: None,
+                output_excerpt: None,
+                created_at: NOW2,
+            },
+            NewTestResultRow {
+                id: "res-8-skip",
+                run_id: "run-8",
+                test_key: "Siparis.Tests.OrderTests.Pending",
+                name: "Siparis.Tests.OrderTests.Pending",
+                framework: "dotnet",
+                status: "skipped",
+                duration_ms: None,
+                failure_message: None,
+                location_file: None,
+                location_line: None,
+                stack_trace: None,
+                remaining_steps_json: None,
+                screenshot_path: None,
+                output_excerpt: None,
+                created_at: NOW2,
+            },
+        ],
+    )
+    .unwrap();
+    assert!(tests_repo::insert_results(
+        &conn,
+        &[NewTestResultRow {
+            id: "res-8-dup",
+            run_id: "run-8",
+            test_key: "Siparis.Tests.OrderTests.Creates",
+            name: "dup",
+            framework: "dotnet",
+            status: "passed",
+            duration_ms: None,
+            failure_message: None,
+            location_file: None,
+            location_line: None,
+            stack_trace: None,
+            remaining_steps_json: None,
+            screenshot_path: None,
+            output_excerpt: None,
+            created_at: NOW2,
+        }],
+    )
+    .is_err());
+
+    // Result order: failed -> skipped -> passed, then name.
+    let ordered = tests_repo::results_for_run(&conn, "run-8").unwrap();
+    let statuses: Vec<&str> = ordered.iter().map(|r| r.status.as_str()).collect();
+    assert_eq!(statuses, vec!["failed", "skipped", "passed"]);
+
+    // Cursor pagination with limit 1 walks failed -> skipped -> passed to the end.
+    let mut collected: Vec<String> = Vec::new();
+    let mut cursor: Option<String> = None;
+    let mut pages = 0;
+    loop {
+        let (rows, next) = tests_repo::results_page(&conn, "run-8", None, 1, cursor.as_deref()).unwrap();
+        pages += 1;
+        collected.extend(rows.iter().map(|r| r.id.clone()));
+        match next {
+            Some(c) => cursor = Some(c),
+            None => break,
+        }
+        assert!(pages < 10, "pagination must terminate");
+    }
+    assert_eq!(pages, 3);
+    assert_eq!(collected, vec!["res-8-fail", "res-8-skip", "res-8-pass"]);
+    // Invalid cursor is an invalid-data error (mapped to INVALID_PARAMS by the core).
+    let bad = tests_repo::results_page(&conn, "run-8", None, 10, Some("!!!bad!!!")).unwrap_err();
+    assert_eq!(bad.kind, StoreErrorKind::InvalidData);
+    // Outcome filter.
+    let failed_only = tests_repo::results_for_run_filtered(&conn, "run-8", Some(&["failed".to_string()])).unwrap();
+    assert_eq!(failed_only.len(), 1);
+    assert_eq!(failed_only[0].id, "res-8-fail");
+
+    // finish_run moves running -> completed with totals; a second finish is a no-op.
+    assert!(tests_repo::finish_run(
+        &conn,
+        "run-8",
+        "completed",
+        (1, 1, 1, 3),
+        NOW2,
+        Some(1200),
+        None,
+        None,
+    )
+    .unwrap());
+    assert!(!tests_repo::finish_run(&conn, "run-8", "failed", (0, 0, 0, 0), NOW2, None, None, None).unwrap());
+    let done = tests_repo::get_run(&conn, "run-8").unwrap().unwrap();
+    assert_eq!(done.status, "completed");
+    assert_eq!((done.totals_passed, done.totals_failed, done.totals_skipped, done.totals_total), (1, 1, 1, 3));
+    assert_eq!(done.duration_ms, Some(1200));
+
+    // History is newest first and filterable by framework.
+    tests_repo::insert_run(
+        &conn,
+        &NewTestRunRow {
+            id: "run-8b",
+            session_id: "sess-8",
+            workspace_id: "ws-8",
+            framework: "angular",
+            target: Some("siparis-app"),
+            filter: Some("orders"),
+            started_at: NOW2,
+            created_at: NOW2,
+        },
+    )
+    .unwrap();
+    let history = tests_repo::list_history(&conn, None, 10).unwrap();
+    assert_eq!(history.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(), vec!["run-8b", "run-8"]);
+    let angular_only = tests_repo::list_history(&conn, Some("angular"), 10).unwrap();
+    assert_eq!(angular_only.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(), vec!["run-8b"]);
+    assert_eq!(angular_only[0].filter.as_deref(), Some("orders"));
+
+    // Cancel is idempotent: running -> cancelled, terminal runs are untouched.
+    assert!(tests_repo::mark_cancelled(&conn, "run-8b", NOW2).unwrap());
+    assert!(!tests_repo::mark_cancelled(&conn, "run-8b", NOW2).unwrap());
+    assert!(!tests_repo::mark_cancelled(&conn, "run-8", NOW2).unwrap(), "completed run is not cancelled");
+    // finalize_cancelled only fills a cancelled row.
+    assert!(tests_repo::finalize_cancelled(&conn, "run-8b", (2, 0, 0, 2), NOW2, Some(300)).unwrap());
+    assert!(!tests_repo::finalize_cancelled(&conn, "run-8", (9, 9, 9, 27), NOW2, None).unwrap());
+    let cancelled = tests_repo::get_run(&conn, "run-8b").unwrap().unwrap();
+    assert_eq!(cancelled.status, "cancelled");
+    assert_eq!(cancelled.totals_total, 2);
+
+    // Startup recovery: a run left `running` becomes `crashed`/`APP_RESTARTED`, results stay.
+    tests_repo::insert_run(
+        &conn,
+        &NewTestRunRow {
+            id: "run-8c",
+            session_id: "sess-8",
+            workspace_id: "ws-8",
+            framework: "dotnet",
+            target: None,
+            filter: None,
+            started_at: NOW2,
+            created_at: NOW2,
+        },
+    )
+    .unwrap();
+    let recovered = tests_repo::recover_running(&conn, NOW2).unwrap();
+    assert_eq!(recovered, 1);
+    let crashed = tests_repo::get_run(&conn, "run-8c").unwrap().unwrap();
+    assert_eq!(crashed.status, "crashed");
+    assert_eq!(crashed.error_code.as_deref(), Some("APP_RESTARTED"));
+    assert!(crashed.finished_at.is_some());
+
+    // Session delete cascades to runs and results; the workspace is RESTRICT.
+    conn.execute("DELETE FROM sessions WHERE id = 'sess-8'", []).unwrap();
+    let runs_left: i64 = conn.query_row("SELECT COUNT(*) FROM test_runs", [], |r| r.get(0)).unwrap();
+    let results_left: i64 = conn.query_row("SELECT COUNT(*) FROM test_results", [], |r| r.get(0)).unwrap();
+    assert_eq!(runs_left, 0, "test_runs cascade with the session");
+    assert_eq!(results_left, 0, "test_results cascade with the run");
+    assert!(conn
+        .execute(
+            "INSERT INTO test_runs (id, session_id, workspace_id, framework, status, started_at, created_at)
+             VALUES ('bad-fk', '0193b7c4-0000-7000-8000-000000000000', 'ws-8', 'dotnet', 'running', ?1, ?1)",
+            rusqlite::params![NOW],
+        )
+        .is_err());
 }

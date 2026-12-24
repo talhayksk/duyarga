@@ -1,7 +1,7 @@
 //! Core → UI events (architecture §5.2): `evt.<area>.<event>`.
 //! Events carry invalidation, not bulk data; the UI refetches queries.
 
-use crate::vocab::{ActiveRunStatus, ScanStatus, ScanStep};
+use crate::vocab::{ActiveRunStatus, ScanStatus, ScanStep, TestRunStatus};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use ts_rs::TS;
@@ -87,6 +87,26 @@ pub struct ActiveUpdatedEvent {
     pub status: ActiveRunStatus,
 }
 
+/// `evt.tests.progress`: live counters of a running test run (E-30 "Testler çalışıyor… 24/51").
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct TestsProgressEvent {
+    pub run_id: String,
+    pub passed: u32,
+    pub failed: u32,
+    pub skipped: u32,
+    pub completed: u32,
+    pub total: u32,
+}
+
+/// `evt.tests.updated`: a test run changed status (invalidation; UI refetches `tests.get`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct TestsUpdatedEvent {
+    pub run_id: String,
+    pub status: TestRunStatus,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum Event {
     ScanProgress(ScanProgressEvent),
@@ -97,6 +117,8 @@ pub enum Event {
     FixUpdated(FixUpdatedEvent),
     ActiveProgress(ActiveProgressEvent),
     ActiveUpdated(ActiveUpdatedEvent),
+    TestsProgress(TestsProgressEvent),
+    TestsUpdated(TestsUpdatedEvent),
 }
 
 impl Event {
@@ -108,6 +130,8 @@ impl Event {
     pub const FIX_UPDATED: &'static str = "evt.fix.updated";
     pub const ACTIVE_PROGRESS: &'static str = "evt.active.progress";
     pub const ACTIVE_UPDATED: &'static str = "evt.active.updated";
+    pub const TESTS_PROGRESS: &'static str = "evt.tests.progress";
+    pub const TESTS_UPDATED: &'static str = "evt.tests.updated";
 
     pub fn name(&self) -> &'static str {
         match self {
@@ -119,6 +143,8 @@ impl Event {
             Event::FixUpdated(_) => Self::FIX_UPDATED,
             Event::ActiveProgress(_) => Self::ACTIVE_PROGRESS,
             Event::ActiveUpdated(_) => Self::ACTIVE_UPDATED,
+            Event::TestsProgress(_) => Self::TESTS_PROGRESS,
+            Event::TestsUpdated(_) => Self::TESTS_UPDATED,
         }
     }
 
@@ -132,6 +158,8 @@ impl Event {
             Event::FixUpdated(e) => serde_json::to_value(e).unwrap_or(Value::Null),
             Event::ActiveProgress(e) => serde_json::to_value(e).unwrap_or(Value::Null),
             Event::ActiveUpdated(e) => serde_json::to_value(e).unwrap_or(Value::Null),
+            Event::TestsProgress(e) => serde_json::to_value(e).unwrap_or(Value::Null),
+            Event::TestsUpdated(e) => serde_json::to_value(e).unwrap_or(Value::Null),
         }
     }
 

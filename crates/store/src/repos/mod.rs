@@ -14,6 +14,7 @@ pub mod scans;
 pub mod sessions;
 pub mod settings;
 pub mod snapshots;
+pub mod tests;
 pub mod workspaces;
 
 /// URL-safe base64 without padding (opaque pagination cursors).

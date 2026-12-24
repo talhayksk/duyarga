@@ -210,6 +210,8 @@ fn empty_data() -> SessionReportData {
         active_runs: Vec::new(),
         active_authorizations: Vec::new(),
         active_evidence: Vec::new(),
+        test_runs: Vec::new(),
+        test_results: Vec::new(),
     }
 }
 
@@ -560,4 +562,135 @@ fn preview_content_and_rendered_output_use_the_same_sections() {
     }
     assert!(md.contains(&content.suggested_file_name));
     assert!(html.contains(&content.suggested_file_name));
+}
+
+#[test]
+fn test_results_section_lists_runs_failed_tests_location_and_the_skipped_note() {
+    let mut data = empty_data();
+    data.test_runs = vec![TestRunRow {
+        id: "run-1".into(),
+        session_id: "sess-1".into(),
+        workspace_id: "ws-1".into(),
+        framework: "dotnet".into(),
+        target: Some("tests/Siparis.Tests/Siparis.Tests.csproj".into()),
+        filter: None,
+        status: "completed".into(),
+        totals_passed: 1,
+        totals_failed: 1,
+        totals_skipped: 1,
+        totals_total: 3,
+        started_at: "2026-12-23T10:00:00.000Z".into(),
+        finished_at: Some("2026-12-23T10:00:02.000Z".into()),
+        duration_ms: Some(2000),
+        error_code: None,
+        error_message: None,
+        created_at: "2026-12-23T10:00:00.000Z".into(),
+    }];
+    data.test_results = vec![
+        TestResultRow {
+            id: "res-f".into(),
+            run_id: "run-1".into(),
+            test_key: "Siparis.Tests.OrderTests.Import_Throws".into(),
+            name: "Siparis.Tests.OrderTests.Import_Throws".into(),
+            framework: "dotnet".into(),
+            status: "failed".into(),
+            duration_ms: Some(12),
+            failure_message: Some(format!("Assert.Equal() Failure: key {RAW_AWS} rejected")),
+            location_file: Some("tests/Siparis.Tests/OrderTests.cs".into()),
+            location_line: Some(42),
+            stack_trace: Some("at ... in tests/Siparis.Tests/OrderTests.cs:line 42".into()),
+            remaining_steps_json: None,
+            screenshot_path: None,
+            output_excerpt: None,
+            created_at: NOW.into(),
+        },
+        TestResultRow {
+            id: "res-s".into(),
+            run_id: "run-1".into(),
+            test_key: "Siparis.Tests.OrderTests.Pending".into(),
+            name: "Siparis.Tests.OrderTests.Pending".into(),
+            framework: "dotnet".into(),
+            status: "skipped".into(),
+            duration_ms: None,
+            failure_message: None,
+            location_file: None,
+            location_line: None,
+            stack_trace: None,
+            remaining_steps_json: None,
+            screenshot_path: None,
+            output_excerpt: None,
+            created_at: NOW.into(),
+        },
+        TestResultRow {
+            id: "res-p".into(),
+            run_id: "run-1".into(),
+            test_key: "Siparis.Tests.OrderTests.Creates".into(),
+            name: "Siparis.Tests.OrderTests.Creates".into(),
+            framework: "dotnet".into(),
+            status: "passed".into(),
+            duration_ms: Some(5),
+            failure_message: None,
+            location_file: None,
+            location_line: None,
+            stack_trace: None,
+            remaining_steps_json: None,
+            screenshot_path: None,
+            output_excerpt: None,
+            created_at: NOW.into(),
+        },
+    ];
+    let content = build_content(&data, NOW).unwrap();
+    assert!(content.summary.included_sections.contains(&"test_results".to_string()));
+    assert!(!content.summary.omitted_sections.contains(&"test_results".to_string()));
+    let section = content
+        .sections
+        .iter()
+        .find(|s| s.key == "test_results")
+        .expect("test_results section present");
+    assert_eq!(section.title, "Test sonuçları");
+
+    let runs = section
+        .tables
+        .iter()
+        .find(|t| t.title == "Test çalıştırmaları")
+        .expect("runs table");
+    assert_eq!(&runs.rows[0][..4], &["run-1", ".NET/C#", "tests/Siparis.Tests/Siparis.Tests.csproj", "tamamlandı"]);
+    assert_eq!(&runs.rows[0][4..8], &["1", "1", "1", "3"]);
+    assert_eq!(runs.rows[0][8], "2000 ms");
+    assert_eq!(runs.rows[0][10], "2026-12-23T10:00:02.000Z");
+    assert_eq!(runs.rows[0][11], "—");
+
+    let failed = section
+        .tables
+        .iter()
+        .find(|t| t.title == "Başarısız testler")
+        .expect("failed tests table");
+    assert_eq!(failed.rows.len(), 1, "passed and skipped tests are not in the failed table");
+    assert_eq!(failed.rows[0][0], "run-1");
+    assert_eq!(failed.rows[0][1], "Siparis.Tests.OrderTests.Import_Throws");
+    assert!(failed.rows[0][2].contains("Assert.Equal() Failure"));
+    assert!(!failed.rows[0][2].contains(RAW_AWS), "failure message is masked");
+    assert_eq!(failed.rows[0][3], "tests/Siparis.Tests/OrderTests.cs:42");
+
+    // Skipped tests are listed separately with the "never passed" note.
+    let skipped = section
+        .items
+        .iter()
+        .find(|i| i.title == "Atlanan testler")
+        .expect("skipped note");
+    assert!(skipped.fields.iter().any(|f| f.label == "Atlanan test sayısı" && f.value == "1"));
+    assert!(skipped.fields.iter().any(|f| f.value == "Atlanan testler geçti sayılmaz."));
+    assert_eq!(skipped.body.as_deref(), Some("Siparis.Tests.OrderTests.Pending"));
+
+    // HTML and Markdown carry the same masked section.
+    let html = render_html(&content);
+    let md = render_markdown(&content);
+    for doc in [&html, &md] {
+        assert!(doc.contains("Test sonuçları"));
+        assert!(doc.contains("Test çalıştırmaları"));
+        assert!(doc.contains("Başarısız testler"));
+        assert!(doc.contains("tests/Siparis.Tests/OrderTests.cs:42"));
+        assert!(doc.contains("Atlanan testler geçti sayılmaz."));
+        assert!(!doc.contains(RAW_AWS), "raw secret masked in rendered output");
+    }
 }

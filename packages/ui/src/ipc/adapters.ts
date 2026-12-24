@@ -30,6 +30,9 @@ import type {
   WorkspaceKind,
   Origin,
   Severity,
+  TestFramework,
+  TestOutcome,
+  TestRunStatus,
 } from './contract';
 import { PRIVACY_TEXT_ID, PRIVACY_TEXT_VERSION } from './contract';
 import { IpcClientError } from './client';
@@ -88,6 +91,24 @@ import {
   toActiveEvidenceView,
   type ActiveEvidenceView,
 } from '../domain/activeTest';
+import {
+  TESTS_BUILD_FAILED_GENERIC,
+  TESTS_FILTER_ALL,
+  TESTS_FILTER_FAILED,
+  TESTS_FILTER_SKIPPED,
+  TESTS_RUN_FAILED_GENERIC,
+  TESTS_UNSUPPORTED_RUNNER,
+  TESTS_UNSUPPORTED_PROJECT,
+  TEST_FRAMEWORKS,
+  sortTestResults,
+  testCancelledMessage,
+  testCrashedMessage,
+  type TestDiscoveryView,
+  type TestProjectView,
+  type TestResultFilter,
+  type TestResultView,
+  type TestRunView,
+} from '../domain/tests';
 
 /* ------------------------------------------------------------------ */
 /* Errors                                                              */
@@ -2285,4 +2306,292 @@ export function readActiveRunId(result: unknown): string | null {
     }
   }
   return null;
+}
+
+/* ------------------------------------------------------------------ */
+/* Round 7 (#13/#15): running existing .NET and Angular tests          */
+/* ------------------------------------------------------------------ */
+
+function isTestFramework(value: unknown): value is TestFramework {
+  return value === 'dotnet' || value === 'angular';
+}
+
+export function readTestFramework(value: unknown): TestFramework | null {
+  return isTestFramework(value) ? value : null;
+}
+
+export function readTestOutcome(value: unknown): TestOutcome | null {
+  return value === 'passed' || value === 'failed' || value === 'skipped' ? value : null;
+}
+
+export function readTestRunStatus(value: unknown): TestRunStatus {
+  if (typeof value !== 'string') return 'failed';
+  switch (value) {
+    case 'running':
+    case 'completed':
+    case 'failed':
+    case 'cancelled':
+    case 'build_failed':
+    case 'runner_missing':
+    case 'unsupported':
+    case 'crashed':
+      return value;
+    default:
+      return 'failed';
+  }
+}
+
+function readNumberOrNull(value: unknown): number | null {
+  if (typeof value === 'number' && Number.isFinite(value)) return value;
+  if (typeof value === 'string' && value.trim() !== '' && Number.isFinite(Number(value))) {
+    return Number(value);
+  }
+  return null;
+}
+
+function readStringArray(value: unknown): string[] {
+  if (Array.isArray(value)) {
+    return value.filter((item): item is string => typeof item === 'string' && item.trim() !== '');
+  }
+  if (typeof value === 'string' && value.trim() !== '') {
+    try {
+      const parsed: unknown = JSON.parse(value);
+      if (Array.isArray(parsed)) {
+        return parsed.filter((item): item is string => typeof item === 'string' && item.trim() !== '');
+      }
+    } catch {
+      return [];
+    }
+  }
+  return [];
+}
+
+function toTestProjectView(
+  raw: unknown,
+  fallbackFramework: TestFramework | null,
+): TestProjectView | null {
+  if (typeof raw !== 'object' || raw === null) return null;
+  const r = raw as Record<string, unknown>;
+  const framework = readTestFramework(r.framework) ?? fallbackFramework;
+  const name = readString(r.name) ?? readString(r.project) ?? readString(r.path) ?? '';
+  const path = readString(r.path) ?? readString(r.root) ?? readString(r.target) ?? name;
+  if (framework === null || (name === '' && path === '')) return null;
+  const testCount =
+    readNumberOrNull(r.test_count) ??
+    readNumberOrNull(r.testCount) ??
+    (Array.isArray(r.tests) ? r.tests.length : null);
+  return {
+    name: name || path,
+    path,
+    framework,
+    testCount,
+    supported: readBool(r.supported) ?? true,
+    reasonCode: readString(r.reason_code) ?? readString(r.reason),
+  };
+}
+
+/** `tests.discover` result -> E-30 view model (supported frameworks + projects). */
+export function toTestDiscoveryView(raw: unknown): TestDiscoveryView {
+  if (typeof raw !== 'object' || raw === null) {
+    return { supportedFrameworks: [], projects: [] };
+  }
+  const r = raw as Record<string, unknown>;
+  const supportedRaw = Array.isArray(r.supported_frameworks)
+    ? r.supported_frameworks
+    : Array.isArray(r.frameworks)
+      ? r.frameworks
+      : [];
+  const supportedSet = new Set<TestFramework>(
+    supportedRaw.filter((item): item is TestFramework => isTestFramework(item)),
+  );
+  const projects: TestProjectView[] = [];
+  if (Array.isArray(r.projects)) {
+    for (const item of r.projects) {
+      const project = toTestProjectView(item, null);
+      if (project) projects.push(project);
+    }
+  }
+  return {
+    supportedFrameworks: TEST_FRAMEWORKS.filter((framework) => supportedSet.has(framework)),
+    projects,
+  };
+}
+
+/** One wire or view test run -> view model (defensive across optional fields). */
+export function toTestRunView(raw: unknown): TestRunView | null {
+  if (typeof raw !== 'object' || raw === null) return null;
+  const r = raw as Record<string, unknown>;
+  const id = readString(r.id) ?? readString(r.run_id);
+  if (id === null || id === '') return null;
+  const framework = readTestFramework(r.framework) ?? 'dotnet';
+  const passed = readNumberOrNull(r.totals_passed) ?? readNumberOrNull(r.passed) ?? 0;
+  const failed = readNumberOrNull(r.totals_failed) ?? readNumberOrNull(r.failed) ?? 0;
+  const skipped = readNumberOrNull(r.totals_skipped) ?? readNumberOrNull(r.skipped) ?? 0;
+  const total = Math.max(readNumberOrNull(r.totals_total) ?? readNumberOrNull(r.total) ?? 0, passed + failed + skipped);
+  return {
+    id,
+    sessionId: readString(r.session_id) ?? '',
+    workspaceId: readString(r.workspace_id) ?? '',
+    framework,
+    target: readString(r.target) ?? readString(r.project_target),
+    status: readTestRunStatus(r.status),
+    passed,
+    failed,
+    skipped,
+    total,
+    completed: passed + failed + skipped,
+    startedAt: readString(r.started_at) ?? '',
+    finishedAt: readString(r.finished_at),
+    durationMs: readNumberOrNull(r.duration_ms),
+    errorCode: readString(r.error_code),
+    errorMessage: readString(r.error_message),
+  };
+}
+
+/** One wire test result -> view model (accepts both JSON names and raw column names). */
+export function toTestResultView(
+  raw: unknown,
+  fallbackFramework: TestFramework = 'dotnet',
+): TestResultView | null {
+  if (typeof raw !== 'object' || raw === null) return null;
+  const r = raw as Record<string, unknown>;
+  const outcome = readTestOutcome(r.status ?? r.outcome);
+  const testKey = readString(r.test_key) ?? readString(r.id);
+  const name =
+    readString(r.name) ?? readString(r.test_name) ?? readString(r.full_name) ?? testKey;
+  if (outcome === null || name === null || name === '') return null;
+  const id = readString(r.id) ?? testKey ?? name;
+  const locationFile = readString(r.location_file) ?? readString(r.failure_file);
+  const locationLine = readNumberOrNull(r.location_line) ?? readNumberOrNull(r.failure_line);
+  const stackTrace = readString(r.stack_trace);
+  return {
+    id,
+    runId: readString(r.run_id) ?? '',
+    testKey: testKey ?? id,
+    name,
+    framework: readTestFramework(r.framework) ?? fallbackFramework,
+    outcome,
+    durationMs: readNumberOrNull(r.duration_ms),
+    failureMessage: readString(r.failure_message),
+    locationFile,
+    locationLine,
+    stackTrace: stackTrace && stackTrace.trim() !== '' ? stackTrace : null,
+    remainingSteps: readStringArray(r.remaining_steps ?? r.remaining_steps_json),
+    screenshotPath: readString(r.screenshot_path) ?? readString(r.screenshot_ref),
+    outputExcerpt: readString(r.output_excerpt) ?? readString(r.output_tail),
+    skipReason: readString(r.skip_reason),
+  };
+}
+
+export interface TestRunDetailView {
+  run: TestRunView;
+  results: TestResultView[];
+}
+
+/** `tests.get` (or `{ run, results }`) -> view model with failed tests first. */
+export function toTestRunDetailView(raw: unknown): TestRunDetailView | null {
+  if (typeof raw !== 'object' || raw === null) return null;
+  const outer = raw as Record<string, unknown>;
+  const runRaw =
+    typeof outer.run === 'object' && outer.run !== null ? (outer.run as Record<string, unknown>) : outer;
+  const run = toTestRunView(runRaw);
+  if (!run) return null;
+  const resultList = Array.isArray(outer.results) ? outer.results : [];
+  const results: TestResultView[] = [];
+  for (const item of resultList) {
+    const result = toTestResultView(item, run.framework);
+    if (result) results.push(result);
+  }
+  return { run, results: sortTestResults(results) };
+}
+
+/** `tests.results` page -> view models (server order preserved: failed, skipped, passed). */
+export function toTestResultListView(raw: unknown): { items: TestResultView[]; nextCursor: string | null } {
+  if (typeof raw !== 'object' || raw === null) return { items: [], nextCursor: null };
+  const r = raw as Record<string, unknown>;
+  const list = Array.isArray(r.items) ? r.items : [];
+  const items: TestResultView[] = [];
+  for (const item of list) {
+    const result = toTestResultView(item);
+    if (result) items.push(result);
+  }
+  return { items, nextCursor: readString(r.next_cursor) };
+}
+
+/** `tests.history` result -> run views (newest first as sent by the core). */
+export function toTestHistoryView(raw: unknown): TestRunView[] {
+  const list = Array.isArray(raw)
+    ? raw
+    : typeof raw === 'object' && raw !== null
+      ? (() => {
+          const r = raw as Record<string, unknown>;
+          if (Array.isArray(r.runs)) return r.runs;
+          if (Array.isArray(r.items)) return r.items;
+          return [];
+        })()
+      : [];
+  const runs: TestRunView[] = [];
+  for (const item of list) {
+    const run = toTestRunView(item);
+    if (run) runs.push(run);
+  }
+  return runs;
+}
+
+/**
+ * Reads the run record returned by `tests.run` / `tests.cancel`, accepting
+ * either the bare run or a `{ run }` envelope (BE additive tolerance).
+ */
+export function readTestRunFromResult(result: unknown): TestRunView | null {
+  if (typeof result !== 'object' || result === null) return null;
+  const r = result as Record<string, unknown>;
+  if (typeof r.run === 'object' && r.run !== null) return toTestRunView(r.run);
+  return toTestRunView(r);
+}
+
+/** Normalizes `tests.run`/`tests.cancel`/`tests.get` results to the wire run for the store. */
+export function readTestRunWire(result: unknown): Record<string, unknown> | null {
+  if (typeof result !== 'object' || result === null) return null;
+  const r = result as Record<string, unknown>;
+  if (typeof r.run === 'object' && r.run !== null && typeof (r.run as Record<string, unknown>).id === 'string') {
+    return r.run as Record<string, unknown>;
+  }
+  if (typeof r.id === 'string') return r;
+  return null;
+}
+
+/**
+ * Honest state copy for a non-completed test run (cancelled / build_failed /
+ * runner_missing / unsupported / crashed / interrupted / failed).
+ */
+export function testRunStateMessage(run: TestRunView): string | null {
+  switch (run.status) {
+    case 'build_failed':
+      return run.errorMessage && run.errorMessage.trim() !== ''
+        ? run.errorMessage
+        : TESTS_BUILD_FAILED_GENERIC;
+    case 'runner_missing':
+      return errorMessage({ code: run.errorCode ?? 'RUNNER_MISSING' });
+    case 'unsupported':
+      return run.errorCode ? errorMessage({ code: run.errorCode }) : TESTS_UNSUPPORTED_RUNNER;
+    case 'crashed':
+      return testCrashedMessage(run.completed);
+    case 'cancelled':
+      return testCancelledMessage(run.completed);
+    case 'failed':
+      return run.errorCode ? errorMessage({ code: run.errorCode }) : TESTS_RUN_FAILED_GENERIC;
+    default:
+      return null;
+  }
+}
+
+/** Unsupported-project copy for E-30 (backlog #13/#15 fixed set line). */
+export function testUnsupportedProjectMessage(): string {
+  return TESTS_UNSUPPORTED_PROJECT;
+}
+
+export function testResultFilterLabel(filter: TestResultFilter): string {
+  if (filter === 'failed') return TESTS_FILTER_FAILED;
+  if (filter === 'skipped') return TESTS_FILTER_SKIPPED;
+  return TESTS_FILTER_ALL;
 }

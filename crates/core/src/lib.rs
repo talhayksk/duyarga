@@ -14,7 +14,9 @@ pub mod mapping;
 pub mod report_cmd;
 pub mod scan_cmd;
 pub mod settings;
+pub mod tests_cmd;
 
 pub use engine::{AiRuntime, Engine, EngineConfig};
 pub use active_cmd::ActiveRuntime;
 pub use kb_cmd::AutoTickOutcome;
+pub use tests_cmd::TestRuntime;

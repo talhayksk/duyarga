@@ -6,6 +6,8 @@ import type {
   ActiveUpdatedEvent,
   ScanProgressEvent,
   ScanUpdatedEvent,
+  TestsProgressEvent,
+  TestsUpdatedEvent,
   Transport,
 } from '../ipc/contract';
 import { EVENTS } from '../ipc/contract';
@@ -16,6 +18,7 @@ import { resetAppStore, useAppStore } from '../state/appStore';
 import { resetKbStore, useKbStore } from '../state/kbStore';
 import { resetFixFlowStore } from '../state/fixFlowStore';
 import { resetActiveStore, useActiveStore } from '../state/activeStore';
+import { resetTestsStore, useTestsStore } from '../state/testsStore';
 import { toKbUpdatedEvent } from '../ipc/adapters';
 import { IpcContext, useIpc, type IpcContextValue } from './ipcContext';
 import { errorMessage, useShellData } from './queries';
@@ -37,6 +40,8 @@ import { ScanRunningScreen } from '../screens/security/ScanRunningScreen';
 import { ScanSummaryScreen } from '../screens/security/ScanSummaryScreen';
 import { FindingReportScreen } from '../screens/security/FindingReportScreen';
 import { EvidenceReportScreen } from '../screens/reports/EvidenceReportScreen';
+import { TestsScreen } from '../screens/tests/TestsScreen';
+import { TestDetailScreen } from '../screens/tests/TestDetailScreen';
 import styles from '../screens/screens.module.css';
 
 /** Forwards core events into the flow store and refreshes affected queries. */
@@ -104,6 +109,18 @@ function EventBridge() {
       void queryClient.invalidateQueries({ queryKey: ['finding'] });
       void queryClient.invalidateQueries({ queryKey: ['report-preview'] });
     });
+    // Round 7 (#13/#15): live test-run counters and terminal status.
+    const offTestsProgress = client.on(EVENTS.testsProgress, (payload) => {
+      useTestsStore.getState().applyProgress(payload as TestsProgressEvent);
+    });
+    const offTestsUpdated = client.on(EVENTS.testsUpdated, (payload) => {
+      const event = payload as TestsUpdatedEvent;
+      useTestsStore.getState().applyUpdated(event);
+      void queryClient.invalidateQueries({ queryKey: ['test-run', event.run_id] });
+      void queryClient.invalidateQueries({ queryKey: ['test-run'] });
+      void queryClient.invalidateQueries({ queryKey: ['tests-history'] });
+      void queryClient.invalidateQueries({ queryKey: ['report-preview'] });
+    });
     return () => {
       offProgress();
       offUpdated();
@@ -112,6 +129,8 @@ function EventBridge() {
       offAi();
       offActiveProgress();
       offActiveUpdated();
+      offTestsProgress();
+      offTestsUpdated();
     };
   }, [client, queryClient]);
 
@@ -194,6 +213,8 @@ function AppRoutes() {
             path="/security/active/result/:runId"
             element={<ActiveRunResultScreen shell={shell} />}
           />
+          <Route path="/tests" element={<TestsScreen shell={shell} />} />
+          <Route path="/tests/runs/:runId" element={<TestDetailScreen shell={shell} />} />
           <Route path="/security/running" element={<ScanRunningScreen shell={shell} />} />
           <Route path="/security/summary" element={<ScanSummaryScreen shell={shell} />} />
           <Route path="/security/report" element={<FindingReportScreen shell={shell} />} />
@@ -230,6 +251,7 @@ export function App({ transport, native }: AppProps = {}) {
     resetKbStore();
     resetFixFlowStore();
     resetActiveStore();
+    resetTestsStore();
     if (transport) {
       return {
         client: new IpcClient(transport),

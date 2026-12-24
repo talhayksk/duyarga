@@ -339,7 +339,12 @@ describe('mock active-test ring (#11/#12)', () => {
     });
     const res = await call(mock, 'runtime.stopAll', {});
     if ('error' in res) throw new Error(res.error.code);
-    expect(res.result).toEqual({ cancelled_scan_ids: [], stopped_active_run_ids: [runId] });
+    // Round 7 (#13/#15): runtime.stopAll also reports cancelled_test_run_ids (empty here).
+    expect(res.result).toEqual({
+      cancelled_scan_ids: [],
+      stopped_active_run_ids: [runId],
+      cancelled_test_run_ids: [],
+    });
     const got = await call(mock, 'run.get', { run_id: runId });
     if ('error' in got) throw new Error(got.error.code);
     expect((got.result as { run: { status: string; stop_reason?: string } }).run).toMatchObject({

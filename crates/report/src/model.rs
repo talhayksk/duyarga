@@ -14,7 +14,7 @@ use duyarga_contract::vocab::{FindingStatus, Origin, ReportFormat, Severity};
 use duyarga_store::repos::reports::SessionReportData;
 use duyarga_store::rows::{
     ActiveEvidenceViewRow, ActiveRunRow, AiCallRow, ApprovalRow, AuthorizationRow, DecisionRow,
-    FindingRow, ScanRow, UpdateRunRow,
+    FindingRow, ScanRow, TestResultRow, TestRunRow, UpdateRunRow,
 };
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -25,12 +25,12 @@ pub const SECTION_FINDINGS: &str = "findings_decisions";
 pub const SECTION_APPROVALS: &str = "approvals_changes";
 pub const SECTION_RESCANS: &str = "rescans";
 pub const SECTION_ACTIVE_TEST: &str = "active_test";
+pub const SECTION_TEST_RESULTS: &str = "test_results";
 
-/// Sections whose data sources arrive with later modules (#13+); they are
+/// Sections whose data sources arrive with later modules (#14/#17+); they are
 /// omitted until the session actually has such records.
 pub const FUTURE_SECTIONS: &[(&str, &str)] = &[
     ("package_updates", "Paket güncellemeleri"),
-    ("test_results", "Test sonuçları"),
     ("git_ci", "Git/CI eylemleri"),
     ("d_events", "D olay özeti"),
 ];
@@ -1122,6 +1122,156 @@ fn authorization_item(auth: &AuthorizationRow) -> ReportItem {
     }
 }
 
+fn test_framework_label(framework: &str) -> &str {
+    match framework {
+        "dotnet" => ".NET/C#",
+        "angular" => "Angular/TypeScript",
+        other => other,
+    }
+}
+
+fn test_run_status_label(status: &str) -> &str {
+    match status {
+        "running" => "sürüyor",
+        "completed" => "tamamlandı",
+        "failed" => "başarısız",
+        "cancelled" => "iptal edildi",
+        "build_failed" => "derleme başarısız",
+        "runner_missing" => "koşucu yok",
+        "unsupported" => "desteklenmiyor",
+        "crashed" => "koşucu kapandı",
+        other => other,
+    }
+}
+
+fn truncate_report_text(text: &str, max_chars: usize) -> String {
+    if text.chars().count() <= max_chars {
+        return text.to_string();
+    }
+    let mut out: String = text.chars().take(max_chars.saturating_sub(1)).collect();
+    out.push('…');
+    out
+}
+
+/// "Test sonuçları" section (#13/#15): present only when the session has test
+/// runs. Lists every run (framework, status, passed/failed/skipped/total,
+/// duration, finish time, error), every failed test (name, message, file:line
+/// location) and a note listing skipped tests ("Atlanan testler geçti sayılmaz").
+/// All text passes through `clean` (masking); ordering is deterministic
+/// (runs `started_at, id`; results in the stored result order).
+fn test_results_section(data: &SessionReportData) -> Option<ReportSection> {
+    if data.test_runs.is_empty() {
+        return None;
+    }
+    let mut items: Vec<ReportItem> = Vec::new();
+    let mut tables: Vec<ReportTable> = Vec::new();
+    let mut runs: Vec<&TestRunRow> = data.test_runs.iter().collect();
+    runs.sort_by(|a, b| a.started_at.cmp(&b.started_at).then_with(|| a.id.cmp(&b.id)));
+    let run_rows: Vec<Vec<String>> = runs
+        .iter()
+        .map(|r| {
+            let error = match (&r.error_code, &r.error_message) {
+                (Some(code), Some(msg)) => format!("{code}: {}", truncate_report_text(&clean(msg), 400)),
+                (Some(code), None) => code.clone(),
+                (None, Some(msg)) => truncate_report_text(&clean(msg), 400),
+                (None, None) => "—".to_string(),
+            };
+            vec![
+                clean(&r.id),
+                test_framework_label(&r.framework).to_string(),
+                opt_clean(r.target.as_deref(), "—"),
+                test_run_status_label(&r.status).to_string(),
+                r.totals_passed.to_string(),
+                r.totals_failed.to_string(),
+                r.totals_skipped.to_string(),
+                r.totals_total.to_string(),
+                r.duration_ms
+                    .map(|d| format!("{d} ms"))
+                    .unwrap_or_else(|| "—".to_string()),
+                clean(&r.started_at),
+                opt_clean(r.finished_at.as_deref(), "—"),
+                error,
+            ]
+        })
+        .collect();
+    if let Some(t) = table(
+        "Test çalıştırmaları",
+        &[
+            "Çalıştırma",
+            "Çerçeve",
+            "Hedef",
+            "Durum",
+            "Geçti",
+            "Kaldı",
+            "Atlandı",
+            "Toplam",
+            "Süre",
+            "Başlangıç",
+            "Bitiş",
+            "Hata",
+        ],
+        run_rows,
+    ) {
+        tables.push(t);
+    }
+    let failed_rows: Vec<Vec<String>> = data
+        .test_results
+        .iter()
+        .filter(|r| r.status == "failed")
+        .map(|r| {
+            let location = match (&r.location_file, r.location_line) {
+                (Some(file), Some(line)) => format!("{}:{line}", clean(file)),
+                (Some(file), None) => clean(file),
+                _ => "—".to_string(),
+            };
+            let message = match r.failure_message.as_deref().map(str::trim).filter(|m| !m.is_empty()) {
+                Some(message) => truncate_report_text(&clean(message), 400),
+                None => "—".to_string(),
+            };
+            vec![
+                clean(&r.run_id),
+                clean(&r.name),
+                message,
+                location,
+            ]
+        })
+        .collect();
+    if let Some(t) = table(
+        "Başarısız testler",
+        &["Çalıştırma", "Test", "Hata mesajı", "Konum"],
+        failed_rows,
+    ) {
+        tables.push(t);
+    }
+    let skipped: Vec<&TestResultRow> = data.test_results.iter().filter(|r| r.status == "skipped").collect();
+    if !skipped.is_empty() {
+        let names = skipped
+            .iter()
+            .take(50)
+            .map(|r| clean(&r.name))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let mut body = names;
+        if skipped.len() > 50 {
+            body.push_str(&format!("\n… ({} test daha)", skipped.len() - 50));
+        }
+        items.push(ReportItem {
+            title: "Atlanan testler".to_string(),
+            fields: vec![
+                field("Atlanan test sayısı", skipped.len().to_string()),
+                field("Not", "Atlanan testler geçti sayılmaz."),
+            ],
+            body: if body.is_empty() { None } else { Some(body) },
+        });
+    }
+    Some(ReportSection {
+        key: SECTION_TEST_RESULTS.to_string(),
+        title: "Test sonuçları".to_string(),
+        items,
+        tables,
+    })
+}
+
 /// Builds the single report content model for one session.
 pub fn build_content(
     data: &SessionReportData,
@@ -1135,12 +1285,13 @@ pub fn build_content(
     sections.push(summary_section(data, generated_at, &counts));
     included.push(SECTION_SUMMARY.to_string());
 
-    let candidates: [(&str, Option<ReportSection>); 5] = [
+    let candidates: [(&str, Option<ReportSection>); 6] = [
         (SECTION_KB_VERSIONS, kb_versions_section(data)),
         (SECTION_FINDINGS, findings_section(data)),
         (SECTION_APPROVALS, approvals_section(data)),
         (SECTION_RESCANS, rescans_section(data)),
         (SECTION_ACTIVE_TEST, active_test_section(data)),
+        (SECTION_TEST_RESULTS, test_results_section(data)),
     ];
     for (key, section) in candidates {
         match section {

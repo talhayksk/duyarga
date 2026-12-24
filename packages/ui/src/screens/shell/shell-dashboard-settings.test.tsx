@@ -27,15 +27,16 @@ describe('E-04 shell', () => {
     expect(screen.getByRole('main')).toBeInTheDocument();
     expect(screen.getByRole('link', { name: 'İçeriğe geç' })).toBeInTheDocument();
 
-    // Navigation: four enabled routes (Panel, Güvenlik, Kanıt Raporu, Ayarlar), three disabled with "yakında"
+    // Navigation: five enabled routes (Panel, Güvenlik, Testler, Kanıt Raporu, Ayarlar), two disabled with "yakında"
     const nav = screen.getByRole('navigation', { name: 'Ana gezinme' });
     const panelLink = within(nav).getByRole('link', { name: 'Panel' });
     expect(panelLink).toHaveAttribute('aria-current', 'page');
     expect(within(nav).getByRole('link', { name: 'Güvenlik' })).toBeInTheDocument();
+    expect(within(nav).getByRole('link', { name: 'Testler' })).toBeInTheDocument();
     expect(within(nav).getByRole('link', { name: 'Kanıt Raporu' })).toBeInTheDocument();
     expect(within(nav).getByRole('link', { name: 'Ayarlar' })).toBeInTheDocument();
 
-    for (const label of ['Testler', 'Git/CI', 'İzleme']) {
+    for (const label of ['Git/CI', 'İzleme']) {
       const disabled = within(nav).getByText(label).closest('[aria-disabled="true"]');
       expect(disabled, label).not.toBeNull();
       expect(disabled!.textContent).toContain('yakında');

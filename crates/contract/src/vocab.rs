@@ -217,6 +217,54 @@ string_enum!(ActiveRunStatus {
     Failed => "failed",
 });
 
+// ---------------------------------------------------------------------------
+// #13/#15 existing-test execution vocabularies (no AI generation in this round)
+// ---------------------------------------------------------------------------
+
+// Language/framework family of a test run (`test_runs.framework`). Angular e2e
+// (#17) will add its own value in a later migration.
+string_enum!(TestFramework {
+    Dotnet => "dotnet",
+    Angular => "angular",
+});
+
+// Lifecycle of one test run (`test_runs.status`).
+//   running        – child process / sidecar is executing
+//   completed      – tests executed and results were parsed (individual tests may have failed)
+//   failed         – the run could not complete (timeout, runner error, non-zero exit without results)
+//   cancelled      – the user stopped it (tests.cancel / runtime.stopAll)
+//   build_failed   – the test project failed to build/compile before any test ran
+//   runner_missing – dotnet / node / runner.js / npm dependencies are missing
+//   unsupported    – the project uses an unsupported runner (e.g. Karma)
+//   crashed        – the sidecar or runner process died unexpectedly (or the app restarted)
+string_enum!(TestRunStatus {
+    Running => "running",
+    Completed => "completed",
+    Failed => "failed",
+    Cancelled => "cancelled",
+    BuildFailed => "build_failed",
+    RunnerMissing => "runner_missing",
+    Unsupported => "unsupported",
+    Crashed => "crashed",
+});
+
+// Single outcome of one test (`test_results.status`): skipped is always separate and never counted as passed.
+string_enum!(TestOutcome {
+    Passed => "passed",
+    Failed => "failed",
+    Skipped => "skipped",
+});
+
+// Test runner / framework detected for a project (`TestProjectInfo.runner`).
+string_enum!(TestRunner {
+    Xunit => "xunit",
+    Nunit => "nunit",
+    Mstest => "mstest",
+    Vitest => "vitest",
+    Karma => "karma",
+    Other => "other",
+});
+
 impl AiProvider {
     pub fn display_name(self) -> &'static str {
         match self {

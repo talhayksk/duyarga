@@ -4,4 +4,8 @@ export type RuntimeStopAllResult = { cancelled_scan_ids: Array<string>,
 /**
  * Active test runs that were stopped by this call (#11).
  */
-stopped_active_run_ids: Array<string>, };
+stopped_active_run_ids: Array<string>, 
+/**
+ * Test runs that were cancelled by this call (#13/#15).
+ */
+cancelled_test_run_ids: Array<string>, };

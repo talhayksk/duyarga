@@ -11,7 +11,7 @@ export const ACTIVE_STATEMENT_VERSION = 'duyarga-active-terms-v1';
 
 // Event names emitted by the core on the Tauri event channel `duyarga://event`
 // as { name, payload }; payload types are ScanProgressEvent / ScanUpdatedEvent / FindingsUpdatedEvent / KbUpdatedEvent /
-// AiUpdatedEvent / FixUpdatedEvent / ActiveProgressEvent / ActiveUpdatedEvent.
+// AiUpdatedEvent / FixUpdatedEvent / ActiveProgressEvent / ActiveUpdatedEvent / TestsProgressEvent / TestsUpdatedEvent.
 export const EVENT_NAMES = {
   scanProgress: 'evt.scan.progress',
   scanUpdated: 'evt.scan.updated',
@@ -21,6 +21,8 @@ export const EVENT_NAMES = {
   fixUpdated: 'evt.fix.updated',
   activeProgress: 'evt.active.progress',
   activeUpdated: 'evt.active.updated',
+  testsProgress: 'evt.tests.progress',
+  testsUpdated: 'evt.tests.updated',
 } as const;
 
 // Tauri command + event channel names used by the desktop shell (crates/app).
@@ -173,6 +175,26 @@ export type { SettingsSetParams } from './SettingsSetParams';
 export type { SettingsSetResult } from './SettingsSetResult';
 export type { Severity } from './Severity';
 export type { SkippedFile } from './SkippedFile';
+export type { TestDiscoveryResult } from './TestDiscoveryResult';
+export type { TestFramework } from './TestFramework';
+export type { TestHistoryResult } from './TestHistoryResult';
+export type { TestOutcome } from './TestOutcome';
+export type { TestProjectInfo } from './TestProjectInfo';
+export type { TestResultItem } from './TestResultItem';
+export type { TestResultsResult } from './TestResultsResult';
+export type { TestRun } from './TestRun';
+export type { TestRunCancelResult } from './TestRunCancelResult';
+export type { TestRunDetail } from './TestRunDetail';
+export type { TestRunner } from './TestRunner';
+export type { TestRunStatus } from './TestRunStatus';
+export type { TestsDiscoverParams } from './TestsDiscoverParams';
+export type { TestsHistoryParams } from './TestsHistoryParams';
+export type { TestsProgressEvent } from './TestsProgressEvent';
+export type { TestsResultsFilter } from './TestsResultsFilter';
+export type { TestsResultsParams } from './TestsResultsParams';
+export type { TestsRunIdParams } from './TestsRunIdParams';
+export type { TestsRunParams } from './TestsRunParams';
+export type { TestsUpdatedEvent } from './TestsUpdatedEvent';
 export type { UnsupportedGroup } from './UnsupportedGroup';
 export type { UpdateRunItem } from './UpdateRunItem';
 export type { UserEditBase } from './UserEditBase';

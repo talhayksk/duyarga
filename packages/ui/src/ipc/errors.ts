@@ -131,6 +131,43 @@ const MESSAGES: Record<string, string> = {
   ACTIVE_STOPPED: 'Çalıştırma durduruldu; sonrasında yeni istek gönderilmedi.',
   ACTIVE_NETWORK:
     'İnternet bağlantısı yok; aktif test başlatılamadı. Bağlantınızı kontrol edip yeniden deneyin.',
+  /* --- round 7 (#13/#15 existing tests) codes from crates/contract ErrorCode --- */
+  TEST_FRAMEWORK_UNSUPPORTED:
+    'Proje .NET/C# veya Angular/TypeScript değil ya da test çerçevesi desteklenmiyor. Desteklenen ilk set: .NET/C# + Angular/TypeScript.',
+  DOTNET_SDK_NOT_FOUND:
+    'Test koşucusu çalıştırılamadı: .NET SDK bulunamadı veya test çerçevesi projede yok. Testler çalıştırılmadı.',
+  KARMA_UNSUPPORTED:
+    'Test çerçevesi çalıştırılamadı: Karma bu sürümde desteklenmiyor. Desteklenen ilk set: .NET/C# + Angular/TypeScript.',
+  UNSUPPORTED_RUNNER:
+    'Test çerçevesi çalıştırılamadı: bu Angular test yapılandırması desteklenmiyor (yalnız Vitest desteklenir). Desteklenen ilk set: .NET/C# + Angular/TypeScript.',
+  NPM_DEPS_MISSING:
+    'Test çerçevesi çalıştırılamadı: bağımlılıklar kurulu değil (npm install gerekli). Testler çalıştırılmadı.',
+  RUNNER_MISSING:
+    'Test koşucusu çalıştırılamadı: Node.js veya test koşucusu bulunamadı. Testler çalıştırılmadı.',
+  NODE_NOT_FOUND:
+    'Test koşucusu çalıştırılamadı: Node.js bulunamadı. Testler çalıştırılmadı.',
+  NOT_ANGULAR: 'Bu proje bir Angular projesi değil; Angular testleri çalıştırılamadı.',
+  NO_TEST_TARGET:
+    'Angular projesinde test hedefi tanımlı değil. Testler çalıştırılamadı.',
+  BUILD_FAILED:
+    'Testler çalıştırılamadı: derleme hatası. Hataları düzeltip yeniden deneyin.',
+  RUNNER_CRASHED:
+    'Test çalıştırması yarıda kesildi (koşucu kapandı). Tamamlanan testler korundu.',
+  BROWSER_CRASH: 'Test tarayıcısı beklenmedik şekilde kapandı. Tamamlanan testler korundu.',
+  BROWSER_MISSING: 'Test tarayıcısı bulunamadı; testler çalıştırılamadı.',
+  TEST_TIMEOUT:
+    'Test çalıştırması zaman aşımına uğradı. Tamamlanan testler korundu; yeniden deneyin.',
+  TEST_RUN_NOT_FOUND: 'Test çalıştırması bulunamadı.',
+  TEST_RESULT_NOT_FOUND: 'Test sonucu bulunamadı.',
+  TEST_RUN_ALREADY_RUNNING:
+    'Zaten sürmekte olan bir test çalıştırması var. Önce onu iptal edin.',
+  /* test_runs.error_code reason codes (testkit) kept here for run-state copy */
+  NO_TEST_PROJECTS: 'Bu projede test projesi bulunamadı. Desteklenen ilk set: .NET/C# + Angular/TypeScript.',
+  TARGET_REQUIRED: 'Birden fazla test projesi var; hangisinin çalıştırılacağı belirtilmedi.',
+  TIMEOUT: 'Test çalıştırması zaman aşımına uğradı. Tamamlanan testler korundu; yeniden deneyin.',
+  RUNNER_ERROR: 'Test koşucusu beklenmeyen bir hata döndürdü. Testler çalıştırılamadı.',
+  SPAWN_FAILED: 'Test koşucusu başlatılamadı. Testler çalıştırılmadı.',
+  IO_ERROR: 'Test çalıştırması sırasında dosya okunamadı veya yazılamadı.',
 };
 
 const FALLBACK = 'Beklenmeyen bir hata oluştu. Yeniden deneyin.';

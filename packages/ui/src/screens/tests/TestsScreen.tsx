@@ -1,0 +1,759 @@
+/**
+ * E-30 — Testler ana ekranı (UX F6a, backlog #13/#15, AI'sız).
+ *
+ * Tabs **.NET** / **Angular**; discovery state from `tests.discover`; run with
+ * `tests.run`; live counters from `evt.tests.progress` via testsStore; [İptal]
+ * calls `tests.cancel`. Results: summary counts with skipped kept separate
+ * ("Atlanan testler geçti sayılmaz"), failed tests first, per-row status
+ * (geçti / kaldı / atlandı), failed rows show message + location; opening a
+ * row goes to E-33 (`/tests/runs/:runId?test=<key>`). Run-level non-completed
+ * states (build_failed, runner_missing, unsupported, crashed, cancelled, failed)
+ * use honest copy. "Test üret" is a disabled "yakında" placeholder this round
+ * (#14/#17 are later tickets); no AI call is made here.
+ */
+import { useEffect, useState } from 'react';
+import { useQueryClient } from '@tanstack/react-query';
+import { Tab, TabList, TabPanel, Tabs } from 'react-aria-components';
+import { useNavigate, useSearchParams } from 'react-router-dom';
+import type { TestFramework, TestOutcome, TestRun } from '../../ipc/contract';
+import type { ShellData } from '../../ipc/adapters';
+import {
+  errorCode,
+  errorMessage,
+  readTestRunWire,
+  testRunStateMessage,
+  testResultFilterLabel,
+} from '../../ipc/adapters';
+import { useIpc } from '../../app/ipcContext';
+import { TEST_HISTORY_LIMIT, useTestRunDetail, useTestsDiscovery, useTestsHistory } from '../../app/queries';
+import { formatDateTime, formatDuration } from '../../domain/format';
+import {
+  TESTS_BUILD_FAILED_GENERIC,
+  TESTS_BUILD_FAILED_TITLE,
+  TESTS_CANCELLING,
+  TESTS_CANCEL,
+  TESTS_ELAPSED_LABEL,
+  TESTS_FILTER_LABEL,
+  TESTS_FILTER_EMPTY,
+  TESTS_FRAMEWORK_UNSUPPORTED,
+  TESTS_GENERATE,
+  TESTS_GENERATE_SOON_NOTE,
+  TESTS_HISTORY_CURRENT,
+  TESTS_HISTORY_LABEL,
+  TESTS_INTRO,
+  TESTS_KARMA_UNSUPPORTED,
+  TESTS_LOADING,
+  TESTS_NO_TESTS,
+  TESTS_NOT_RUN_YET,
+  TESTS_PROGRESS_LABEL,
+  TESTS_RERUN,
+  TESTS_RETRY,
+  TESTS_RUN,
+  TESTS_RUN_FAILED_GENERIC,
+  TESTS_RUN_FAILED_TITLE,
+  TESTS_SCREEN_TITLE,
+  TESTS_SOON,
+  TESTS_STARTING,
+  TESTS_SUMMARY_NOTE,
+  TESTS_TABS_LABEL,
+  TESTS_UNSUPPORTED_PROJECT,
+  TESTS_UNSUPPORTED_RUNNER,
+  TEST_FRAMEWORKS,
+  TEST_FRAMEWORK_TABS,
+  filterTestResults,
+  formatTestDuration,
+  formatTestLocation,
+  isTestRunRunning,
+  testFailureSummary,
+  testFrameworkEmptyMessage,
+  testHistoryOptionLabel,
+  testOutcomeLabel,
+  testRunDurationLabel,
+  testRunElapsedMs,
+  testRunStatusLabel,
+  testRunViewToWire,
+  testRunningLine,
+  testSummaryLine,
+  type TestResultFilter,
+  type TestResultView,
+  type TestRunView,
+} from '../../domain/tests';
+import { useTestsStore } from '../../state/testsStore';
+import { Button } from '../../components/Button';
+import { cx } from '../../components/cx';
+import { EmptyState, ErrorBox } from '../../components/Feedback';
+import { ScreenTitle } from '../../components/ScreenTitle';
+import styles from '../screens.module.css';
+
+function outcomeClass(outcome: TestOutcome): string | undefined {
+  if (outcome === 'failed') return styles.testStatusFailed;
+  if (outcome === 'skipped') return styles.testStatusSkipped;
+  return styles.testStatusPassed;
+}
+
+function defaultFramework(supported: readonly TestFramework[], requested: TestFramework | null): TestFramework {
+  if (requested !== null) return requested;
+  if (supported.includes('dotnet')) return 'dotnet';
+  if (supported.includes('angular')) return 'angular';
+  return 'dotnet';
+}
+
+export function TestsScreen({ shell }: { shell: ShellData }) {
+  const { client } = useIpc();
+  const navigate = useNavigate();
+  const queryClient = useQueryClient();
+  const [searchParams, setSearchParams] = useSearchParams();
+
+  const discoveryQuery = useTestsDiscovery();
+  const discovery = discoveryQuery.data ?? null;
+
+  const rawFramework = searchParams.get('framework');
+  const requestedFramework: TestFramework | null =
+    rawFramework === 'angular' ? 'angular' : rawFramework === 'dotnet' ? 'dotnet' : null;
+  const framework = defaultFramework(discovery?.supportedFrameworks ?? [], requestedFramework);
+
+  const frameworkProject = discovery?.projects.find((project) => project.framework === framework) ?? null;
+  const frameworkSupported = discovery?.supportedFrameworks.includes(framework) ?? false;
+  const unsupportedWorkspace =
+    shell.activeWorkspace?.kind === 'unsupported' ||
+    (discovery !== null && discovery.supportedFrameworks.length === 0 && discovery.projects.length === 0);
+  const projectSupported = frameworkProject !== null && frameworkProject.supported;
+  const zeroTests = frameworkProject !== null && frameworkProject.testCount === 0;
+  const projectReady = frameworkSupported && projectSupported && !zeroTests;
+
+  const historyEnabled = discovery !== null && !unsupportedWorkspace && frameworkSupported && frameworkProject !== null;
+  const historyQuery = useTestsHistory(framework, { enabled: historyEnabled, limit: TEST_HISTORY_LIMIT });
+  const historyList = historyQuery.data ?? [];
+
+  const trackedRun = useTestsStore((s) => s.run);
+  const trackedForFramework = trackedRun && trackedRun.framework === framework ? trackedRun : null;
+  const trackedRunningView = trackedForFramework && isTestRunRunning(trackedForFramework.status)
+    ? (() => {
+        const view = trackedForFramework;
+        return {
+          run: view,
+          view: {
+            passed: view.totals_passed,
+            failed: view.totals_failed,
+            skipped: view.totals_skipped,
+            completed: view.totals_passed + view.totals_failed + view.totals_skipped,
+            total: Math.max(
+              view.totals_total,
+              view.totals_passed + view.totals_failed + view.totals_skipped,
+            ),
+            startedAt: view.started_at,
+          },
+        };
+      })()
+    : null;
+
+  const runParam = searchParams.get('run');
+  const latestHistoryRun = historyList[0] ?? null;
+  const effectiveRunId = trackedRunningView
+    ? trackedRunningView.run.id
+    : (runParam ?? latestHistoryRun?.id ?? null);
+  const detailQuery = useTestRunDetail(effectiveRunId);
+
+  // A running run reported by history (reload recovery on /tests) is adopted.
+  useEffect(() => {
+    if (!historyEnabled) return;
+    const runningRow = historyList.find((item) => isTestRunRunning(item.status));
+    if (!runningRow) return;
+    const stored = useTestsStore.getState().run;
+    if (!stored || stored.id !== runningRow.id) {
+      useTestsStore.getState().adoptRun(testRunViewToWire(runningRow));
+    }
+  }, [historyEnabled, historyList]);
+
+  // Hydrate the tracked run from `tests.get` (merge keeps live counters).
+  useEffect(() => {
+    if (!detailQuery.data) return;
+    useTestsStore.getState().adoptRun(testRunViewToWire(detailQuery.data.run));
+  }, [detailQuery.data]);
+
+  const [starting, setStarting] = useState(false);
+  const [startError, setStartError] = useState<string | null>(null);
+  const [cancelling, setCancelling] = useState(false);
+  const [cancelError, setCancelError] = useState<string | null>(null);
+  const [filter, setFilter] = useState<TestResultFilter>('all');
+  const [nowMs, setNowMs] = useState(() => Date.now());
+
+  useEffect(() => {
+    if (!trackedRunningView) return;
+    const timer = setInterval(() => setNowMs(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, [trackedRunningView]);
+
+  if (discoveryQuery.isPending) {
+    return (
+      <div className={styles.page}>
+        <ScreenTitle>{TESTS_SCREEN_TITLE}</ScreenTitle>
+        <p role="status">{TESTS_LOADING}</p>
+      </div>
+    );
+  }
+
+  if (discoveryQuery.isError) {
+    return (
+      <div className={styles.page}>
+        <ScreenTitle>{TESTS_SCREEN_TITLE}</ScreenTitle>
+        <ErrorBox
+          message={errorMessage(discoveryQuery.error)}
+          actionLabel={TESTS_RETRY}
+          onAction={() => void discoveryQuery.refetch()}
+        />
+      </div>
+    );
+  }
+
+  const anyRunning = trackedRun !== null && isTestRunRunning(trackedRun.status);
+  const canRun = projectReady && !anyRunning && !starting;
+
+  function handleTabChange(key: string | number) {
+    const next: TestFramework = key === 'angular' ? 'angular' : 'dotnet';
+    setFilter('all');
+    setStartError(null);
+    setCancelError(null);
+    setSearchParams({ framework: next }, { replace: true });
+  }
+
+  function selectRun(runId: string) {
+    setFilter('all');
+    setStartError(null);
+    setCancelError(null);
+    setSearchParams({ framework, run: runId }, { replace: false });
+  }
+
+  async function runTests() {
+    if (starting || !projectReady) return;
+    setStarting(true);
+    setStartError(null);
+    setCancelError(null);
+    setFilter('all');
+    try {
+      const result = await client.request('tests.run', { framework });
+      const wire = readTestRunWire(result);
+      if (wire) useTestsStore.getState().adoptRun(wire as unknown as TestRun);
+      const startedId = typeof wire?.id === 'string' ? wire.id : null;
+      setSearchParams(startedId ? { framework, run: startedId } : { framework }, { replace: true });
+      void queryClient.invalidateQueries({ queryKey: ['tests-history'] });
+      void queryClient.invalidateQueries({ queryKey: ['test-run'] });
+    } catch (error) {
+      setStartError(errorMessage(error));
+    } finally {
+      setStarting(false);
+    }
+  }
+
+  async function cancelRun(runId: string) {
+    if (cancelling) return;
+    setCancelling(true);
+    setCancelError(null);
+    try {
+      const result = await client.request('tests.cancel', { run_id: runId });
+      // `tests.cancel` returns { run_id, cancelled, status }: reflect the terminal
+      // status on the tracked run immediately (the event bridge also applies it).
+      const current = useTestsStore.getState().run;
+      if (current && current.id === runId) {
+        useTestsStore.getState().adoptRun({
+          ...current,
+          status: result.status,
+          finished_at: current.finished_at ?? new Date().toISOString(),
+        });
+      }
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ['tests-history'] }),
+        queryClient.invalidateQueries({ queryKey: ['test-run', runId] }),
+      ]);
+    } catch (error) {
+      setCancelError(errorMessage(error));
+    } finally {
+      setCancelling(false);
+    }
+  }
+
+  function openResult(runId: string, testKey: string) {
+    navigate(`/tests/runs/${encodeURIComponent(runId)}?test=${encodeURIComponent(testKey)}`);
+  }
+
+  function renderRunningPanel(
+    running: NonNullable<typeof trackedRunningView>,
+  ) {
+    const { view } = running;
+    const percent = view.total > 0 ? Math.min(100, Math.round((view.completed / view.total) * 100)) : 0;
+    const elapsed = formatDuration(testRunElapsedMs({ startedAt: view.startedAt, finishedAt: null }, nowMs));
+    return (
+      <section className={styles.card} aria-labelledby="tests-running-title">
+        <h2 id="tests-running-title" className={styles.cardTitle}>
+          {TEST_FRAMEWORK_TABS[framework]} testleri çalışıyor
+        </h2>
+        <p role="status" className={styles.activeCounter} data-testid="test-running-line">
+          {testRunningLine(view)}
+        </p>
+        <div
+          role="progressbar"
+          aria-label={TESTS_PROGRESS_LABEL}
+          aria-valuemin={0}
+          aria-valuemax={Math.max(view.total, view.completed)}
+          aria-valuenow={view.completed}
+          aria-valuetext={testRunningLine(view)}
+          className={styles.progressTrack}
+        >
+          <div className={styles.progressFill} style={{ width: `${percent}%` }} aria-hidden="true" />
+        </div>
+        <p className={styles.small} data-testid="test-live-counters">
+          Geçti {view.passed} · Kaldı {view.failed} · Atlandı {view.skipped}
+        </p>
+        <p className={styles.small}>
+          {TESTS_ELAPSED_LABEL}: {elapsed}
+        </p>
+        {cancelError ? (
+          <ErrorBox
+            message={cancelError}
+            actionLabel={TESTS_RETRY}
+            onAction={() => void cancelRun(running.run.id)}
+          />
+        ) : null}
+        <div className={styles.activeStopArea}>
+          <Button
+            variant="danger"
+            className={styles.activeStopButton}
+            onClick={() => void cancelRun(running.run.id)}
+            disabled={cancelling}
+            aria-keyshortcuts="Control+Shift+X Meta+Shift+X"
+            data-testid="test-cancel-button"
+          >
+            {cancelling ? TESTS_CANCELLING : TESTS_CANCEL}
+          </Button>
+          <p className={styles.small}>
+            Klavye kısayolu: Ctrl+Shift+X (⌘⇧X) çalışan işleri durdurur. İptal tek işlemdir; onay
+            sormaz.
+          </p>
+        </div>
+      </section>
+    );
+  }
+
+  function renderHistorySelect(selectedId: string | null) {
+    if (historyList.length === 0) return null;
+    const missingSelected =
+      selectedId !== null && !historyList.some((item) => item.id === selectedId);
+    return (
+      <div className={styles.testHistoryRow}>
+        <label htmlFor="tests-history-select" className={styles.testHistoryLabel}>
+          {TESTS_HISTORY_LABEL}
+        </label>
+        <select
+          id="tests-history-select"
+          className={styles.cardSelect}
+          value={selectedId ?? ''}
+          onChange={(event) => selectRun(event.target.value)}
+          disabled={trackedRunningView !== null}
+        >
+          {missingSelected ? (
+            <option value={selectedId}>{TESTS_HISTORY_CURRENT}</option>
+          ) : null}
+          {historyList.map((item) => (
+            <option key={item.id} value={item.id}>
+              {testHistoryOptionLabel(item, formatDateTime(item.startedAt))}
+            </option>
+          ))}
+        </select>
+      </div>
+    );
+  }
+
+  function renderRunView(run: TestRunView, results: TestResultView[]) {
+    const stateMessage = testRunStateMessage(run);
+    const runFailed =
+      run.status === 'build_failed' ||
+      run.status === 'runner_missing' ||
+      run.status === 'unsupported' ||
+      run.status === 'failed';
+
+    if (runFailed) {
+      if (run.status === 'build_failed') {
+        return (
+          <div className={styles.stack}>
+            <ErrorBox
+              title={TESTS_BUILD_FAILED_TITLE}
+              message={TESTS_BUILD_FAILED_GENERIC}
+              actionLabel={canRun ? TESTS_RETRY : undefined}
+              onAction={canRun ? () => void runTests() : undefined}
+            >
+              {run.errorMessage ? (
+                <pre className={styles.testStackTrace} data-testid="test-build-output">
+                  {run.errorMessage}
+                </pre>
+              ) : null}
+            </ErrorBox>
+            {renderHistorySelect(run.id)}
+          </div>
+        );
+      }
+      return (
+        <div className={styles.stack}>
+          <ErrorBox
+            title={TESTS_RUN_FAILED_TITLE}
+            message={stateMessage ?? TESTS_RUN_FAILED_GENERIC}
+            actionLabel={canRun ? TESTS_RETRY : undefined}
+            onAction={canRun ? () => void runTests() : undefined}
+          />
+          {renderHistorySelect(run.id)}
+        </div>
+      );
+    }
+
+    const showResults =
+      results.length > 0 ||
+      run.status === 'completed' ||
+      run.status === 'cancelled' ||
+      run.status === 'crashed';
+    const filtered = filterTestResults(results, filter);
+    return (
+      <div className={styles.stack}>
+        <section className={styles.card} aria-labelledby="tests-result-title">
+          <h2 id="tests-result-title" className={styles.cardTitle}>
+            {TEST_FRAMEWORK_TABS[framework]} test sonuçları
+          </h2>
+          <p className={styles.small}>
+            {formatDateTime(run.startedAt)} • Durum: {testRunStatusLabel(run.status)} • Süre:{' '}
+            {testRunDurationLabel(run)}
+          </p>
+
+          {run.status !== 'completed' && stateMessage ? (
+            <p role="status" className={styles.noticeStatus} data-testid="test-run-state">
+              {stateMessage}
+            </p>
+          ) : null}
+
+          {showResults ? (
+            <>
+              <div data-testid="test-summary">
+                <p role="status" className={styles.testSummaryLine}>
+                  {testSummaryLine(run.passed, run.failed, run.skipped)}
+                </p>
+                <p className={styles.testSummaryNote}>{TESTS_SUMMARY_NOTE}</p>
+              </div>
+
+              {results.length === 0 ? (
+                <EmptyState>
+                  <p>{TESTS_NO_TESTS}</p>
+                </EmptyState>
+              ) : (
+                <>
+                  <div role="group" aria-label={TESTS_FILTER_LABEL} className={styles.testFilters}>
+                    {(['all', 'failed', 'skipped'] as const).map((option) => (
+                      <Button
+                        key={option}
+                        variant={filter === option ? 'primary' : 'secondary'}
+                        small
+                        aria-pressed={filter === option}
+                        onClick={() => setFilter(option)}
+                      >
+                        {testResultFilterLabel(option)}
+                      </Button>
+                    ))}
+                  </div>
+                  {filtered.length === 0 ? (
+                    <p className={styles.small}>{TESTS_FILTER_EMPTY}</p>
+                  ) : (
+                    <ul className={styles.testResultList} aria-label="Test sonuçları">
+                      {filtered.map((result) => {
+                        const failureSummary =
+                          result.outcome === 'failed' ? testFailureSummary(result.failureMessage) : null;
+                        const location =
+                          result.outcome === 'failed'
+                            ? formatTestLocation(result.locationFile, result.locationLine)
+                            : null;
+                        return (
+                          <li key={result.id} className={styles.testResultRow}>
+                            <button
+                              type="button"
+                              className={styles.testResultButton}
+                              onClick={() => openResult(run.id, result.testKey)}
+                            >
+                              <span className={styles.testResultName}>{result.name}</span>
+                              <span className={cx(styles.testStatus, outcomeClass(result.outcome))}>
+                                {testOutcomeLabel(result.outcome)}
+                              </span>
+                              <span className={styles.testDuration}>
+                                {formatTestDuration(result.durationMs)}
+                              </span>
+                            </button>
+                            {failureSummary ? (
+                              <p className={styles.testResultMessage}>{failureSummary}</p>
+                            ) : null}
+                            {location ? (
+                              <p className={styles.testResultLocation}>
+                                <code className={styles.inlineCode}>{location}</code>
+                              </p>
+                            ) : null}
+                            {result.outcome === 'skipped' && result.skipReason ? (
+                              <p className={styles.testResultMessage}>“{result.skipReason}”</p>
+                            ) : null}
+                          </li>
+                        );
+                      })}
+                    </ul>
+                  )}
+                </>
+              )}
+            </>
+          ) : null}
+
+          <div className={styles.consentActions}>
+            <Button
+              variant="primary"
+              onClick={() => void runTests()}
+              disabled={!canRun}
+              data-testid="tests-run-button"
+            >
+              {starting ? TESTS_STARTING : run.status === 'completed' || results.length > 0 ? TESTS_RERUN : TESTS_RUN}
+            </Button>
+            <Button variant="secondary" disabled title={TESTS_GENERATE_SOON_NOTE}>
+              {TESTS_GENERATE} <span className={styles.soonTag}>{TESTS_SOON}</span>
+            </Button>
+          </div>
+          <p className={styles.small}>{TESTS_GENERATE_SOON_NOTE}</p>
+        </section>
+        {renderHistorySelect(run.id)}
+      </div>
+    );
+  }
+
+  function renderFrameworkPanel() {
+    if (unsupportedWorkspace) {
+      return (
+        <EmptyState
+          actions={
+            <Button variant="primary" disabled data-testid="tests-run-button">
+              {TESTS_RUN}
+            </Button>
+          }
+        >
+          <p className={styles.lead}>{TESTS_UNSUPPORTED_PROJECT}</p>
+        </EmptyState>
+      );
+    }
+    if (frameworkProject === null) {
+      return (
+        <EmptyState
+          actions={
+            <Button variant="primary" disabled data-testid="tests-run-button">
+              {TESTS_RUN}
+            </Button>
+          }
+        >
+          <p className={styles.lead}>{testFrameworkEmptyMessage(framework)}</p>
+        </EmptyState>
+      );
+    }
+    if (!projectSupported) {
+      const message =
+        frameworkProject.reasonCode === 'KARMA_UNSUPPORTED'
+          ? TESTS_KARMA_UNSUPPORTED
+          : frameworkProject.reasonCode === 'UNSUPPORTED_RUNNER'
+            ? TESTS_UNSUPPORTED_RUNNER
+            : TESTS_FRAMEWORK_UNSUPPORTED;
+      return (
+        <EmptyState
+          actions={
+            <Button variant="primary" disabled data-testid="tests-run-button">
+              {TESTS_RUN}
+            </Button>
+          }
+        >
+          <p className={styles.lead}>{message}</p>
+        </EmptyState>
+      );
+    }
+    if (zeroTests) {
+      return (
+        <EmptyState
+          actions={
+            <Button variant="primary" disabled data-testid="tests-run-button">
+              {TESTS_RUN}
+            </Button>
+          }
+        >
+          <p className={styles.lead}>{TESTS_NO_TESTS}</p>
+        </EmptyState>
+      );
+    }
+
+    if (trackedRunningView) {
+      return (
+        <div className={styles.stack}>
+          {startError ? <ErrorBox message={startError} /> : null}
+          {renderRunningPanel(trackedRunningView)}
+        </div>
+      );
+    }
+
+    const detail = detailQuery.data ?? null;
+    const detailMatches = detail !== null && effectiveRunId !== null && detail.run.id === effectiveRunId;
+    const trackedTerminalView =
+      trackedForFramework && !isTestRunRunning(trackedForFramework.status)
+        ? {
+            id: trackedForFramework.id,
+            sessionId: trackedForFramework.session_id,
+            workspaceId: trackedForFramework.workspace_id,
+            framework: trackedForFramework.framework,
+            target: trackedForFramework.target ?? null,
+            status: trackedForFramework.status,
+            passed: trackedForFramework.totals_passed,
+            failed: trackedForFramework.totals_failed,
+            skipped: trackedForFramework.totals_skipped,
+            total: Math.max(
+              trackedForFramework.totals_total,
+              trackedForFramework.totals_passed +
+                trackedForFramework.totals_failed +
+                trackedForFramework.totals_skipped,
+            ),
+            completed:
+              trackedForFramework.totals_passed +
+              trackedForFramework.totals_failed +
+              trackedForFramework.totals_skipped,
+            startedAt: trackedForFramework.started_at,
+            finishedAt: trackedForFramework.finished_at ?? null,
+            durationMs: trackedForFramework.duration_ms ?? null,
+            errorCode: trackedForFramework.error_code ?? null,
+            errorMessage: trackedForFramework.error_message ?? null,
+          }
+        : null;
+
+    if (effectiveRunId !== null && detailQuery.isPending) {
+      return (
+        <div className={styles.stack}>
+          {startError ? <ErrorBox message={startError} /> : null}
+          <p role="status">Çalıştırma sonucu yükleniyor…</p>
+        </div>
+      );
+    }
+
+    if (effectiveRunId !== null && detailQuery.isError && !detail) {
+      const notFound = errorCode(detailQuery.error) === 'TEST_RUN_NOT_FOUND';
+      return (
+        <div className={styles.stack}>
+          {startError ? <ErrorBox message={startError} /> : null}
+          <ErrorBox
+            message={errorMessage(detailQuery.error)}
+            actionLabel={TESTS_RETRY}
+            onAction={() => {
+              if (notFound) {
+                setFilter('all');
+                setSearchParams({ framework }, { replace: true });
+              } else {
+                void detailQuery.refetch();
+              }
+            }}
+          />
+          {renderHistorySelect(effectiveRunId)}
+        </div>
+      );
+    }
+
+    if (historyQuery.isError && historyList.length === 0) {
+      return (
+        <div className={styles.stack}>
+          {startError ? <ErrorBox message={startError} /> : null}
+          <ErrorBox
+            message={errorMessage(historyQuery.error)}
+            actionLabel={TESTS_RETRY}
+            onAction={() => void historyQuery.refetch()}
+          />
+        </div>
+      );
+    }
+
+    if (detailMatches && detail) {
+      const run = trackedTerminalView && detail.run.id === trackedTerminalView.id ? trackedTerminalView : detail.run;
+      return (
+        <div className={styles.stack}>
+          {startError ? (
+            <ErrorBox
+              message={startError}
+              actionLabel={canRun ? TESTS_RETRY : undefined}
+              onAction={canRun ? () => void runTests() : undefined}
+            />
+          ) : null}
+          {renderRunView(run, detail.results)}
+        </div>
+      );
+    }
+
+    if (trackedTerminalView && effectiveRunId === trackedTerminalView.id) {
+      return (
+        <div className={styles.stack}>
+          {startError ? <ErrorBox message={startError} /> : null}
+          {renderRunView(trackedTerminalView, detail?.results ?? [])}
+        </div>
+      );
+    }
+
+    return (
+      <div className={styles.stack}>
+        {startError ? (
+          <ErrorBox
+            message={startError}
+            actionLabel={canRun ? TESTS_RETRY : undefined}
+            onAction={canRun ? () => void runTests() : undefined}
+          />
+        ) : null}
+        <EmptyState
+          actions={
+            <>
+              <Button
+                variant="primary"
+                onClick={() => void runTests()}
+                disabled={!canRun}
+                data-testid="tests-run-button"
+              >
+                {starting ? TESTS_STARTING : TESTS_RUN}
+              </Button>
+              <Button variant="secondary" disabled title={TESTS_GENERATE_SOON_NOTE}>
+                {TESTS_GENERATE} <span className={styles.soonTag}>{TESTS_SOON}</span>
+              </Button>
+            </>
+          }
+        >
+          <p className={styles.lead}>{TESTS_NOT_RUN_YET}</p>
+          <p className={styles.small}>{TESTS_GENERATE_SOON_NOTE}</p>
+        </EmptyState>
+        {renderHistorySelect(effectiveRunId)}
+      </div>
+    );
+  }
+
+  const activePanel = renderFrameworkPanel();
+
+  return (
+    <div className={styles.page}>
+      <ScreenTitle>{TESTS_SCREEN_TITLE}</ScreenTitle>
+      <p className={styles.activeIntro}>{TESTS_INTRO}</p>
+
+      <Tabs
+        selectedKey={framework}
+        onSelectionChange={handleTabChange}
+        className={styles.stack}
+      >
+        <TabList aria-label={TESTS_TABS_LABEL} className={styles.tabList}>
+          <Tab id="dotnet" className={styles.tab}>
+            {TEST_FRAMEWORK_TABS.dotnet}
+          </Tab>
+          <Tab id="angular" className={styles.tab}>
+            {TEST_FRAMEWORK_TABS.angular}
+          </Tab>
+        </TabList>
+        {TEST_FRAMEWORKS.map((item) => (
+          <TabPanel key={item} id={item} className={styles.tabPanel}>
+            {item === framework ? activePanel : null}
+          </TabPanel>
+        ))}
+      </Tabs>
+    </div>
+  );
+}
+
+

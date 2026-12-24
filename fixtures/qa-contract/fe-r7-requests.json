@@ -1,0 +1,37 @@
+{
+  "round": 7,
+  "tickets": ["#13", "#15"],
+  "note": "Cross-layer contract fixture for round 7 (#13/#15 existing .NET/Angular tests without AI). Request shapes the UI sends for test discovery (tests.discover), a run (tests.run), detail (tests.get), cancel (tests.cancel) and history (tests.history). Placeholders: <RUN_ID>. Consumed by packages/ui/src/r7-cross-layer.test.tsx (FE emits these shapes against the BE-shaped MockTransport) and reusable for a QA cross-layer replay against the real core. tests.results is implemented in contract/mock but not emitted by the E-30/E-33 UI flow (detail comes from tests.get).",
+  "steps": [
+    {
+      "step": "tests-discover",
+      "method": "tests.discover",
+      "params": {},
+      "expectKeys": ["supported_frameworks", "workspace_kind", "projects"]
+    },
+    {
+      "step": "tests-run",
+      "method": "tests.run",
+      "params": { "framework": "dotnet" },
+      "expectKeys": ["run", "results"]
+    },
+    {
+      "step": "tests-get",
+      "method": "tests.get",
+      "params": { "run_id": "<RUN_ID>" },
+      "expectKeys": ["run", "results"]
+    },
+    {
+      "step": "tests-cancel",
+      "method": "tests.cancel",
+      "params": { "run_id": "<RUN_ID>" },
+      "expectKeys": ["run_id", "cancelled", "status"]
+    },
+    {
+      "step": "tests-history",
+      "method": "tests.history",
+      "params": { "framework": "dotnet", "limit": 20 },
+      "expectKeys": ["items"]
+    }
+  ]
+}

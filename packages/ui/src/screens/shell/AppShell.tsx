@@ -7,6 +7,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
 import type { ShellData } from '../../ipc/adapters';
+import type { TestRun } from '../../ipc/contract';
 import {
   aiStatusBarLabel,
   errorMessage,
@@ -14,7 +15,7 @@ import {
   toAiKeyStatusView,
 } from '../../ipc/adapters';
 import { useIpc } from '../../app/ipcContext';
-import { useActiveRuns } from '../../app/queries';
+import { TEST_HISTORY_LIMIT, useActiveRuns, useTestsHistory } from '../../app/queries';
 import { useOffline } from '../../app/useOffline';
 import { deriveScanProgress } from '../../domain/scanProgress';
 import {
@@ -22,9 +23,12 @@ import {
   activeTopbarLabel,
   isActiveRunRunning,
 } from '../../domain/activeTest';
+import { isTestRunRunning, testRunViewToWire, testTopbarLabel } from '../../domain/tests';
 import { useAppStore } from '../../state/appStore';
 import { useActiveStore } from '../../state/activeStore';
 import { recallActiveRunSession } from '../../state/activeRunHint';
+import { useTestsStore } from '../../state/testsStore';
+import { recallTestRunStarted } from '../../state/testRunHint';
 import { useKbStore } from '../../state/kbStore';
 import { AiKeyLink } from '../../components/AiKeyLink';
 import { BrandLockup } from '../../components/Brand';
@@ -36,7 +40,7 @@ import styles from '../screens.module.css';
 const NAV_ITEMS = [
   { to: '/', label: 'Panel', end: true, enabled: true },
   { to: '/security', label: 'Güvenlik', end: false, enabled: true },
-  { to: '/tests', label: 'Testler', end: false, enabled: false },
+  { to: '/tests', label: 'Testler', end: false, enabled: true },
   { to: '/git', label: 'Git/CI', end: false, enabled: false },
   { to: '/monitoring', label: 'İzleme', end: false, enabled: false },
   { to: '/reports', label: 'Kanıt Raporu', end: false, enabled: true },
@@ -69,6 +73,15 @@ export function AppShell({ shell }: { shell: ShellData }) {
   const kbActiveVersion = useKbStore((s) => s.activeVersion);
   const hydrateKbStatus = useKbStore((s) => s.hydrateFromStatus);
   const activeRunsQuery = useActiveRuns(activeRunsEnabled ? activeRunsSessionId : null);
+  const trackedTestRun = useTestsStore((s) => s.run);
+  // Round 7 (#13/#15): `tests.history` recovers a running test run after a
+  // reload; queried only when a test run was started in this session and
+  // nothing is tracked yet, so other flows issue no extra request.
+  const testRunHistoryEnabled = recallTestRunStarted() && trackedTestRun === null;
+  const testsHistoryQuery = useTestsHistory(null, {
+    enabled: testRunHistoryEnabled,
+    limit: TEST_HISTORY_LIMIT,
+  });
   const [menuOpen, setMenuOpen] = useState(false);
 
   // #33: BYOK/CLI/local status label comes from `ai.keyStatus` (connection_kind
@@ -171,6 +184,66 @@ export function AppShell({ shell }: { shell: ShellData }) {
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [activeRun, running, stopActiveRun]);
+
+  // Round 7 (#13/#15): test-run indicator. Live counters come from
+  // `evt.tests.progress` into testsStore; `tests.history` recovers a running
+  // run after a reload; [Durdur] is a single action (`tests.cancel`).
+  const listedTestRun = testRunHistoryEnabled
+    ? (testsHistoryQuery.data?.find((item) => isTestRunRunning(item.status)) ?? null)
+    : null;
+  const activeTestRun: TestRun | null =
+    trackedTestRun && isTestRunRunning(trackedTestRun.status)
+      ? trackedTestRun
+      : listedTestRun
+        ? testRunViewToWire(listedTestRun)
+        : null;
+
+  useEffect(() => {
+    if (!listedTestRun) return;
+    const stored = useTestsStore.getState().run;
+    if (!stored || stored.id !== listedTestRun.id) {
+      useTestsStore.getState().adoptRun(testRunViewToWire(listedTestRun));
+    }
+  }, [listedTestRun]);
+
+  const stopTestRun = useCallback(
+    async (runId: string) => {
+      try {
+        const result = await client.request('tests.cancel', { run_id: runId });
+        const current = useTestsStore.getState().run;
+        if (current && current.id === runId) {
+          useTestsStore.getState().adoptRun({
+            ...current,
+            status: result.status,
+            finished_at: current.finished_at ?? new Date().toISOString(),
+          });
+        }
+        await Promise.all([
+          queryClient.invalidateQueries({ queryKey: ['tests-history'] }),
+          queryClient.invalidateQueries({ queryKey: ['test-run', runId] }),
+          queryClient.invalidateQueries({ queryKey: ['test-run'] }),
+        ]);
+      } catch (error) {
+        setAnnouncement(errorMessage(error));
+      }
+    },
+    [client, queryClient, setAnnouncement],
+  );
+
+  // Ctrl+Shift+X / Cmd+Shift+X also cancels a running test run (onaysız).
+  useEffect(() => {
+    if (!activeTestRun) return;
+    const runId = activeTestRun.id;
+    function onKeyDown(event: KeyboardEvent) {
+      const modifier = event.ctrlKey || event.metaKey;
+      if (modifier && event.shiftKey && event.key.toLowerCase() === 'x') {
+        event.preventDefault();
+        void stopTestRun(runId);
+      }
+    }
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [activeTestRun, stopTestRun]);
 
   // Global single-action stop shortcut (UX §6.1). Esc only closes dialogs.
   useEffect(() => {
@@ -317,6 +390,37 @@ export function AppShell({ shell }: { shell: ShellData }) {
                   variant="danger"
                   small
                   onClick={() => void stopActiveRun(activeRun.id)}
+                  aria-keyshortcuts="Control+Shift+X Meta+Shift+X"
+                  title="Durdur (Ctrl+Shift+X / ⌘⇧X)"
+                >
+                  Durdur
+                </Button>
+              </div>
+            ) : null}
+
+            {activeTestRun ? (
+              <div
+                className={cx(styles.runningBox, styles.testRunBox)}
+                data-testid="test-run-indicator"
+              >
+                <span role="status" className={styles.testRunLabel}>
+                  {testTopbarLabel({
+                    completed:
+                      activeTestRun.totals_passed +
+                      activeTestRun.totals_failed +
+                      activeTestRun.totals_skipped,
+                    total: Math.max(
+                      activeTestRun.totals_total,
+                      activeTestRun.totals_passed +
+                        activeTestRun.totals_failed +
+                        activeTestRun.totals_skipped,
+                    ),
+                  })}
+                </span>
+                <Button
+                  variant="danger"
+                  small
+                  onClick={() => void stopTestRun(activeTestRun.id)}
                   aria-keyshortcuts="Control+Shift+X Meta+Shift+X"
                   title="Durdur (Ctrl+Shift+X / ⌘⇧X)"
                 >

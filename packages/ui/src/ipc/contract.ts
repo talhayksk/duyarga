@@ -98,6 +98,16 @@ import {
   type ReportsPreviewParams,
   type WorkspacePathParams,
   type WorkspaceSetActiveParams,
+  type TestDiscoveryResult,
+  type TestHistoryResult,
+  type TestResultsResult,
+  type TestRunCancelResult,
+  type TestRunDetail,
+  type TestsDiscoverParams,
+  type TestsHistoryParams,
+  type TestsResultsParams,
+  type TestsRunIdParams,
+  type TestsRunParams,
 } from '../generated';
 export type * from '../generated';
 export type { DiffLineKind, FixState, RescanOutcome } from './round3Contract';
@@ -162,7 +172,7 @@ export interface Transport {
   subscribe(listener: EventListener): () => void;
 }
 
-/** Core -> UI event names (from the generated barrel, incl. active-test events). */
+/** Core -> UI event names (from the generated barrel, incl. active-test and test-run events). */
 export const EVENTS = EVENT_NAMES;
 
 /* ------------------------------------------------------------------ */
@@ -221,5 +231,11 @@ export interface MethodMap {
   'run.get': { params: ActiveRunIdParams; result: ActiveRunDetail };
   'run.list': { params: ActiveRunListParams; result: ActiveRunListResult };
   'run.stop': { params: ActiveRunIdParams; result: ActiveRunDetail };
+  'tests.discover': { params: TestsDiscoverParams; result: TestDiscoveryResult };
+  'tests.run': { params: TestsRunParams; result: TestRunDetail };
+  'tests.cancel': { params: TestsRunIdParams; result: TestRunCancelResult };
+  'tests.get': { params: TestsRunIdParams; result: TestRunDetail };
+  'tests.results': { params: TestsResultsParams; result: TestResultsResult };
+  'tests.history': { params: TestsHistoryParams; result: TestHistoryResult };
   'runtime.stopAll': { params: NoParams; result: RuntimeStopAllResult };
 }

@@ -13,7 +13,7 @@ use crate::vocab::{
     ActiveCheckClass, ActiveRunStatus, AiCallDecision, AiConnectionKind, AiProvider,
     ApprovalDecision, CliAgentId, Confidence, ConsentKind, FindingDecisionOption, FindingStatus,
     FixPrepareMode, ModuleStatus, Origin, ReportFormat, ScanKind, ScanStatus, ScanTrigger, Severity,
-    WorkspaceKind,
+    TestFramework, TestOutcome, TestRunStatus, TestRunner, WorkspaceKind,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -549,6 +549,9 @@ pub struct RuntimeStopAllResult {
     /// Active test runs that were stopped by this call (#11).
     #[serde(default)]
     pub stopped_active_run_ids: Vec<String>,
+    /// Test runs that were cancelled by this call (#13/#15).
+    #[serde(default)]
+    pub cancelled_test_run_ids: Vec<String>,
 }
 
 // ---------------------------------------------------------------------------
@@ -1497,4 +1500,218 @@ pub struct ActiveRunListParams {
 #[ts(export)]
 pub struct ActiveRunListResult {
     pub runs: Vec<ActiveRun>,
+}
+
+// ---------------------------------------------------------------------------
+// tests.* (#13/#15) — running existing .NET and Angular tests without AI:
+// discovery, background run, per-test results, cancellation, history
+// ---------------------------------------------------------------------------
+
+/// One test project/target discovered in the active workspace (file-based discovery;
+/// discovery never spawns `dotnet` or `ng`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct TestProjectInfo {
+    pub framework: TestFramework,
+    /// .NET: project file stem (`Siparis.Tests`). Angular: `angular.json` project name.
+    pub name: String,
+    /// .NET: workspace-relative `.csproj` path. Angular: `angular.json` (workspace-relative).
+    pub path: String,
+    /// Detected runner/framework (`xunit`, `nunit`, `mstest`, `vitest`, `karma`, `other`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub runner: Option<TestRunner>,
+    pub supported: bool,
+    /// Stable reason code when `supported` is false: `KARMA_UNSUPPORTED`, `UNSUPPORTED_RUNNER`,
+    /// `NO_TEST_TARGET`, `NOT_DOTNET`, `NO_TEST_PROJECTS`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub reason: Option<String>,
+}
+
+/// Result of `tests.discover`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct TestDiscoveryResult {
+    /// The supported first set, in display order: `.NET/C#` (`dotnet`) and `Angular/TypeScript` (`angular`).
+    pub supported_frameworks: Vec<TestFramework>,
+    pub workspace_kind: WorkspaceKind,
+    pub projects: Vec<TestProjectInfo>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default, TS)]
+#[ts(export)]
+#[serde(deny_unknown_fields)]
+pub struct TestsDiscoverParams {
+    #[serde(default)]
+    #[ts(optional)]
+    pub framework: Option<TestFramework>,
+}
+
+/// `tests.run` params. Runs the user's existing tests without an approval: no
+/// workspace file is changed (only `<appdata>/runs/<run_id>` scratch output is written).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+#[serde(deny_unknown_fields)]
+pub struct TestsRunParams {
+    pub framework: TestFramework,
+    /// .NET: workspace-relative `.csproj`/`.sln` path. Angular: `angular.json` project name.
+    /// Omitted: the single test project/solution of the workspace.
+    #[serde(default)]
+    #[ts(optional)]
+    pub target: Option<String>,
+    /// Optional test filter (1..=200 chars): .NET `FullyQualifiedName~<filter>`; Angular
+    /// full-name/test-key substring applied to the parsed results.
+    #[serde(default)]
+    #[ts(optional)]
+    pub filter: Option<String>,
+}
+
+/// One test run (`test_runs` row).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct TestRun {
+    pub id: String,
+    pub session_id: String,
+    pub workspace_id: String,
+    pub framework: TestFramework,
+    /// Resolved target: .NET workspace-relative `.csproj`/`.sln` path, Angular project name.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub target: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub filter: Option<String>,
+    pub status: TestRunStatus,
+    pub totals_passed: u32,
+    pub totals_failed: u32,
+    pub totals_skipped: u32,
+    pub totals_total: u32,
+    pub started_at: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub finished_at: Option<String>,
+    #[ts(type = "number | null")]
+    pub duration_ms: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub error_code: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub error_message: Option<String>,
+}
+
+/// One test outcome (`test_results` row) in the single shared result model.
+/// `skipped` is always separate and is never counted as `passed`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct TestResultItem {
+    pub id: String,
+    pub run_id: String,
+    /// Stable identity inside the framework: .NET `FullyQualifiedName`, Angular `<file> > <fullName>`.
+    pub test_key: String,
+    /// Display name (test title / fully qualified name).
+    pub name: String,
+    pub framework: TestFramework,
+    pub status: TestOutcome,
+    #[ts(type = "number | null")]
+    pub duration_ms: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub failure_message: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub location_file: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub location_line: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub stack_trace: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub remaining_steps: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub screenshot_path: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub output_excerpt: Option<String>,
+}
+
+/// Result of `tests.run` and `tests.get`: the run record and its results
+/// (ordered failed → skipped → passed, then name).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct TestRunDetail {
+    pub run: TestRun,
+    pub results: Vec<TestResultItem>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+#[serde(deny_unknown_fields)]
+pub struct TestsRunIdParams {
+    pub run_id: String,
+}
+
+/// Result of `tests.cancel` (idempotent).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct TestRunCancelResult {
+    pub run_id: String,
+    /// True when this call caused the cancellation (the run was still running).
+    pub cancelled: bool,
+    pub status: TestRunStatus,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default, TS)]
+#[ts(export)]
+#[serde(deny_unknown_fields)]
+pub struct TestsResultsFilter {
+    #[serde(default)]
+    #[ts(optional)]
+    pub outcome: Option<Vec<TestOutcome>>,
+}
+
+/// `tests.results` params: paged results of one run.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+#[serde(deny_unknown_fields)]
+pub struct TestsResultsParams {
+    pub run_id: String,
+    #[serde(default)]
+    #[ts(optional)]
+    pub filter: Option<TestsResultsFilter>,
+    #[serde(default)]
+    #[ts(optional)]
+    pub limit: Option<u32>,
+    #[serde(default)]
+    #[ts(optional)]
+    pub cursor: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct TestResultsResult {
+    pub items: Vec<TestResultItem>,
+    pub next_cursor: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default, TS)]
+#[ts(export)]
+#[serde(deny_unknown_fields)]
+pub struct TestsHistoryParams {
+    #[serde(default)]
+    #[ts(optional)]
+    pub framework: Option<TestFramework>,
+    #[serde(default)]
+    #[ts(optional)]
+    pub limit: Option<u32>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct TestHistoryResult {
+    pub items: Vec<TestRun>,
 }

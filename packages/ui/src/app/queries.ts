@@ -19,11 +19,16 @@ import {
   toKbHistoryView,
   toKbUpdateOutcome,
   toReportPreviewView,
+  toTestDiscoveryView,
+  toTestHistoryView,
+  toTestRunDetailView,
   type KbUpdateOutcome,
   type KbUpdateRunView,
   type ReportContentView,
   type ShellData,
+  type TestRunDetailView,
 } from '../ipc/adapters';
+import type { TestDiscoveryView, TestRunView } from '../domain/tests';
 import type {
   ActiveRunDetail,
   ActiveRunListResult,
@@ -36,6 +41,7 @@ import type {
   KbStatus,
   ScanStartResult,
   ScanSummary,
+  TestFramework,
 } from '../ipc/contract';
 import { useAppStore } from '../state/appStore';
 import { useKbStore } from '../state/kbStore';
@@ -296,6 +302,53 @@ export function useActiveRunDetail(runId: string | null): UseQueryResult<ActiveR
   return useQuery({
     queryKey: ['active-run', runId],
     queryFn: () => client.request('run.get', { run_id: runId ?? '' }),
+    enabled: runId !== null && runId !== '',
+  });
+}
+
+/* ------------------------------------------------------------------ */
+/* Round 7 (#13/#15): existing .NET and Angular tests                 */
+/* ------------------------------------------------------------------ */
+
+export const TEST_HISTORY_LIMIT = 20;
+
+/** `tests.discover` — detected test projects / supported frameworks for E-30 tabs. */
+export function useTestsDiscovery(): UseQueryResult<TestDiscoveryView> {
+  const { client } = useIpc();
+  return useQuery({
+    queryKey: ['tests-discovery'],
+    queryFn: async () => toTestDiscoveryView(await client.request('tests.discover', {})),
+  });
+}
+
+/** `tests.history` — recent test runs (newest first) for E-30 and the shell indicator. */
+export function useTestsHistory(
+  framework: TestFramework | null,
+  options: { limit?: number; enabled?: boolean } = {},
+): UseQueryResult<TestRunView[]> {
+  const { client } = useIpc();
+  const limit = options.limit ?? TEST_HISTORY_LIMIT;
+  const enabled = options.enabled ?? framework !== null;
+  return useQuery({
+    queryKey: ['tests-history', framework, limit],
+    queryFn: async () =>
+      toTestHistoryView(
+        await client.request(
+          'tests.history',
+          framework === null ? { limit } : { framework, limit },
+        ),
+      ),
+    enabled,
+  });
+}
+
+/** `tests.get` — one test run with its results (failed first), mapped for E-30/E-33. */
+export function useTestRunDetail(runId: string | null): UseQueryResult<TestRunDetailView | null> {
+  const { client } = useIpc();
+  return useQuery({
+    queryKey: ['test-run', runId],
+    queryFn: async () =>
+      toTestRunDetailView(await client.request('tests.get', { run_id: runId ?? '' })),
     enabled: runId !== null && runId !== '',
   });
 }

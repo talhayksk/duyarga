@@ -1252,6 +1252,7 @@ fn round_six_active_testing_contract() {
     let stop_all = RuntimeStopAllResult {
         cancelled_scan_ids: vec!["scan-1".into()],
         stopped_active_run_ids: vec!["run-1".into()],
+        cancelled_test_run_ids: vec![],
     };
     let wire = serde_json::to_value(&stop_all).unwrap();
     assert_eq!(wire["stopped_active_run_ids"], json!(["run-1"]));
@@ -1283,4 +1284,206 @@ fn round_six_active_testing_contract() {
     let wire = updated.to_json();
     assert_eq!(wire["name"], "evt.active.updated");
     assert_eq!(wire["payload"]["status"], "stopped");
+}
+
+#[test]
+fn round_seven_tests_contract() {
+    // Vocabularies: single result model; skipped is its own outcome.
+    let frameworks: Vec<&str> = TestFramework::ALL.iter().map(|f| f.as_str()).collect();
+    assert_eq!(frameworks, vec!["dotnet", "angular"]);
+    let outcomes: Vec<&str> = TestOutcome::ALL.iter().map(|o| o.as_str()).collect();
+    assert_eq!(outcomes, vec!["passed", "failed", "skipped"]);
+    let statuses: Vec<&str> = TestRunStatus::ALL.iter().map(|s| s.as_str()).collect();
+    assert_eq!(
+        statuses,
+        vec![
+            "running",
+            "completed",
+            "failed",
+            "cancelled",
+            "build_failed",
+            "runner_missing",
+            "unsupported",
+            "crashed"
+        ]
+    );
+    let runners: Vec<&str> = TestRunner::ALL.iter().map(|r| r.as_str()).collect();
+    assert_eq!(runners, vec!["xunit", "nunit", "mstest", "vitest", "karma", "other"]);
+    for outcome in TestOutcome::ALL {
+        assert_eq!(serde_json::to_value(outcome).unwrap(), json!(outcome.as_str()));
+        assert_eq!(outcome.as_str().parse::<TestOutcome>().unwrap(), *outcome);
+    }
+
+    // New error codes and their stable wire strings.
+    let cases = [
+        (ErrorCode::TestFrameworkUnsupported, "TEST_FRAMEWORK_UNSUPPORTED"),
+        (ErrorCode::DotnetSdkNotFound, "DOTNET_SDK_NOT_FOUND"),
+        (ErrorCode::KarmaUnsupported, "KARMA_UNSUPPORTED"),
+        (ErrorCode::UnsupportedRunner, "UNSUPPORTED_RUNNER"),
+        (ErrorCode::NpmDepsMissing, "NPM_DEPS_MISSING"),
+        (ErrorCode::NodeNotFound, "NODE_NOT_FOUND"),
+        (ErrorCode::RunnerMissing, "RUNNER_MISSING"),
+        (ErrorCode::TestRunNotFound, "TEST_RUN_NOT_FOUND"),
+        (ErrorCode::TestRunAlreadyRunning, "TEST_RUN_ALREADY_RUNNING"),
+    ];
+    for (code, wire) in cases {
+        assert_eq!(serde_json::to_value(code).unwrap(), json!(wire));
+        assert_eq!(code.code_str(), wire);
+        let parsed: ErrorCode = serde_json::from_value(json!(wire)).unwrap();
+        assert_eq!(parsed, code);
+    }
+
+    // TestRun: optional fields are omitted when absent and serialize to the documented names.
+    let run = TestRun {
+        id: "run-1".into(),
+        session_id: "sess-1".into(),
+        workspace_id: "ws-1".into(),
+        framework: TestFramework::Dotnet,
+        target: Some("tests/Siparis.Tests/Siparis.Tests.csproj".into()),
+        filter: None,
+        status: TestRunStatus::Completed,
+        totals_passed: 38,
+        totals_failed: 2,
+        totals_skipped: 1,
+        totals_total: 41,
+        started_at: "2026-12-23T10:00:00.000Z".into(),
+        finished_at: Some("2026-12-23T10:00:05.000Z".into()),
+        duration_ms: Some(5000),
+        error_code: None,
+        error_message: None,
+    };
+    let wire = serde_json::to_value(&run).unwrap();
+    assert!(wire.get("filter").is_none());
+    assert!(wire.get("error_code").is_none());
+    assert_eq!(wire["framework"], "dotnet");
+    assert_eq!(wire["status"], "completed");
+    assert_eq!(wire["totals_skipped"], 1);
+    assert_eq!(wire["duration_ms"], 5000);
+    let back: TestRun = serde_json::from_value(wire).unwrap();
+    assert_eq!(back, run);
+
+    // TestResultItem: skipped carries its own status; failed carries message + location.
+    let failed = TestResultItem {
+        id: "res-1".into(),
+        run_id: "run-1".into(),
+        test_key: "Siparis.Tests.OrderTests.Import_Throws".into(),
+        name: "Siparis.Tests.OrderTests.Import_Throws".into(),
+        framework: TestFramework::Dotnet,
+        status: TestOutcome::Failed,
+        duration_ms: Some(12),
+        failure_message: Some("Assert.Equal() Failure".into()),
+        location_file: Some("tests/Siparis.Tests/OrderTests.cs".into()),
+        location_line: Some(42),
+        stack_trace: Some("at Siparis.Tests.OrderTests.Import_Throws() in tests/Siparis.Tests/OrderTests.cs:line 42".into()),
+        remaining_steps: None,
+        screenshot_path: None,
+        output_excerpt: None,
+    };
+    let wire = serde_json::to_value(&failed).unwrap();
+    assert_eq!(wire["status"], "failed");
+    assert_eq!(wire["location_file"], "tests/Siparis.Tests/OrderTests.cs");
+    assert_eq!(wire["location_line"], 42);
+    assert!(wire.get("remaining_steps").is_none());
+    assert!(wire.get("screenshot_path").is_none());
+    let back: TestResultItem = serde_json::from_value(wire).unwrap();
+    assert_eq!(back, failed);
+
+    let skipped = TestResultItem {
+        id: "res-2".into(),
+        run_id: "run-1".into(),
+        test_key: "src/app/orders.spec.ts > OrdersComponent > filters".into(),
+        name: "filters".into(),
+        framework: TestFramework::Angular,
+        status: TestOutcome::Skipped,
+        duration_ms: None,
+        failure_message: None,
+        location_file: None,
+        location_line: None,
+        stack_trace: None,
+        remaining_steps: None,
+        screenshot_path: None,
+        output_excerpt: None,
+    };
+    assert_eq!(serde_json::to_value(&skipped).unwrap()["status"], "skipped");
+
+    // Discovery result names the supported first set and per-project support/reason.
+    let discovery = TestDiscoveryResult {
+        supported_frameworks: vec![TestFramework::Dotnet, TestFramework::Angular],
+        workspace_kind: WorkspaceKind::Angular,
+        projects: vec![TestProjectInfo {
+            framework: TestFramework::Angular,
+            name: "siparis-app".into(),
+            path: "angular.json".into(),
+            runner: Some(TestRunner::Karma),
+            supported: false,
+            reason: Some("KARMA_UNSUPPORTED".into()),
+        }],
+    };
+    let wire = serde_json::to_value(&discovery).unwrap();
+    assert_eq!(wire["supported_frameworks"], json!(["dotnet", "angular"]));
+    assert_eq!(wire["projects"][0]["runner"], "karma");
+    assert_eq!(wire["projects"][0]["supported"], false);
+    assert_eq!(wire["projects"][0]["reason"], "KARMA_UNSUPPORTED");
+
+    // tests.run params: framework required, target/filter optional, unknown fields rejected.
+    let params: TestsRunParams = serde_json::from_value(json!({ "framework": "dotnet" })).unwrap();
+    assert_eq!(params.target, None);
+    assert_eq!(params.filter, None);
+    assert!(serde_json::from_value::<TestsRunParams>(json!({
+        "framework": "dotnet", "extra": true
+    }))
+    .is_err());
+    assert!(serde_json::from_value::<TestsRunParams>(json!({ "framework": "rust" })).is_err());
+
+    // History / results shapes.
+    let history = TestHistoryResult { items: vec![run.clone()] };
+    assert_eq!(serde_json::to_value(&history).unwrap()["items"][0]["id"], "run-1");
+    let results = TestResultsResult {
+        items: vec![failed.clone()],
+        next_cursor: Some("abc".into()),
+    };
+    let wire = serde_json::to_value(&results).unwrap();
+    assert_eq!(wire["items"][0]["test_key"], "Siparis.Tests.OrderTests.Import_Throws");
+    assert_eq!(wire["next_cursor"], "abc");
+    let detail = TestRunDetail {
+        run,
+        results: vec![failed, skipped],
+    };
+    assert_eq!(serde_json::to_value(&detail).unwrap()["results"].as_array().unwrap().len(), 2);
+
+    // runtime.stopAll reports cancelled test runs as well (additive, defaults empty).
+    let stop_all = RuntimeStopAllResult {
+        cancelled_scan_ids: vec![],
+        stopped_active_run_ids: vec![],
+        cancelled_test_run_ids: vec!["run-1".into()],
+    };
+    assert_eq!(serde_json::to_value(&stop_all).unwrap()["cancelled_test_run_ids"], json!(["run-1"]));
+    let legacy: RuntimeStopAllResult =
+        serde_json::from_value(json!({ "cancelled_scan_ids": [] })).unwrap();
+    assert!(legacy.cancelled_test_run_ids.is_empty());
+
+    // Events: evt.tests.progress / evt.tests.updated names and payloads.
+    assert_eq!(Event::TESTS_PROGRESS, "evt.tests.progress");
+    assert_eq!(Event::TESTS_UPDATED, "evt.tests.updated");
+    let progress = Event::TestsProgress(TestsProgressEvent {
+        run_id: "run-1".into(),
+        passed: 38,
+        failed: 2,
+        skipped: 1,
+        completed: 40,
+        total: 51,
+    });
+    let wire = progress.to_json();
+    assert_eq!(wire["name"], "evt.tests.progress");
+    assert_eq!(
+        wire["payload"],
+        json!({ "run_id": "run-1", "passed": 38, "failed": 2, "skipped": 1, "completed": 40, "total": 51 })
+    );
+    let updated = Event::TestsUpdated(TestsUpdatedEvent {
+        run_id: "run-1".into(),
+        status: TestRunStatus::Cancelled,
+    });
+    let wire = updated.to_json();
+    assert_eq!(wire["name"], "evt.tests.updated");
+    assert_eq!(wire["payload"], json!({ "run_id": "run-1", "status": "cancelled" }));
 }

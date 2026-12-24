@@ -1,0 +1,14 @@
+{
+  "name": "duyarga-runner",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Duyarga test runner sidecar (Node 22 ESM, JSON-RPC 2.0 over NDJSON stdio). Runs the user's existing Angular unit tests (Vitest).",
+  "type": "module",
+  "main": "runner.js",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "test": "node --test"
+  }
+}

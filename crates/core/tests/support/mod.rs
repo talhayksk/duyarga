@@ -21,12 +21,21 @@ use duyarga_active::{CancellationToken, Connectivity};
 use duyarga_contract::event::Event;
 use duyarga_contract::vocab::CliAgentId;
 use duyarga_contract::{ApiError, EventSink, Response};
-use duyarga_core::{ActiveRuntime, AiRuntime, Engine, EngineConfig};
+use duyarga_core::{ActiveRuntime, AiRuntime, Engine, EngineConfig, TestRuntime};
 use duyarga_knowledge::devtools::MemoryFetcher;
 use duyarga_knowledge::feeds::RULE_PACK_CHANNEL_BASE_URL;
 use duyarga_store::repos::{ai as ai_repo, approvals, fixes as fixes_repo, snapshots};
 use duyarga_store::rows::{AiCallRow, ApprovalRow, FixRow, SnapshotRow};
 use duyarga_store::Database;
+use duyarga_testkit::dotnet::{
+    DotnetRunRequest, DotnetRunResult, DotnetRunStatus, DotnetTestRunner,
+};
+use duyarga_testkit::model::{CancelToken, RunTotals, TestResultData};
+use duyarga_testkit::sidecar::{
+    RunnerClient, RunnerEvent, RunUnitOutcome, RunUnitRequest, SidecarHello, SidecarStatus,
+    UnitDiscovery,
+};
+use duyarga_testkit::{TestkitError, TestkitErrorKind};
 use serde_json::{json, Value};
 use std::collections::{HashMap, VecDeque};
 use std::fs;
@@ -34,6 +43,7 @@ use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 pub const SHA: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 pub const OPENAI_KEY: &str = "sk-test-SECRET-key-7kQ2";
@@ -585,6 +595,8 @@ pub struct TestEnv {
     pub active_clock: Arc<FakeActiveClock>,
     pub active_sleeper: Arc<FakeActiveSleeper>,
     pub active_online: Arc<FakeConnectivity>,
+    pub dotnet: Arc<FakeDotnetRunner>,
+    pub sidecar: Arc<FakeSidecar>,
 }
 
 impl Drop for TestEnv {
@@ -629,6 +641,12 @@ impl TestEnv {
             sleeper: active_sleeper.clone(),
             connectivity: active_online.clone(),
         });
+        let dotnet = Arc::new(FakeDotnetRunner::new());
+        let sidecar = Arc::new(FakeSidecar::new());
+        let test_runtime = Arc::new(TestRuntime {
+            dotnet: dotnet.clone(),
+            sidecar: sidecar.clone(),
+        });
         let engine = Arc::new(Self::open_engine_with(
             &data_dir,
             &sink,
@@ -637,6 +655,7 @@ impl TestEnv {
             &probe,
             &cli,
             active_runtime,
+            test_runtime,
         ));
         Self {
             data_dir,
@@ -654,6 +673,8 @@ impl TestEnv {
             active_clock,
             active_sleeper,
             active_online,
+            dotnet,
+            sidecar,
         }
     }
 
@@ -676,7 +697,15 @@ impl TestEnv {
             &self.probe,
             &self.cli,
             active_runtime,
+            self.test_runtime(),
         ))
+    }
+
+    pub fn test_runtime(&self) -> Arc<TestRuntime> {
+        Arc::new(TestRuntime {
+            dotnet: self.dotnet.clone(),
+            sidecar: self.sidecar.clone(),
+        })
     }
 
     pub fn active_runtime(&self) -> Arc<ActiveRuntime> {
@@ -707,7 +736,11 @@ impl TestEnv {
             sleeper: Arc::new(FakeActiveSleeper::new(active_clock)),
             connectivity: Arc::new(FakeConnectivity::new(true)),
         });
-        Self::open_engine_with(data_dir, sink, transport, secrets, &probe, &cli, active_runtime)
+        let test_runtime = Arc::new(TestRuntime {
+            dotnet: Arc::new(FakeDotnetRunner::new()),
+            sidecar: Arc::new(FakeSidecar::new()),
+        });
+        Self::open_engine_with(data_dir, sink, transport, secrets, &probe, &cli, active_runtime, test_runtime)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -719,6 +752,7 @@ impl TestEnv {
         probe: &Arc<FakeEndpointProbe>,
         cli: &Arc<FakeCliExecutor>,
         active_runtime: Arc<ActiveRuntime>,
+        test_runtime: Arc<TestRuntime>,
     ) -> Engine {
         let fetcher = Arc::new(MemoryFetcher::new());
         let config = EngineConfig {
@@ -727,7 +761,7 @@ impl TestEnv {
             channel_base: RULE_PACK_CHANNEL_BASE_URL.to_string(),
             started_at: Utc::now(),
         };
-        Engine::open_with_runtimes(
+        Engine::open_with_test_runtimes(
             data_dir,
             sink.clone(),
             config,
@@ -738,6 +772,7 @@ impl TestEnv {
                 cli: cli.clone() as Arc<dyn CliExecutor>,
             },
             active_runtime,
+            test_runtime,
         )
         .expect("engine opens")
     }
@@ -876,4 +911,242 @@ pub fn data_dir_contains(data_dir: &Path, needle: &str) -> bool {
         false
     }
     walk(data_dir, needle)
+}
+
+// ---------------------------------------------------------------------------
+// #13/#15 test-execution fakes (no real dotnet / node / ng process runs)
+// ---------------------------------------------------------------------------
+
+/// Ergonomic constructor for one test result in core tests.
+pub fn test_result(
+    framework: duyarga_contract::vocab::TestFramework,
+    test_key: &str,
+    outcome: duyarga_contract::vocab::TestOutcome,
+) -> TestResultData {
+    TestResultData {
+        test_key: test_key.to_string(),
+        name: test_key.to_string(),
+        framework,
+        outcome,
+        duration_ms: Some(5),
+        failure_message: None,
+        location_file: None,
+        location_line: None,
+        stack_trace: None,
+        remaining_steps: None,
+        screenshot_path: None,
+        output_excerpt: None,
+    }
+}
+
+pub fn completed_dotnet(results: Vec<TestResultData>) -> DotnetRunResult {
+    let totals = RunTotals::from_results(&results);
+    DotnetRunResult {
+        status: DotnetRunStatus::Completed,
+        results,
+        totals,
+        duration_ms: 25,
+        error_code: None,
+        error_message: None,
+    }
+}
+
+pub fn completed_sidecar(results: Vec<TestResultData>) -> RunUnitOutcome {
+    let totals = RunTotals::from_results(&results);
+    RunUnitOutcome {
+        status: SidecarStatus::Completed,
+        build_ok: true,
+        totals,
+        results,
+        error_code: None,
+        error_message: None,
+    }
+}
+
+/// Scripted reply of the fake .NET runner.
+pub enum FakeDotnetReply {
+    Result(DotnetRunResult),
+    Error(TestkitError),
+    /// Waits until the cancel token is set (or 10 s), then returns a cancelled
+    /// outcome carrying the given completed results.
+    BlockUntilCancelled(Vec<TestResultData>),
+}
+
+/// Fake `DotnetTestRunner`: records requests, answers from a script queue.
+#[derive(Default)]
+pub struct FakeDotnetRunner {
+    replies: Mutex<VecDeque<FakeDotnetReply>>,
+    requests: Mutex<Vec<DotnetRunRequest>>,
+    available: AtomicBool,
+}
+
+impl FakeDotnetRunner {
+    pub fn new() -> Self {
+        Self {
+            replies: Mutex::new(VecDeque::new()),
+            requests: Mutex::new(Vec::new()),
+            available: AtomicBool::new(true),
+        }
+    }
+    pub fn push(&self, reply: FakeDotnetReply) {
+        self.replies.lock().unwrap().push_back(reply);
+    }
+    pub fn set_available(&self, available: bool) {
+        self.available.store(available, Ordering::SeqCst);
+    }
+    pub fn requests(&self) -> Vec<DotnetRunRequest> {
+        self.requests.lock().unwrap().clone()
+    }
+}
+
+impl DotnetTestRunner for FakeDotnetRunner {
+    fn run(&self, request: &DotnetRunRequest, cancel: &CancelToken) -> Result<DotnetRunResult, TestkitError> {
+        self.requests.lock().unwrap().push(request.clone());
+        if !self.available.load(Ordering::SeqCst) {
+            return Err(TestkitError::new(
+                TestkitErrorKind::DotnetSdkNotFound,
+                "The dotnet executable was not found on PATH (no .NET SDK available).",
+            ));
+        }
+        let reply = self.replies.lock().unwrap().pop_front();
+        match reply {
+            None => Ok(completed_dotnet(Vec::new())),
+            Some(FakeDotnetReply::Result(result)) => Ok(result),
+            Some(FakeDotnetReply::Error(err)) => Err(err),
+            Some(FakeDotnetReply::BlockUntilCancelled(completed)) => {
+                let deadline = Instant::now() + Duration::from_secs(10);
+                while !cancel.is_cancelled() && Instant::now() < deadline {
+                    std::thread::sleep(Duration::from_millis(2));
+                }
+                let totals = RunTotals::from_results(&completed);
+                Ok(DotnetRunResult {
+                    status: DotnetRunStatus::Cancelled,
+                    results: completed,
+                    totals,
+                    duration_ms: 3,
+                    error_code: None,
+                    error_message: None,
+                })
+            }
+        }
+    }
+}
+
+/// Scripted reply of the fake Node sidecar.
+pub enum FakeSidecarReply {
+    Outcome(RunUnitOutcome),
+    Error(TestkitError),
+    /// Emits the progress counters first, then returns the outcome.
+    ProgressThenOutcome { progress: Vec<(u32, u32, u32, u32, u32)>, outcome: RunUnitOutcome },
+    /// Emits the initial zero progress, then blocks until the cancel token is
+    /// set (or 10 s) and returns a cancelled outcome.
+    BlockUntilCancelled,
+}
+
+/// Fake `RunnerClient`: records requests/cancels, answers from a script queue.
+#[derive(Default)]
+pub struct FakeSidecar {
+    replies: Mutex<VecDeque<FakeSidecarReply>>,
+    requests: Mutex<Vec<RunUnitRequest>>,
+    cancelled: Mutex<Vec<String>>,
+    hello: Mutex<Option<SidecarHello>>,
+    discovery: Mutex<Option<UnitDiscovery>>,
+}
+
+impl FakeSidecar {
+    pub fn new() -> Self {
+        Self::default()
+    }
+    pub fn push(&self, reply: FakeSidecarReply) {
+        self.replies.lock().unwrap().push_back(reply);
+    }
+    pub fn requests(&self) -> Vec<RunUnitRequest> {
+        self.requests.lock().unwrap().clone()
+    }
+    pub fn cancelled(&self) -> Vec<String> {
+        self.cancelled.lock().unwrap().clone()
+    }
+    pub fn set_hello(&self, hello: SidecarHello) {
+        *self.hello.lock().unwrap() = Some(hello);
+    }
+    pub fn set_discovery(&self, discovery: UnitDiscovery) {
+        *self.discovery.lock().unwrap() = Some(discovery);
+    }
+}
+
+impl RunnerClient for FakeSidecar {
+    fn hello(&self) -> Result<SidecarHello, TestkitError> {
+        Ok(self.hello.lock().unwrap().clone().unwrap_or(SidecarHello {
+            protocol: 1,
+            runner_version: "0.1.0".into(),
+            node_version: "v22.0.0".into(),
+        }))
+    }
+
+    fn discover_unit(&self, _workspace: &Path) -> Result<UnitDiscovery, TestkitError> {
+        Ok(self.discovery.lock().unwrap().clone().unwrap_or(UnitDiscovery {
+            supported: true,
+            projects: vec![],
+            runner: Some("vitest".into()),
+            reason: None,
+        }))
+    }
+
+    fn run_unit(
+        &self,
+        request: &RunUnitRequest,
+        cancel: &CancelToken,
+        on_event: &mut dyn FnMut(RunnerEvent),
+    ) -> Result<RunUnitOutcome, TestkitError> {
+        self.requests.lock().unwrap().push(request.clone());
+        let reply = self.replies.lock().unwrap().pop_front();
+        let run_id = request.run_id.clone();
+        match reply {
+            None => Ok(completed_sidecar(Vec::new())),
+            Some(FakeSidecarReply::Outcome(outcome)) => Ok(outcome),
+            Some(FakeSidecarReply::Error(err)) => Err(err),
+            Some(FakeSidecarReply::ProgressThenOutcome { progress, outcome }) => {
+                for (passed, failed, skipped, completed, total) in progress {
+                    on_event(RunnerEvent::Progress {
+                        run_id: run_id.clone(),
+                        passed,
+                        failed,
+                        skipped,
+                        completed,
+                        total,
+                    });
+                }
+                Ok(outcome)
+            }
+            Some(FakeSidecarReply::BlockUntilCancelled) => {
+                on_event(RunnerEvent::Progress {
+                    run_id: run_id.clone(),
+                    passed: 0,
+                    failed: 0,
+                    skipped: 0,
+                    completed: 0,
+                    total: 0,
+                });
+                let deadline = Instant::now() + Duration::from_secs(10);
+                while !cancel.is_cancelled() && Instant::now() < deadline {
+                    std::thread::sleep(Duration::from_millis(2));
+                }
+                Ok(RunUnitOutcome {
+                    status: SidecarStatus::Cancelled,
+                    build_ok: true,
+                    totals: RunTotals::default(),
+                    results: Vec::new(),
+                    error_code: None,
+                    error_message: None,
+                })
+            }
+        }
+    }
+
+    fn cancel(&self, run_id: &str) -> Result<(), TestkitError> {
+        self.cancelled.lock().unwrap().push(run_id.to_string());
+        Ok(())
+    }
+
+    fn shutdown(&self) {}
 }

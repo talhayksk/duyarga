@@ -1175,4 +1175,145 @@ impl ActiveEvidenceViewRow {
     }
 }
 
+// ---------------------------------------------------------------------------
+// test_runs / test_results (#13/#15 existing-test execution)
+// ---------------------------------------------------------------------------
+
+pub const TEST_RUN_COLUMNS: &str = "id, session_id, workspace_id, framework, target, filter, status, \
+totals_passed, totals_failed, totals_skipped, totals_total, started_at, finished_at, duration_ms, \
+error_code, error_message, created_at";
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct TestRunRow {
+    pub id: String,
+    pub session_id: String,
+    pub workspace_id: String,
+    /// `dotnet` | `angular`
+    pub framework: String,
+    pub target: Option<String>,
+    pub filter: Option<String>,
+    pub status: String,
+    pub totals_passed: u32,
+    pub totals_failed: u32,
+    pub totals_skipped: u32,
+    pub totals_total: u32,
+    pub started_at: String,
+    pub finished_at: Option<String>,
+    pub duration_ms: Option<i64>,
+    pub error_code: Option<String>,
+    pub error_message: Option<String>,
+    pub created_at: String,
+}
+
+impl TestRunRow {
+    pub fn from_row(row: &Row<'_>) -> rusqlite::Result<Self> {
+        Ok(Self {
+            id: row.get("id")?,
+            session_id: row.get("session_id")?,
+            workspace_id: row.get("workspace_id")?,
+            framework: row.get("framework")?,
+            target: row.get("target")?,
+            filter: row.get("filter")?,
+            status: row.get("status")?,
+            totals_passed: row.get::<_, i64>("totals_passed")?.max(0) as u32,
+            totals_failed: row.get::<_, i64>("totals_failed")?.max(0) as u32,
+            totals_skipped: row.get::<_, i64>("totals_skipped")?.max(0) as u32,
+            totals_total: row.get::<_, i64>("totals_total")?.max(0) as u32,
+            started_at: row.get("started_at")?,
+            finished_at: row.get("finished_at")?,
+            duration_ms: row.get("duration_ms")?,
+            error_code: row.get("error_code")?,
+            error_message: row.get("error_message")?,
+            created_at: row.get("created_at")?,
+        })
+    }
+
+    pub fn framework_enum(&self) -> duyarga_contract::vocab::TestFramework {
+        self.framework
+            .parse()
+            .unwrap_or(duyarga_contract::vocab::TestFramework::Dotnet)
+    }
+
+    pub fn status_enum(&self) -> duyarga_contract::vocab::TestRunStatus {
+        self.status
+            .parse()
+            .unwrap_or(duyarga_contract::vocab::TestRunStatus::Failed)
+    }
+}
+
+pub struct NewTestRunRow<'a> {
+    pub id: &'a str,
+    pub session_id: &'a str,
+    pub workspace_id: &'a str,
+    pub framework: &'a str,
+    pub target: Option<&'a str>,
+    pub filter: Option<&'a str>,
+    pub started_at: &'a str,
+    pub created_at: &'a str,
+}
+
+pub const TEST_RESULT_COLUMNS: &str = "id, run_id, test_key, name, framework, status, duration_ms, \
+failure_message, location_file, location_line, stack_trace, remaining_steps_json, screenshot_path, \
+output_excerpt, created_at";
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct TestResultRow {
+    pub id: String,
+    pub run_id: String,
+    pub test_key: String,
+    pub name: String,
+    pub framework: String,
+    /// `passed` | `failed` | `skipped`
+    pub status: String,
+    pub duration_ms: Option<i64>,
+    pub failure_message: Option<String>,
+    pub location_file: Option<String>,
+    pub location_line: Option<i64>,
+    pub stack_trace: Option<String>,
+    pub remaining_steps_json: Option<String>,
+    pub screenshot_path: Option<String>,
+    pub output_excerpt: Option<String>,
+    pub created_at: String,
+}
+
+impl TestResultRow {
+    pub fn from_row(row: &Row<'_>) -> rusqlite::Result<Self> {
+        Ok(Self {
+            id: row.get("id")?,
+            run_id: row.get("run_id")?,
+            test_key: row.get("test_key")?,
+            name: row.get("name")?,
+            framework: row.get("framework")?,
+            status: row.get("status")?,
+            duration_ms: row.get("duration_ms")?,
+            failure_message: row.get("failure_message")?,
+            location_file: row.get("location_file")?,
+            location_line: row.get("location_line")?,
+            stack_trace: row.get("stack_trace")?,
+            remaining_steps_json: row.get("remaining_steps_json")?,
+            screenshot_path: row.get("screenshot_path")?,
+            output_excerpt: row.get("output_excerpt")?,
+            created_at: row.get("created_at")?,
+        })
+    }
+}
+
+pub struct NewTestResultRow<'a> {
+    pub id: &'a str,
+    pub run_id: &'a str,
+    pub test_key: &'a str,
+    pub name: &'a str,
+    pub framework: &'a str,
+    pub status: &'a str,
+    pub duration_ms: Option<u64>,
+    pub failure_message: Option<&'a str>,
+    pub location_file: Option<&'a str>,
+    pub location_line: Option<u32>,
+    pub stack_trace: Option<&'a str>,
+    pub remaining_steps_json: Option<&'a str>,
+    pub screenshot_path: Option<&'a str>,
+    pub output_excerpt: Option<&'a str>,
+    pub created_at: &'a str,
+}
+
 

@@ -149,6 +149,24 @@ pub enum ErrorCode {
     ActiveNetwork,
     /// No active test run with the given id exists.
     ActiveRunNotFound,
+    /// The workspace has no runnable tests of the requested framework (or is not .NET/C# or Angular/TypeScript).
+    TestFrameworkUnsupported,
+    /// The `dotnet` executable is not on PATH (no .NET SDK available).
+    DotnetSdkNotFound,
+    /// The Angular project uses Karma, which this build does not support.
+    KarmaUnsupported,
+    /// The Angular test target uses a builder/runner other than `@angular/build:unit-test` + Vitest.
+    UnsupportedRunner,
+    /// The Angular project's npm dependencies (`@angular/cli`) are not installed.
+    NpmDepsMissing,
+    /// The `node` executable is not on PATH (needed for the Angular unit-test sidecar).
+    NodeNotFound,
+    /// The Node sidecar entry (`packages/runner/runner.js`) could not be found.
+    RunnerMissing,
+    /// No test run with the given id exists.
+    TestRunNotFound,
+    /// Another test run is already executing in this process.
+    TestRunAlreadyRunning,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
@@ -276,6 +294,15 @@ impl ErrorCode {
             ActiveStopped => "ACTIVE_STOPPED",
             ActiveNetwork => "ACTIVE_NETWORK",
             ActiveRunNotFound => "ACTIVE_RUN_NOT_FOUND",
+            TestFrameworkUnsupported => "TEST_FRAMEWORK_UNSUPPORTED",
+            DotnetSdkNotFound => "DOTNET_SDK_NOT_FOUND",
+            KarmaUnsupported => "KARMA_UNSUPPORTED",
+            UnsupportedRunner => "UNSUPPORTED_RUNNER",
+            NpmDepsMissing => "NPM_DEPS_MISSING",
+            NodeNotFound => "NODE_NOT_FOUND",
+            RunnerMissing => "RUNNER_MISSING",
+            TestRunNotFound => "TEST_RUN_NOT_FOUND",
+            TestRunAlreadyRunning => "TEST_RUN_ALREADY_RUNNING",
         }
     }
 }
