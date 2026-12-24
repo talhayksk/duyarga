@@ -24,6 +24,7 @@ use serde_json::{json, Value};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 use support::*;
 
 const SERVICE_FILE: &str = "src/Siparis.Api/Services/OrderImportService.cs";
@@ -458,7 +459,9 @@ fn rescan_tool_error_marks_the_fix_fixed_unverified_never_verified_and_revert_st
         .any(|e| matches!(e, Event::FixUpdated(ev) if ev.state == "applied" && ev.rescan_outcome.as_deref() == Some("unverified"))));
 
     // Put the workspace back: the applied edit is on disk and revert works.
-    fs::rename(&backup, &workspace).unwrap();
+    // Windows can briefly keep a handle on the moved directory (indexer/AV), so
+    // the rename back retries with bounded backoff; the assertions are unchanged.
+    move_workspace_back(&backup, &workspace);
     let applied = read_service_from(&workspace);
     assert!(applied.contains("System.Text.Json.JsonSerializer.Deserialize"));
     assert!(!applied.contains("new BinaryFormatter()"));
@@ -476,4 +479,29 @@ fn rescan_tool_error_marks_the_fix_fixed_unverified_never_verified_and_revert_st
 
 fn read_service_from(workspace: &Path) -> String {
     fs::read_to_string(workspace.join(SERVICE_FILE)).unwrap()
+}
+
+/// Bounded retry for moving the workspace back after the sink moved it away.
+/// Only a transient sharing violation is retried; the panic message keeps the
+/// last OS error when the deadline passes.
+fn move_workspace_back(from: &Path, to: &Path) {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let mut attempt: u32 = 0;
+    loop {
+        match fs::rename(from, to) {
+            Ok(()) => return,
+            Err(err) => {
+                attempt += 1;
+                if Instant::now() >= deadline {
+                    panic!(
+                        "could not move {} back to {} after {attempt} attempts: {err}",
+                        from.display(),
+                        to.display()
+                    );
+                }
+                let delay = u64::from(20 * attempt.min(13));
+                std::thread::sleep(Duration::from_millis(delay));
+            }
+        }
+    }
 }
