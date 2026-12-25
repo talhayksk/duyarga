@@ -12,7 +12,6 @@
 
 use crate::error::{TestkitError, TestkitErrorKind};
 use crate::model::{truncate_chars, CancelToken, RunTotals, TestResultData};
-use crate::vitest::map_protocol_results;
 use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
@@ -35,8 +34,41 @@ pub const DEFAULT_ANGULAR_TIMEOUT_MS: u64 = 600_000;
 pub struct SidecarHello {
     pub protocol: u32,
     pub runner_version: String,
+    /// Version of the resolved Playwright package (`null` when Playwright is not resolvable).
+    pub playwright_version: Option<String>,
     pub node_version: String,
+    /// `["chromium"]` when Playwright is resolvable, otherwise empty.
+    pub browsers: Vec<String>,
 }
+
+/// Result of `runner.discoverE2e` (#17).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct E2eDiscovery {
+    pub supported: bool,
+    /// Workspace-relative Playwright config path (`playwright.config.ts`, ...) when supported.
+    pub config_path: Option<String>,
+    /// `NO_PLAYWRIGHT` | `NO_E2E_CONFIG` | `NO_E2E_TESTS` when unsupported.
+    pub reason: Option<String>,
+}
+
+/// Parameters of `runner.runE2e` (#17).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RunE2eRequest {
+    pub run_id: String,
+    pub workspace: PathBuf,
+    /// Workspace-relative Playwright config path (`playwright.config.ts`).
+    pub config_path: String,
+    /// Optional Playwright `--grep` pattern (1..=200 chars, validated by the core).
+    pub filter: Option<String>,
+    /// Optional base URL (accepted by the protocol; the config `use.baseURL` is authoritative).
+    pub base_url: Option<String>,
+    pub timeout_ms: u64,
+    /// `<appdata>/runs/<run_id>` (report JSON, log, `shots/` and `test-results/` live here).
+    pub run_dir: PathBuf,
+}
+
+/// `runner.runE2e` returns the same outcome shape as `runner.runUnit`.
+pub type RunE2eOutcome = RunUnitOutcome;
 
 /// Result of `runner.discoverUnit`.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -127,6 +159,15 @@ pub trait RunnerClient: Send + Sync {
     /// Asks a running sidecar to stop (`runner.cancel`); idempotent.
     fn cancel(&self, run_id: &str) -> Result<(), TestkitError>;
     fn shutdown(&self);
+    /// File-based Playwright e2e discovery (`runner.discoverE2e`, #17). Never spawns Playwright.
+    fn discover_e2e(&self, workspace: &Path) -> Result<E2eDiscovery, TestkitError>;
+    /// Runs the workspace's Playwright e2e tests (`runner.runE2e`, #17).
+    fn run_e2e(
+        &self,
+        request: &RunE2eRequest,
+        cancel: &CancelToken,
+        on_event: &mut dyn FnMut(RunnerEvent),
+    ) -> Result<RunE2eOutcome, TestkitError>;
 }
 
 // ---------------------------------------------------------------------------
@@ -215,7 +256,9 @@ pub fn parse_line(line: &str) -> Option<Incoming> {
 
 /// Maps a sidecar error `data.reason` to the run status and `error_code`
 /// (architecture §5.7 lists `NOT_ANGULAR`, `UNSUPPORTED_RUNNER`,
-/// `NPM_DEPS_MISSING`, `BROWSER_CRASH`, `TIMEOUT`).
+/// `NPM_DEPS_MISSING`, `BROWSER_CRASH`, `TIMEOUT`; #17 adds the Playwright
+/// reasons `NO_PLAYWRIGHT`, `NO_E2E_CONFIG`, `NO_E2E_TESTS`, `BROWSER_MISSING`,
+/// `E2E_RUN_FAILED`).
 pub fn map_error_reason(reason: Option<&str>, message: &str) -> (SidecarStatus, String, String) {
     let message = if message.trim().is_empty() {
         "The test runner reported an error.".to_string()
@@ -228,6 +271,11 @@ pub fn map_error_reason(reason: Option<&str>, message: &str) -> (SidecarStatus, 
         "KARMA_UNSUPPORTED" => (SidecarStatus::Unsupported, "KARMA_UNSUPPORTED".to_string(), message),
         "NPM_DEPS_MISSING" => (SidecarStatus::RunnerMissing, "NPM_DEPS_MISSING".to_string(), message),
         "BROWSER_CRASH" => (SidecarStatus::Crashed, "BROWSER_CRASH".to_string(), message),
+        "NO_PLAYWRIGHT" => (SidecarStatus::RunnerMissing, "PLAYWRIGHT_UNAVAILABLE".to_string(), message),
+        "BROWSER_MISSING" => (SidecarStatus::RunnerMissing, "BROWSER_MISSING".to_string(), message),
+        "NO_E2E_CONFIG" => (SidecarStatus::Unsupported, "NO_E2E_CONFIG".to_string(), message),
+        "NO_E2E_TESTS" => (SidecarStatus::Failed, "NO_E2E_TESTS".to_string(), message),
+        "E2E_RUN_FAILED" => (SidecarStatus::Failed, "E2E_RUN_FAILED".to_string(), message),
         "TIMEOUT" => (SidecarStatus::Failed, "TIMEOUT".to_string(), message),
         other if other.is_empty() => (SidecarStatus::Failed, "RUNNER_ERROR".to_string(), message),
         other => (SidecarStatus::Failed, other.to_string(), message),
@@ -236,9 +284,20 @@ pub fn map_error_reason(reason: Option<&str>, message: &str) -> (SidecarStatus, 
 
 /// Maps the `runner.runUnit` result object to the terminal outcome.
 pub fn map_run_result(result: &Value) -> RunUnitOutcome {
+    map_run_result_for(result, duyarga_contract::vocab::TestFramework::Angular)
+}
+
+/// Maps the `runner.runE2e` result object to the terminal outcome (#17). The
+/// protocol result shape is shared with `runner.runUnit`; only the framework
+/// carried by each result differs (`angular_e2e`).
+pub fn map_e2e_result(result: &Value) -> RunUnitOutcome {
+    map_run_result_for(result, duyarga_contract::vocab::TestFramework::AngularE2e)
+}
+
+fn map_run_result_for(result: &Value, framework: duyarga_contract::vocab::TestFramework) -> RunUnitOutcome {
     let status = result.get("status").and_then(|v| v.as_str()).unwrap_or("");
     let build_ok = result.get("build_ok").and_then(|v| v.as_bool()).unwrap_or(true);
-    let results = map_protocol_results(result.get("results").unwrap_or(&Value::Null));
+    let results = crate::vitest::map_protocol_results_for(result.get("results").unwrap_or(&Value::Null), framework);
     let totals = RunTotals::from_results(&results);
     let error_message = result
         .get("error_message")
@@ -303,6 +362,38 @@ pub fn resolve_runner_path(exe_dir: &Path, env_override: Option<&Path>) -> Resul
         TestkitErrorKind::RunnerMissing,
         "The test runner sidecar entry (packages/runner/runner.js) was not found next to the executable.",
     ))
+}
+
+/// Parses a `runner.hello` result object (protocol §5.7).
+pub fn parse_hello(value: &Value) -> SidecarHello {
+    let browsers = value
+        .get("browsers")
+        .and_then(|v| v.as_array())
+        .map(|arr| arr.iter().filter_map(|b| b.as_str().map(|s| s.to_string())).collect())
+        .unwrap_or_default();
+    SidecarHello {
+        protocol: value.get("protocol").and_then(|v| v.as_u64()).unwrap_or(0) as u32,
+        runner_version: value
+            .get("runner_version")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string(),
+        playwright_version: value
+            .get("playwright_version")
+            .and_then(|v| v.as_str())
+            .map(|s| s.to_string()),
+        node_version: value.get("node_version").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+        browsers,
+    }
+}
+
+/// Parses a `runner.discoverE2e` result object (#17).
+pub fn parse_e2e_discovery(value: &Value) -> E2eDiscovery {
+    E2eDiscovery {
+        supported: value.get("supported").and_then(|v| v.as_bool()).unwrap_or(false),
+        config_path: value.get("config_path").and_then(|v| v.as_str()).map(|s| s.to_string()),
+        reason: value.get("reason").and_then(|v| v.as_str()).map(|s| s.to_string()),
+    }
 }
 
 /// Locates the `node` executable on PATH.
@@ -569,22 +660,8 @@ impl RunnerClient for NodeRunnerClient {
         let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
         let value = self
             .exchange(&cwd, None, "runner.hello", json!({ "protocol": SIDECAR_PROTOCOL }), None, |_| {}, 15_000)
-            .map_err(|e| match e {
-                SidecarCallError::Start(err) => err,
-                SidecarCallError::Rpc(err) => TestkitError::new(TestkitErrorKind::SidecarError, err.message),
-                SidecarCallError::Crashed(msg) => TestkitError::new(TestkitErrorKind::SidecarCrashed, msg),
-                SidecarCallError::Cancelled => TestkitError::new(TestkitErrorKind::SidecarCrashed, "cancelled"),
-                SidecarCallError::TimedOut => TestkitError::new(TestkitErrorKind::Timeout, "sidecar hello timed out"),
-            })?;
-        Ok(SidecarHello {
-            protocol: value.get("protocol").and_then(|v| v.as_u64()).unwrap_or(0) as u32,
-            runner_version: value
-                .get("runner_version")
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
-                .to_string(),
-            node_version: value.get("node_version").and_then(|v| v.as_str()).unwrap_or("").to_string(),
-        })
+            .map_err(|e| map_exchange_error(e, "sidecar hello timed out"))?;
+        Ok(parse_hello(&value))
     }
 
     fn discover_unit(&self, workspace: &Path) -> Result<UnitDiscovery, TestkitError> {
@@ -598,13 +675,7 @@ impl RunnerClient for NodeRunnerClient {
                 |_| {},
                 30_000,
             )
-            .map_err(|e| match e {
-                SidecarCallError::Start(err) => err,
-                SidecarCallError::Rpc(err) => TestkitError::new(TestkitErrorKind::SidecarError, err.message),
-                SidecarCallError::Crashed(msg) => TestkitError::new(TestkitErrorKind::SidecarCrashed, msg),
-                SidecarCallError::Cancelled => TestkitError::new(TestkitErrorKind::SidecarCrashed, "cancelled"),
-                SidecarCallError::TimedOut => TestkitError::new(TestkitErrorKind::Timeout, "sidecar discovery timed out"),
-            })?;
+            .map_err(|e| map_exchange_error(e, "sidecar discovery timed out"))?;
         let mut discovery = UnitDiscovery {
             supported: value.get("supported").and_then(|v| v.as_bool()).unwrap_or(false),
             runner: value.get("runner").and_then(|v| v.as_str()).map(|s| s.to_string()),
@@ -624,6 +695,21 @@ impl RunnerClient for NodeRunnerClient {
             }
         }
         Ok(discovery)
+    }
+
+    fn discover_e2e(&self, workspace: &Path) -> Result<E2eDiscovery, TestkitError> {
+        let value = self
+            .exchange(
+                workspace,
+                None,
+                "runner.discoverE2e",
+                json!({ "workspace": workspace.to_string_lossy() }),
+                None,
+                |_| {},
+                30_000,
+            )
+            .map_err(|e| map_exchange_error(e, "sidecar e2e discovery timed out"))?;
+        Ok(parse_e2e_discovery(&value))
     }
 
     fn run_unit(
@@ -649,32 +735,42 @@ impl RunnerClient for NodeRunnerClient {
             |event| on_event(event),
             ceiling,
         );
-        match outcome {
-            Ok(value) => Ok(map_run_result(&value)),
-            Err(SidecarCallError::Start(err)) => Err(err),
-            Err(SidecarCallError::Rpc(err)) => {
-                let (status, code, message) = map_error_reason(err.reason.as_deref(), &err.message);
-                Ok(RunUnitOutcome::failed(status, &code, message))
-            }
-            Err(SidecarCallError::Cancelled) => Ok(RunUnitOutcome {
-                status: SidecarStatus::Cancelled,
-                build_ok: true,
-                totals: RunTotals::default(),
-                results: Vec::new(),
-                error_code: None,
-                error_message: None,
-            }),
-            Err(SidecarCallError::TimedOut) => Ok(RunUnitOutcome::failed(
-                SidecarStatus::Failed,
-                "TIMEOUT",
-                format!("The Angular test run exceeded its {} ms time limit.", request.timeout_ms),
-            )),
-            Err(SidecarCallError::Crashed(message)) => Ok(RunUnitOutcome::failed(
-                SidecarStatus::Crashed,
-                "RUNNER_CRASHED",
-                message,
-            )),
-        }
+        finish_sidecar_call(
+            outcome,
+            format!("The Angular test run exceeded its {} ms time limit.", request.timeout_ms),
+            map_run_result,
+        )
+    }
+
+    fn run_e2e(
+        &self,
+        request: &RunE2eRequest,
+        cancel: &CancelToken,
+        on_event: &mut dyn FnMut(RunnerEvent),
+    ) -> Result<RunE2eOutcome, TestkitError> {
+        let params = json!({
+            "run_id": request.run_id,
+            "workspace": request.workspace.to_string_lossy(),
+            "config_path": request.config_path,
+            "filter": request.filter.as_ref().map(|grep| json!({ "grep": grep })),
+            "base_url": request.base_url,
+            "timeout_ms": request.timeout_ms,
+        });
+        let ceiling = request.timeout_ms.saturating_add(CLIENT_TIMEOUT_GRACE_MS);
+        let outcome = self.exchange(
+            &request.workspace,
+            Some(&request.run_dir),
+            "runner.runE2e",
+            params,
+            Some((cancel, &request.run_id)),
+            |event| on_event(event),
+            ceiling,
+        );
+        finish_sidecar_call(
+            outcome,
+            format!("The Playwright e2e run exceeded its {} ms time limit.", request.timeout_ms),
+            map_e2e_result,
+        )
     }
 
     fn cancel(&self, run_id: &str) -> Result<(), TestkitError> {
@@ -694,5 +790,44 @@ impl RunnerClient for NodeRunnerClient {
 
     fn shutdown(&self) {
         self.clear_active();
+    }
+}
+
+fn map_exchange_error(error: SidecarCallError, timeout_message: &str) -> TestkitError {
+    match error {
+        SidecarCallError::Start(err) => err,
+        SidecarCallError::Rpc(err) => TestkitError::new(TestkitErrorKind::SidecarError, err.message),
+        SidecarCallError::Crashed(msg) => TestkitError::new(TestkitErrorKind::SidecarCrashed, msg),
+        SidecarCallError::Cancelled => TestkitError::new(TestkitErrorKind::SidecarCrashed, "cancelled"),
+        SidecarCallError::TimedOut => TestkitError::new(TestkitErrorKind::Timeout, timeout_message),
+    }
+}
+
+fn finish_sidecar_call(
+    outcome: Result<Value, SidecarCallError>,
+    timeout_message: String,
+    map_ok: impl FnOnce(&Value) -> RunUnitOutcome,
+) -> Result<RunUnitOutcome, TestkitError> {
+    match outcome {
+        Ok(value) => Ok(map_ok(&value)),
+        Err(SidecarCallError::Start(err)) => Err(err),
+        Err(SidecarCallError::Rpc(err)) => {
+            let (status, code, message) = map_error_reason(err.reason.as_deref(), &err.message);
+            Ok(RunUnitOutcome::failed(status, &code, message))
+        }
+        Err(SidecarCallError::Cancelled) => Ok(RunUnitOutcome {
+            status: SidecarStatus::Cancelled,
+            build_ok: true,
+            totals: RunTotals::default(),
+            results: Vec::new(),
+            error_code: None,
+            error_message: None,
+        }),
+        Err(SidecarCallError::TimedOut) => {
+            Ok(RunUnitOutcome::failed(SidecarStatus::Failed, "TIMEOUT", timeout_message))
+        }
+        Err(SidecarCallError::Crashed(message)) => {
+            Ok(RunUnitOutcome::failed(SidecarStatus::Crashed, "RUNNER_CRASHED", message))
+        }
     }
 }

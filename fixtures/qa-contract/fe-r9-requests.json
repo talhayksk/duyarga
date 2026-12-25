@@ -1,0 +1,92 @@
+{
+  "round": 9,
+  "tickets": ["#17"],
+  "note": "Cross-layer contract fixture for round 9 (#17 Angular e2e test generation/run + failure screenshot): tests.discover, tests.generate.prepare (target angular_e2e, selection {base_url, flows}), ai.decide (generate_tests), tests.generate.get, tests.generate.prepareWrite, approvals.decide (test_write), tests.get (generated + manual e2e runs), tests.screenshot (failure-moment PNG data URL), tests.run ({framework:'angular_e2e'}), tests.cancel and tests.history ({framework:'angular_e2e', limit:20}). Placeholders: <AI_CALL_ID>, <GENERATED_TEST_ID>, <APPROVAL_ID>, <RUN_ID>, <TEST_RESULT_ID>, <CLIENT_REQUEST_ID>. Consumed by packages/ui/src/r9-cross-layer.test.tsx (FE emits these shapes against the BE-shaped MockTransport) and reusable for a QA cross-layer replay against the real core. FE sends client_request_id as test-write-<approval_id>; the fixture normalizes it to <CLIENT_REQUEST_ID>.",
+  "steps": [
+    {
+      "step": "tests-discover",
+      "method": "tests.discover",
+      "params": {},
+      "expectKeys": ["supported_frameworks", "workspace_kind", "projects"]
+    },
+    {
+      "step": "tests-generate-prepare-e2e",
+      "method": "tests.generate.prepare",
+      "params": {
+        "target": "angular_e2e",
+        "selection": {
+          "base_url": "http://localhost:4200",
+          "flows": [
+            {
+              "name": "Giriş yapıp sipariş listesini açar",
+              "description": "Kullanıcı giriş yapar, Siparişler menüsüne gider, liste yüklenir"
+            },
+            {
+              "name": "Sipariş formu doğrular",
+              "description": "Form açılır, zorunlu alanlar doğrulanır"
+            }
+          ]
+        }
+      },
+      "expectKeys": ["ai_call_id", "provider", "connection_kind", "provider_label", "items", "not_sent", "status"]
+    },
+    {
+      "step": "generate-decide",
+      "method": "ai.decide",
+      "params": { "ai_call_id": "<AI_CALL_ID>", "decision": "approve" },
+      "expectKeys": ["ai_call_id", "status", "decision", "generated_test_id"]
+    },
+    {
+      "step": "tests-generate-get",
+      "method": "tests.generate.get",
+      "params": { "generated_test_id": "<GENERATED_TEST_ID>" },
+      "expectKeys": ["id", "session_id", "target", "selection", "files", "state", "approval_id", "run_id"]
+    },
+    {
+      "step": "tests-generate-prepare-write",
+      "method": "tests.generate.prepareWrite",
+      "params": { "generated_test_id": "<GENERATED_TEST_ID>" },
+      "expectKeys": ["approval_id", "payload_hash", "payload"]
+    },
+    {
+      "step": "approvals-test-write",
+      "method": "approvals.decide",
+      "params": {
+        "approval_id": "<APPROVAL_ID>",
+        "decision": "approve",
+        "client_request_id": "<CLIENT_REQUEST_ID>"
+      },
+      "expectKeys": ["approval", "generated_test_id", "test_run_id"]
+    },
+    {
+      "step": "tests-get",
+      "method": "tests.get",
+      "params": { "run_id": "<RUN_ID>" },
+      "expectKeys": ["run", "results"]
+    },
+    {
+      "step": "tests-screenshot",
+      "method": "tests.screenshot",
+      "params": { "test_result_id": "<TEST_RESULT_ID>" },
+      "expectKeys": ["test_result_id", "mime", "data_url", "bytes"]
+    },
+    {
+      "step": "tests-run-e2e",
+      "method": "tests.run",
+      "params": { "framework": "angular_e2e" },
+      "expectKeys": ["run", "results"]
+    },
+    {
+      "step": "tests-cancel",
+      "method": "tests.cancel",
+      "params": { "run_id": "<RUN_ID>" },
+      "expectKeys": ["run_id", "cancelled", "status"]
+    },
+    {
+      "step": "tests-history-e2e",
+      "method": "tests.history",
+      "params": { "framework": "angular_e2e", "limit": 20 },
+      "expectKeys": ["items"]
+    }
+  ]
+}

@@ -187,16 +187,27 @@ fn generate_commands_require_consent_and_validate_selection_target_and_project()
 
     dotnet_workspace(&env);
 
-    // target must be one of the closed vocabulary; angular_e2e is rejected this round.
+    // angular_e2e (#17) is accepted as a target now; its selection is validated
+    // separately (a dotnet-only field is rejected with the field name).
     let error = err(env.engine.call(
         "tests.generate.prepare",
         json!({ "target": "angular_e2e", "selection": { "modules": [{ "name": "AppComponent" }] } }),
     ));
+    assert_eq!(error.code, duyarga_contract::ErrorCode::InvalidParams);
+    assert_eq!(error.details.unwrap()["field"], "selection.modules");
+    let error = err(env.engine.call(
+        "tests.generate.prepare",
+        json!({ "target": "angular_e2e", "selection": {
+            "base_url": "https://staging.example.com",
+            "flows": [{ "name": "Akış", "description": "Açıklama" }]
+        } }),
+    ));
     assert_eq!(error.code, duyarga_contract::ErrorCode::TestFrameworkUnsupported);
     let details = error.details.unwrap();
     assert_eq!(details["target"], "angular_e2e");
-    assert_eq!(details["reason"], "not_supported_in_this_round");
-    assert_eq!(details["supported_targets"], json!(["dotnet"]));
+    assert_eq!(details["reason"], "not_angular");
+    assert_eq!(details["supported_frameworks"], json!(["dotnet", "angular"]));
+    assert_eq!(details["supported_label"], ".NET/C# + Angular/TypeScript");
     let error = err(env.engine.call(
         "tests.generate.prepare",
         json!({ "target": "java", "selection": { "modules": [{ "name": "M" }] } }),

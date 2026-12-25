@@ -7,7 +7,8 @@ import type { TestRunStatus } from "./TestRunStatus";
  */
 export type TestRun = { id: string, session_id: string, workspace_id: string, framework: TestFramework, 
 /**
- * Resolved target: .NET workspace-relative `.csproj`/`.sln` path, Angular project name.
+ * Resolved target: .NET workspace-relative `.csproj`/`.sln` path, Angular project name,
+ * `angular_e2e` workspace-relative Playwright config path (`playwright.config.ts`).
  */
 target?: string, filter?: string, 
 /**

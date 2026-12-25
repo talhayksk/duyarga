@@ -3,16 +3,17 @@
 //
 // Usage: node runner.js --workspace <abs> --run-dir <abs> --protocol 1
 //
-// Methods of this round (#13/#15):
+// Methods (#13/#15 unit tests, #17 Playwright e2e):
 //   runner.hello          {protocol:1} -> {protocol, runner_version, playwright_version, node_version, browsers}
 //   runner.discoverUnit   {workspace}  -> {supported:true, projects, runner:"vitest"} | {supported:false, reason}
 //   runner.runUnit        {run_id, workspace, project, filter?, timeout_ms}
 //                                     -> {status, build_ok, totals, results}
+//   runner.discoverE2e    {workspace}  -> {supported:true, config_path} | {supported:false, reason}
+//   runner.runE2e         {run_id, workspace, config_path, filter?{grep}, base_url?, timeout_ms}
+//                                     -> {status, build_ok, totals, results}
 //   runner.cancel         {run_id}     -> {cancelled}          (notification: runner.cancelled)
 //   runner.shutdown       {}           -> {} and exit
 // Notifications: runner.progress {run_id, passed, failed, skipped, completed, total}.
-// E2E methods (runner.discoverE2e / runner.runE2e) are NOT part of this round:
-// they return JSON-RPC method-not-found (-32601).
 //
 // No port is opened; stdio only; the child runs with the user's rights.
 
@@ -30,6 +31,8 @@ import {
 } from './src/protocol.js';
 import { discoverUnit } from './src/angular.js';
 import { runUnit } from './src/runUnit.js';
+import { discoverE2e, runE2e } from './src/runE2e.js';
+import { playwrightHelloInfo } from './src/playwright.js';
 
 const here = dirname(fileURLToPath(import.meta.url));
 let runnerVersion = '0.1.0';
@@ -71,9 +74,8 @@ async function handleRequest(id, method, params) {
       reply(process.stdout, id, {
         protocol: PROTOCOL_VERSION,
         runner_version: runnerVersion,
-        playwright_version: null,
+        ...playwrightHelloInfo(workspace),
         node_version: process.version,
-        browsers: [],
       });
       return;
     }
@@ -82,6 +84,13 @@ async function handleRequest(id, method, params) {
         ? resolve(params.workspace)
         : workspace;
       reply(process.stdout, id, discoverUnit(target));
+      return;
+    }
+    case 'runner.discoverE2e': {
+      const target = params && typeof params.workspace === 'string' && params.workspace !== ''
+        ? resolve(params.workspace)
+        : workspace;
+      reply(process.stdout, id, discoverE2e(target));
       return;
     }
     case 'runner.runUnit': {
@@ -97,6 +106,35 @@ async function handleRequest(id, method, params) {
       };
       try {
         const result = await runUnit({
+          workspace: request.workspace,
+          runDir,
+          params: request,
+          emit: emitProgress,
+          register: registerActive,
+        });
+        reply(process.stdout, id, result);
+      } catch (error) {
+        if (error instanceof RunnerError) {
+          replyError(process.stdout, id, -32000, error.message, error.reason);
+        } else {
+          replyError(process.stdout, id, -32603, `runner failure: ${error?.message ?? error}`, 'RUNNER_ERROR');
+        }
+      }
+      return;
+    }
+    case 'runner.runE2e': {
+      if (activeRun) {
+        replyError(process.stdout, id, -32000, 'A test run is already active.', 'RUNNER_ERROR');
+        return;
+      }
+      const request = {
+        ...(params ?? {}),
+        workspace: params && typeof params.workspace === 'string' && params.workspace !== ''
+          ? resolve(params.workspace)
+          : workspace,
+      };
+      try {
+        const result = await runE2e({
           workspace: request.workspace,
           runDir,
           params: request,

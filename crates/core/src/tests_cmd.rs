@@ -27,8 +27,8 @@ use duyarga_testkit::dotnet::{
 };
 use duyarga_testkit::model::{disambiguate_keys, CancelToken, RunTotals, TestResultData};
 use duyarga_testkit::sidecar::{
-    NodeRunnerClient, RunUnitOutcome, RunUnitRequest, RunnerClient, RunnerEvent, SidecarStatus,
-    DEFAULT_ANGULAR_TIMEOUT_MS,
+    NodeRunnerClient, RunE2eRequest, RunUnitOutcome, RunUnitRequest, RunnerClient, RunnerEvent,
+    SidecarStatus, DEFAULT_ANGULAR_TIMEOUT_MS,
 };
 use duyarga_testkit::{TestkitError, TestkitErrorKind};
 use serde_json::{json, Value};
@@ -40,6 +40,10 @@ const DEFAULT_LIST_LIMIT: u32 = 50;
 const MAX_LIST_LIMIT: u32 = 200;
 /// Maximum `evt.tests.progress` notifications emitted per run (deduplicated).
 const MAX_PROGRESS_EVENTS: u32 = 20;
+/// Default Playwright e2e run timeout (10 minutes).
+const DEFAULT_E2E_TIMEOUT_MS: u64 = 600_000;
+/// Maximum screenshot size read by `tests.screenshot` (5 MiB, matches the sidecar copy limit).
+const MAX_SCREENSHOT_BYTES: u64 = 5 * 1024 * 1024;
 
 /// The supported first set, in display order (criteria #13/#15: the product
 /// says which set it supports when a project is not runnable).
@@ -83,6 +87,36 @@ fn test_run_not_found(id: &str) -> ApiError {
 
 fn supported_frameworks_json() -> Value {
     json!(["dotnet", "angular"])
+}
+
+fn playwright_unavailable() -> ApiError {
+    ApiError::with_details(
+        ErrorCode::PlaywrightUnavailable,
+        format!("Playwright is not available for this workspace. Supported frameworks: {SUPPORTED_LABEL}."),
+        json!({
+            "framework": "angular_e2e",
+            "target": "angular_e2e",
+            "reason": "NO_PLAYWRIGHT",
+            "supported_frameworks": supported_frameworks_json(),
+            "supported_label": SUPPORTED_LABEL,
+        }),
+    )
+}
+
+fn test_result_not_found(id: &str) -> ApiError {
+    ApiError::with_details(
+        ErrorCode::TestResultNotFound,
+        format!("No test result with id {id}"),
+        json!({ "test_result_id": id }),
+    )
+}
+
+fn screenshot_not_found(test_result_id: &str, reason: &str) -> ApiError {
+    ApiError::with_details(
+        ErrorCode::TestScreenshotNotFound,
+        "The screenshot of this test result is not available in the run directory.",
+        json!({ "test_result_id": test_result_id, "reason": reason }),
+    )
 }
 
 /// Typed error when the workspace has no runnable tests of the requested
@@ -239,6 +273,36 @@ fn angular_project_info(project: &AngularProject) -> TestProjectInfo {
     }
 }
 
+/// `tests.discover` e2e entry (#17): the sidecar resolves Playwright/config/
+/// spec files; `tests.discover` never spawns Playwright itself.
+fn e2e_project_info(sidecar: &dyn RunnerClient, workspace_path: &Path) -> TestProjectInfo {
+    match sidecar.discover_e2e(workspace_path) {
+        Ok(discovery) => TestProjectInfo {
+            framework: TestFramework::AngularE2e,
+            name: "e2e".to_string(),
+            path: discovery
+                .config_path
+                .clone()
+                .unwrap_or_else(|| "playwright.config.ts".to_string()),
+            runner: Some(TestRunner::Playwright),
+            supported: discovery.supported,
+            reason: if discovery.supported {
+                None
+            } else {
+                discovery.reason.or_else(|| Some("NO_PLAYWRIGHT".to_string()))
+            },
+        },
+        Err(err) => TestProjectInfo {
+            framework: TestFramework::AngularE2e,
+            name: "e2e".to_string(),
+            path: "playwright.config.ts".to_string(),
+            runner: Some(TestRunner::Playwright),
+            supported: false,
+            reason: Some(err.reason_code().to_string()),
+        },
+    }
+}
+
 fn discover_for_workspace(
     workspace_path: &Path,
     framework: Option<TestFramework>,
@@ -246,10 +310,10 @@ fn discover_for_workspace(
     let dotnet = discover_dotnet(workspace_path);
     let angular = discover_angular(workspace_path);
     let mut projects: Vec<TestProjectInfo> = Vec::new();
-    if framework != Some(TestFramework::Angular) {
+    if matches!(framework, None | Some(TestFramework::Dotnet)) {
         projects.extend(dotnet_project_infos(&dotnet));
     }
-    if framework != Some(TestFramework::Dotnet) {
+    if matches!(framework, None | Some(TestFramework::Angular)) {
         projects.extend(angular.projects.iter().map(angular_project_info));
     }
     (
@@ -537,11 +601,54 @@ fn finalize_task(
         .remove(&ctx.run_id);
 }
 
+fn run_sidecar_with_progress(
+    ctx: &RunTaskContext,
+    call: impl FnOnce(&mut dyn FnMut(RunnerEvent)) -> Result<RunUnitOutcome, TestkitError>,
+) -> (RunOutcomeData, Option<(u32, u32, u32, u32, u32)>) {
+    let mut emitted: u32 = 0;
+    let mut last: Option<(u32, u32, u32, u32, u32)> = None;
+    let run_id = ctx.run_id.clone();
+    let events = ctx.events.clone();
+    let mut on_event = |event: RunnerEvent| {
+        let RunnerEvent::Progress {
+            run_id: event_run,
+            passed,
+            failed,
+            skipped,
+            completed,
+            total,
+        } = event;
+        let run_id_for_event = if event_run.is_empty() { run_id.clone() } else { event_run };
+        let key = (passed, failed, skipped, completed, total);
+        if last == Some(key) {
+            return;
+        }
+        let is_final = total > 0 && completed >= total;
+        if emitted > 0 && !is_final && emitted >= MAX_PROGRESS_EVENTS {
+            return;
+        }
+        last = Some(key);
+        emitted += 1;
+        events.emit(&Event::TestsProgress(TestsProgressEvent {
+            run_id: run_id_for_event,
+            passed,
+            failed,
+            skipped,
+            completed,
+            total,
+        }));
+    };
+    let result = call(&mut on_event);
+    let outcome = map_sidecar_outcome(result);
+    let totals = RunTotals::from_results(&outcome.results);
+    let final_key = (totals.passed, totals.failed, totals.skipped, totals.total, totals.total);
+    let emit_progress = if last != Some(final_key) { Some(final_key) } else { None };
+    (outcome, emit_progress)
+}
+
 fn run_task(ctx: RunTaskContext, token: Arc<CancelToken>) {
     let started = Instant::now();
-    let outcome: RunOutcomeData;
-    let mut emit_progress: Option<(u32, u32, u32, u32, u32)> = None;
-    match ctx.framework {
+    let (outcome, emit_progress): (RunOutcomeData, Option<(u32, u32, u32, u32, u32)>) = match ctx.framework {
         TestFramework::Dotnet => {
             let request = DotnetRunRequest {
                 run_id: ctx.run_id.clone(),
@@ -552,11 +659,13 @@ fn run_task(ctx: RunTaskContext, token: Arc<CancelToken>) {
                 results_dir: ctx.run_dir.clone(),
                 timeout_ms: DEFAULT_DOTNET_TIMEOUT_MS,
             };
-            let result = ctx.runtime.dotnet.run(&request, &token);
-            outcome = map_dotnet_outcome(result);
+            let outcome = map_dotnet_outcome(ctx.runtime.dotnet.run(&request, &token));
             let totals = RunTotals::from_results(&outcome.results);
             // .NET results are only known when dotnet exits: one final progress count.
-            emit_progress = Some((totals.passed, totals.failed, totals.skipped, totals.total, totals.total));
+            (
+                outcome,
+                Some((totals.passed, totals.failed, totals.skipped, totals.total, totals.total)),
+            )
         }
         TestFramework::Angular => {
             let request = RunUnitRequest {
@@ -567,48 +676,25 @@ fn run_task(ctx: RunTaskContext, token: Arc<CancelToken>) {
                 timeout_ms: DEFAULT_ANGULAR_TIMEOUT_MS,
                 run_dir: ctx.run_dir.clone(),
             };
-            let mut emitted: u32 = 0;
-            let mut last: Option<(u32, u32, u32, u32, u32)> = None;
-            let run_id = ctx.run_id.clone();
-            let events = ctx.events.clone();
-            let mut on_event = |event: RunnerEvent| {
-                let RunnerEvent::Progress {
-                    run_id: event_run,
-                    passed,
-                    failed,
-                    skipped,
-                    completed,
-                    total,
-                } = event;
-                let run_id_for_event = if event_run.is_empty() { run_id.clone() } else { event_run };
-                let key = (passed, failed, skipped, completed, total);
-                if last == Some(key) {
-                    return;
-                }
-                let is_final = total > 0 && completed >= total;
-                if emitted > 0 && !is_final && emitted >= MAX_PROGRESS_EVENTS {
-                    return;
-                }
-                last = Some(key);
-                emitted += 1;
-                events.emit(&Event::TestsProgress(TestsProgressEvent {
-                    run_id: run_id_for_event,
-                    passed,
-                    failed,
-                    skipped,
-                    completed,
-                    total,
-                }));
-            };
-            let result = ctx.runtime.sidecar.run_unit(&request, &token, &mut on_event);
-            outcome = map_sidecar_outcome(result);
-            let totals = RunTotals::from_results(&outcome.results);
-            let final_key = (totals.passed, totals.failed, totals.skipped, totals.total, totals.total);
-            if last != Some(final_key) {
-                emit_progress = Some(final_key);
-            }
+            run_sidecar_with_progress(&ctx, |on_event| {
+                ctx.runtime.sidecar.run_unit(&request, &token, on_event)
+            })
         }
-    }
+        TestFramework::AngularE2e => {
+            let request = RunE2eRequest {
+                run_id: ctx.run_id.clone(),
+                workspace: ctx.workspace_path.clone(),
+                config_path: ctx.target.clone(),
+                filter: ctx.filter.clone(),
+                base_url: None,
+                timeout_ms: DEFAULT_E2E_TIMEOUT_MS,
+                run_dir: ctx.run_dir.clone(),
+            };
+            run_sidecar_with_progress(&ctx, |on_event| {
+                ctx.runtime.sidecar.run_e2e(&request, &token, on_event)
+            })
+        }
+    };
     let duration_ms = started.elapsed().as_millis() as u64;
     finalize_task(&ctx, outcome, duration_ms, emit_progress);
 }
@@ -637,8 +723,16 @@ impl Engine {
         self.require_privacy_consent()?;
         let p: TestsDiscoverParams = parse_params(params)?;
         let workspace = self.active_workspace_row()?.ok_or_else(no_active_workspace)?;
-        let (mut result, _, _) = discover_for_workspace(Path::new(&workspace.path), p.framework);
+        let workspace_path = Path::new(&workspace.path);
+        let (mut result, _, angular) = discover_for_workspace(workspace_path, p.framework);
         result.workspace_kind = workspace.kind;
+        if angular.has_angular_json
+            && matches!(p.framework, None | Some(TestFramework::AngularE2e))
+        {
+            result
+                .projects
+                .push(e2e_project_info(self.test_runtime.sidecar.as_ref(), workspace_path));
+        }
         to_value(result)
     }
 
@@ -737,6 +831,39 @@ impl Engine {
                         return Err(map_testkit_error(&err, framework));
                     }
                     Ok((project.name, project.runner))
+                }
+                TestFramework::AngularE2e => {
+                    let discovery = discover_angular(workspace_path);
+                    if !discovery.has_angular_json {
+                        return Err(framework_unsupported(
+                            framework,
+                            "not_angular",
+                            "This workspace has no angular.json (Angular/TypeScript project).".to_string(),
+                        ));
+                    }
+                    let e2e = self
+                        .test_runtime
+                        .sidecar
+                        .discover_e2e(workspace_path)
+                        .map_err(|err| map_testkit_error(&err, framework))?;
+                    if !e2e.supported {
+                        let reason = e2e.reason.unwrap_or_else(|| "NO_PLAYWRIGHT".to_string());
+                        if reason == "NO_PLAYWRIGHT" {
+                            return Err(playwright_unavailable());
+                        }
+                        let message = match reason.as_str() {
+                            "NO_E2E_CONFIG" => {
+                                "No Playwright config (playwright.config.ts) was found in this workspace."
+                            }
+                            "NO_E2E_TESTS" => "No Playwright e2e tests were found in this workspace.",
+                            _ => "Playwright e2e tests cannot run in this workspace.",
+                        };
+                        return Err(framework_unsupported(framework, &reason, message.to_string()));
+                    }
+                    let config_path = e2e.config_path.ok_or_else(|| {
+                        ApiError::internal("the runner reported a supported e2e project without a config path")
+                    })?;
+                    Ok((config_path, Some(TestRunner::Playwright)))
                 }
             }
         })();
@@ -893,9 +1020,9 @@ impl Engine {
             {
                 token.cancel();
             }
-            // Best effort: ask a live Angular sidecar to stop its child now
+            // Best effort: ask a live Angular / Playwright sidecar to stop its child now
             // (the Node client also observes the token itself).
-            if row.framework_enum() == TestFramework::Angular {
+            if matches!(row.framework_enum(), TestFramework::Angular | TestFramework::AngularE2e) {
                 let _ = self.test_runtime.sidecar.cancel(run_id);
             }
             let now = now_utc();
@@ -983,6 +1110,74 @@ impl Engine {
         })
     }
 
+    /// `tests.screenshot` (#17): returns the stored failure screenshot of one
+    /// e2e test result as a PNG data URL. Reads only `test_results.screenshot_path`,
+    /// resolved strictly under `<appdata>/runs/<run_id>/shots/` (no traversal,
+    /// absolute paths or symlink escapes), bounded to 5 MiB.
+    pub(crate) fn cmd_tests_screenshot(&self, params: Value) -> Result<Value, ApiError> {
+        self.require_privacy_consent()?;
+        let p: TestsScreenshotParams = parse_params(params)?;
+        let id = p.test_result_id.trim();
+        if id.is_empty() {
+            return Err(ApiError::param("test_result_id", "test_result_id must not be empty"));
+        }
+        let row = {
+            let conn = self.db.conn();
+            tests_repo::get_result(&conn, id)
+                .map_err(map_store_error)?
+                .ok_or_else(|| test_result_not_found(id))?
+        };
+        let Some(raw_rel) = row.screenshot_path.as_deref().map(str::trim).filter(|s| !s.is_empty()) else {
+            return Err(screenshot_not_found(id, "no_screenshot"));
+        };
+        let Ok(normalized) = duyarga_wsops::normalize_rel_path(raw_rel) else {
+            return Err(screenshot_not_found(id, "invalid_path"));
+        };
+        if !normalized.starts_with("shots/") {
+            return Err(screenshot_not_found(id, "outside_shots"));
+        }
+        let Ok(run_id) = duyarga_wsops::normalize_rel_path(&row.run_id) else {
+            return Err(screenshot_not_found(id, "invalid_run_id"));
+        };
+        if run_id.contains('/') {
+            return Err(screenshot_not_found(id, "invalid_run_id"));
+        }
+        let run_dir = self.data_dir.join("runs").join(&run_id);
+        let path = duyarga_wsops::resolve_in_workspace(&run_dir, &normalized)
+            .map_err(|_| screenshot_not_found(id, "missing"))?;
+        let meta = std::fs::metadata(&path).map_err(|_| screenshot_not_found(id, "missing"))?;
+        if !meta.is_file() {
+            return Err(screenshot_not_found(id, "missing"));
+        }
+        let size = meta.len();
+        if size > MAX_SCREENSHOT_BYTES {
+            return Err(ApiError::with_details(
+                ErrorCode::TestScreenshotTooLarge,
+                format!("The screenshot is {size} bytes (limit {MAX_SCREENSHOT_BYTES})."),
+                json!({ "test_result_id": id, "bytes": size, "max_bytes": MAX_SCREENSHOT_BYTES }),
+            ));
+        }
+        let bytes = std::fs::read(&path).map_err(|_| screenshot_not_found(id, "missing"))?;
+        if bytes.is_empty() {
+            return Err(screenshot_not_found(id, "empty"));
+        }
+        if bytes.len() as u64 > MAX_SCREENSHOT_BYTES {
+            return Err(ApiError::with_details(
+                ErrorCode::TestScreenshotTooLarge,
+                format!("The screenshot exceeds the {MAX_SCREENSHOT_BYTES} byte limit."),
+                json!({ "test_result_id": id, "bytes": bytes.len(), "max_bytes": MAX_SCREENSHOT_BYTES }),
+            ));
+        }
+        use base64::Engine as _;
+        let encoded = base64::engine::general_purpose::STANDARD.encode(&bytes);
+        to_value(TestScreenshotResult {
+            test_result_id: id.to_string(),
+            mime: "image/png".to_string(),
+            data_url: format!("data:image/png;base64,{encoded}"),
+            bytes: bytes.len() as u32,
+        })
+    }
+
     fn test_run_detail(&self, run_id: &str) -> Result<TestRunDetail, ApiError> {
         let conn = self.db.conn();
         let row = tests_repo::get_run(&conn, run_id)
@@ -1017,7 +1212,7 @@ impl Engine {
             let changed = {
                 let conn = self.db.conn();
                 if let Some(row) = tests_repo::get_run(&conn, run_id).map_err(map_store_error)? {
-                    if row.framework_enum() == TestFramework::Angular {
+                    if matches!(row.framework_enum(), TestFramework::Angular | TestFramework::AngularE2e) {
                         let _ = self.test_runtime.sidecar.cancel(run_id);
                     }
                 }

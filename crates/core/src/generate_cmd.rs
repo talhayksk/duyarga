@@ -35,20 +35,44 @@ use duyarga_store::rows::{
     NewSnapshotRow,
 };
 use duyarga_store::StoreError;
+use duyarga_testkit::angular::discover_angular;
 use duyarga_testkit::dotnet::{discover_dotnet, has_dotnet_files, infer_dotnet_runner};
 use duyarga_wsops::guard::{classify, is_test_file, FilePatch, GuardResult};
 use duyarga_wsops::path::MAX_EDIT_FILE_BYTES;
 use duyarga_wsops::snapshot::{apply_writes, file_sha256, restore_snapshot, take_snapshot, ManifestEntry};
 use duyarga_wsops::{normalize_rel_path, read_text, sha256_hex as ws_sha256_hex, unified_diff};
+use regex::Regex;
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::path::Path;
+use std::sync::OnceLock;
 
 pub(crate) const MAX_SELECTION_ITEMS: usize = 20;
 pub(crate) const MAX_ENDPOINT_PATH_CHARS: usize = 512;
 pub(crate) const MAX_MODULE_NAME_CHARS: usize = 200;
 pub(crate) const MAX_SELECTION_DESCRIPTION_CHARS: usize = 500;
 pub(crate) const MAX_ENV_URL_CHARS: usize = 500;
+/// `angular_e2e` selection bounds (#17): 1..=20 flows, name 1..=80, description 1..=2000.
+pub(crate) const MAX_FLOW_ITEMS: usize = 20;
+pub(crate) const MAX_FLOW_NAME_CHARS: usize = 80;
+pub(crate) const MAX_FLOW_DESCRIPTION_CHARS: usize = 2000;
+/// Generated Playwright config / spec file names (#17).
+pub(crate) const E2E_CONFIG_FILE: &str = "playwright.config.ts";
+const E2E_CONFIG_CANDIDATES: &[&str] = &[
+    "playwright.config.ts",
+    "playwright.config.js",
+    "playwright.config.mjs",
+    "playwright.config.cjs",
+    "playwright.config.mts",
+    "playwright.config.cts",
+];
+const E2E_SPEC_DIR: &str = "e2e";
+const E2E_SPEC_SUFFIX: &str = ".spec.ts";
+const MAX_E2E_SLUG_CHARS: usize = 64;
+const MAX_E2E_ANGULAR_EXCERPT_CHARS: usize = 4000;
+const MAX_E2E_PACKAGE_EXCERPT_CHARS: usize = 3000;
+const MAX_E2E_APP_FILE_EXCERPT_CHARS: usize = 6000;
+const MAX_E2E_CANDIDATE_APP_FILES: usize = 2;
 
 /// Generated-test proposal limits (all-or-nothing validation).
 pub(crate) const MAX_GENERATION_RESPONSE_BYTES: usize = 512 * 1024;
@@ -65,6 +89,8 @@ pub(crate) const MAX_TEST_FILE_EXCERPT_CHARS: usize = 6000;
 pub(crate) const MAX_TEST_FILE_EXCERPTS: usize = 3;
 
 pub(crate) const GENERATION_INSTRUCTION: &str = "Sen Duyarga'nın .NET test üretme asistanısın. Sana gönderilen hedef, seçim (API uç noktaları ve/veya modüller, test ortamı adresi, varsa hedef test projesi) ve sınırlı proje bilgisine göre seçilenler için çalıştırılabilir .NET (C#) API ve birim testleri üret. Yalnızca şu biçimde tek bir JSON nesnesi döndür: {\"summary\": \"<kısa Türkçe özet>\", \"files\": [{\"path\": \"<çalışma klasörüne göreli dosya yolu>\", \"content\": \"<dosyanın tam içeriği>\"}]}. Başka açıklama, markdown veya kod bloğu ekleme. Kurallar: yalnızca .cs ve .csproj dosyaları üret; test dosyaları test konumunda olsun (ör. tests/<Proje>.Tests/...); en fazla 10 dosya, dosya başına en fazla 128 KiB; mevcut bir test dosyasını değiştiriyorsan mevcut testleri silme, atlama, devre dışı bırakma veya beklenen değerlerini değiştirme. Test projesi yoksa test çerçevesi referansları içeren yeni bir *.Tests.csproj öner. API testleri yalnızca verilen test ortamı adresine (test_env_url) istek göndersin; HttpClient.BaseAddress bu adresten gelsin; başka dış adres kullanma. Mevcut test projesi/çerçevesi varsa onu kullan.";
+
+pub(crate) const E2E_GENERATION_INSTRUCTION: &str = "Sen Duyarga'nın Angular/TypeScript e2e (Playwright) test üretme asistanısın. Sana gönderilen hedef, uygulama başlangıç adresi (base_url), seçilen kullanıcı akışları (ad + açıklama) ve sınırlı proje bilgisine göre her seçili akış için çalıştırılabilir Playwright testi üret. Yalnızca şu biçimde tek bir JSON nesnesi döndür: {\"summary\": \"<kısa Türkçe özet>\", \"files\": [{\"path\": \"<çalışma klasörüne göreli dosya yolu>\", \"content\": \"<dosyanın tam içeriği>\"}]}. Başka açıklama, markdown veya kod bloğu ekleme. Kurallar: yalnızca şu dosya yollarını üret: her akış için `e2e/<slug>.spec.ts` (slug: akış adının küçük harfli ASCII karşılığı, boşluk/özel karakterler '-', ör. `e2e/siparis-listesi.spec.ts`) ve projede Playwright yapılandırması yoksa `playwright.config.ts`. En fazla 10 dosya, dosya başına en fazla 128 KiB. Her spec dosyası `import { test, expect } from '@playwright/test';` içersin ve akışı `test('<akış adı>', async ({ page }) => { ... })` içinde uygulasın; her mantıksal adımı `await test.step('<adım adı>', async () => { ... })` ile sarmalasın; gezinmeler `page.goto('/')` gibi baseURL'e göreli olsun; doğrulamalar `expect(...)` ile yapılsın. `playwright.config.ts` şablonu: `import { defineConfig, devices } from '@playwright/test'; export default defineConfig({ testDir: './e2e', use: { baseURL: '<base_url>', trace: 'retain-on-failure' }, projects: [{ name: 'chromium', use: { ...devices['Desktop Chrome'] } }] });` ve baseURL birebir verilen base_url olsun. Hiçbir testi `.skip`, `.only`, `.fixme`, `xit`, `fit`, `xdescribe` ile atlama, devre dışı bırakma veya silme; mevcut e2e testlerine ve mevcut Playwright yapılandırmasına dokunma. Yalnızca verilen base_url adresine karşı çalışacak testler üret.";
 
 pub(crate) fn generated_test_not_found(id: &str) -> ApiError {
     ApiError::with_details(
@@ -219,8 +245,22 @@ fn validate_description(
     }
 }
 
-/// Validates and normalizes a `tests.generate.prepare` selection.
+/// Validates and normalizes a `tests.generate.prepare` .NET (`dotnet`) selection.
 pub(crate) fn validate_selection(selection: &TestGenerateSelection) -> Result<TestGenerateSelection, ApiError> {
+    if selection.base_url.as_deref().map(str::trim).is_some_and(|s| !s.is_empty()) {
+        return Err(invalid_field(
+            "selection.base_url",
+            "base_url is only supported for the angular_e2e target",
+            "not_supported_for_target",
+        ));
+    }
+    if selection.flows.as_ref().is_some_and(|f| !f.is_empty()) {
+        return Err(invalid_field(
+            "selection.flows",
+            "flows are only supported for the angular_e2e target",
+            "not_supported_for_target",
+        ));
+    }
     let endpoints = selection.endpoints.clone().unwrap_or_default();
     let modules = selection.modules.clone().unwrap_or_default();
     if endpoints.is_empty() && modules.is_empty() {
@@ -326,6 +366,144 @@ pub(crate) fn validate_selection(selection: &TestGenerateSelection) -> Result<Te
         modules: if normalized_modules.is_empty() { None } else { Some(normalized_modules) },
         project,
         test_env_url,
+        base_url: None,
+        flows: None,
+    })
+}
+
+/// Derives the lowercase ASCII file slug of an e2e flow name (#17):
+/// Turkish letters are transliterated, other non-ASCII-alphanumerics become
+/// `-`, runs collapse, the result is trimmed to 40 chars and is never empty.
+pub(crate) fn flow_slug(name: &str) -> String {
+    let mut out = String::new();
+    let mut last_dash = false;
+    for ch in name.trim().chars() {
+        let mapped: Option<char> = match ch.to_ascii_lowercase() {
+            'ç' => Some('c'),
+            'ğ' => Some('g'),
+            'ı' | 'i' | 'İ' => Some('i'),
+            'ö' => Some('o'),
+            'ş' => Some('s'),
+            'ü' => Some('u'),
+            c if c.is_ascii_lowercase() || c.is_ascii_digit() => Some(c),
+            _ => None,
+        };
+        match mapped {
+            Some(c) => {
+                out.push(c);
+                last_dash = false;
+            }
+            None => {
+                if !out.is_empty() && !last_dash {
+                    out.push('-');
+                    last_dash = true;
+                }
+            }
+        }
+    }
+    let trimmed = out.trim_matches('-');
+    let mut slug: String = trimmed.chars().take(40).collect();
+    while slug.ends_with('-') {
+        slug.pop();
+    }
+    if slug.is_empty() {
+        "flow".to_string()
+    } else {
+        slug
+    }
+}
+
+/// Validates and normalizes an `angular_e2e` selection (#17): absolute
+/// `base_url` and 1..=20 flows with unique names/slugs; .NET-only fields are
+/// rejected.
+pub(crate) fn validate_e2e_selection(selection: &TestGenerateSelection) -> Result<TestGenerateSelection, ApiError> {
+    for (field, present, label) in [
+        ("selection.endpoints", selection.endpoints.is_some(), "endpoints"),
+        ("selection.modules", selection.modules.is_some(), "modules"),
+        ("selection.project", selection.project.is_some(), "project"),
+        ("selection.test_env_url", selection.test_env_url.is_some(), "test_env_url"),
+    ] {
+        if present {
+            return Err(invalid_field(
+                field,
+                format!("{label} is only supported for the dotnet target"),
+                "not_supported_for_target",
+            ));
+        }
+    }
+    let raw_base_url = selection.base_url.as_deref().map(str::trim).filter(|s| !s.is_empty());
+    let Some(raw_base_url) = raw_base_url else {
+        return Err(invalid_field(
+            "selection.base_url",
+            "base_url is required for angular_e2e test generation",
+            "required",
+        ));
+    };
+    let base_url = validate_test_env_url(raw_base_url)
+        .map_err(|message| invalid_field("selection.base_url", message, "invalid_url"))?;
+    let flows = selection.flows.clone().unwrap_or_default();
+    if flows.is_empty() {
+        return Err(invalid_field(
+            "selection.flows",
+            "at least one user flow must be selected for angular_e2e test generation",
+            "empty_flows",
+        ));
+    }
+    if flows.len() > MAX_FLOW_ITEMS {
+        return Err(invalid_field(
+            "selection.flows",
+            format!("at most {MAX_FLOW_ITEMS} user flows can be selected"),
+            "too_many_flows",
+        ));
+    }
+    let mut normalized: Vec<TestFlowSelection> = Vec::with_capacity(flows.len());
+    let mut slugs: Vec<String> = Vec::with_capacity(flows.len());
+    for (idx, flow) in flows.iter().enumerate() {
+        let name = flow.name.trim();
+        if name.is_empty()
+            || name.chars().count() > MAX_FLOW_NAME_CHARS
+            || name.chars().any(|c| c == '\n' || c == '\r' || c == '\t' || c.is_control())
+        {
+            return Err(ApiError::with_details(
+                ErrorCode::InvalidParams,
+                format!("flow {idx} name must be 1..={MAX_FLOW_NAME_CHARS} characters without control characters"),
+                json!({ "field": "selection.flows", "index": idx, "reason": "invalid_name" }),
+            ));
+        }
+        let description = flow.description.trim();
+        if description.is_empty()
+            || description.chars().count() > MAX_FLOW_DESCRIPTION_CHARS
+            || description.chars().any(|c| c.is_control() && c != '\n' && c != '\t')
+        {
+            return Err(ApiError::with_details(
+                ErrorCode::InvalidParams,
+                format!(
+                    "flow {idx} description must be 1..={MAX_FLOW_DESCRIPTION_CHARS} characters without control characters"
+                ),
+                json!({ "field": "selection.flows", "index": idx, "reason": "invalid_description" }),
+            ));
+        }
+        let slug = flow_slug(name);
+        if slugs.iter().any(|s| s == &slug) {
+            return Err(ApiError::with_details(
+                ErrorCode::InvalidParams,
+                format!("flow {idx} name maps to the duplicate file slug '{slug}'"),
+                json!({ "field": "selection.flows", "index": idx, "reason": "duplicate_flow" }),
+            ));
+        }
+        slugs.push(slug);
+        normalized.push(TestFlowSelection {
+            name: name.to_string(),
+            description: description.to_string(),
+        });
+    }
+    Ok(TestGenerateSelection {
+        endpoints: None,
+        modules: None,
+        project: None,
+        test_env_url: None,
+        base_url: Some(base_url),
+        flows: Some(normalized),
     })
 }
 
@@ -481,50 +659,224 @@ pub(crate) fn build_project_context_items(
     Ok(items)
 }
 
-fn build_selection_items(selection: &TestGenerateSelection) -> Result<Vec<StoredItem>, ApiError> {
+/// Workspace-relative path of the first existing project Playwright config
+/// (`playwright.config.{ts,js,mjs,cjs,mts,cts}`), or `None` (#17).
+pub(crate) fn find_existing_playwright_config(root: &Path) -> Option<String> {
+    E2E_CONFIG_CANDIDATES
+        .iter()
+        .find(|name| root.join(name).is_file())
+        .map(|name| name.to_string())
+}
+
+fn build_selection_items(
+    target: TestGenerationTarget,
+    selection: &TestGenerateSelection,
+) -> Result<Vec<StoredItem>, ApiError> {
     let mut items = Vec::new();
     items.push(build_item(
+        "target_kind",
+        "Hedef türü",
         "target",
-        "Hedef",
-        "target",
-        "Hedef: .NET/C# (dotnet) — seçilenler için çalıştırılabilir API ve birim testleri üret.",
+        target.as_str(),
     ));
-    if let Some(endpoints) = &selection.endpoints {
-        let content = serde_json::to_string_pretty(endpoints)
-            .map_err(|e| ApiError::internal(e.to_string()))?;
-        items.push(build_item(
-            "endpoints",
-            "Seçilen API uç noktaları",
-            "selection",
-            &content,
-        ));
+    match target {
+        TestGenerationTarget::Dotnet => {
+            items.push(build_item(
+                "target",
+                "Hedef",
+                "target",
+                "Hedef: .NET/C# (dotnet) — seçilenler için çalıştırılabilir API ve birim testleri üret.",
+            ));
+            if let Some(endpoints) = &selection.endpoints {
+                let content = serde_json::to_string_pretty(endpoints)
+                    .map_err(|e| ApiError::internal(e.to_string()))?;
+                items.push(build_item(
+                    "endpoints",
+                    "Seçilen API uç noktaları",
+                    "selection",
+                    &content,
+                ));
+            }
+            if let Some(modules) = &selection.modules {
+                let content = serde_json::to_string_pretty(modules)
+                    .map_err(|e| ApiError::internal(e.to_string()))?;
+                items.push(build_item(
+                    "modules",
+                    "Seçilen modüller",
+                    "selection",
+                    &content,
+                ));
+            }
+            if let Some(url) = &selection.test_env_url {
+                items.push(build_item(
+                    "test_env_url",
+                    "Test ortamı adresi",
+                    "selection",
+                    url,
+                ));
+            }
+            if let Some(project) = &selection.project {
+                items.push(build_item(
+                    "project",
+                    "Hedef test projesi",
+                    "selection",
+                    project,
+                ));
+            }
+        }
+        TestGenerationTarget::AngularE2e => {
+            items.push(build_item(
+                "target",
+                "Hedef",
+                "target",
+                "Hedef: Angular/TypeScript e2e (angular_e2e) — seçilen kullanıcı akışları için Playwright e2e testleri üret.",
+            ));
+            if let Some(url) = &selection.base_url {
+                items.push(build_item(
+                    "base_url",
+                    "Uygulama başlangıç adresi",
+                    "selection",
+                    url,
+                ));
+            }
+            if let Some(flows) = &selection.flows {
+                let content = serde_json::to_string_pretty(flows)
+                    .map_err(|e| ApiError::internal(e.to_string()))?;
+                items.push(build_item(
+                    "flows",
+                    "Seçilen kullanıcı akışları",
+                    "selection",
+                    &content,
+                ));
+            }
+        }
     }
-    if let Some(modules) = &selection.modules {
-        let content = serde_json::to_string_pretty(modules)
-            .map_err(|e| ApiError::internal(e.to_string()))?;
-        items.push(build_item(
-            "modules",
-            "Seçilen modüller",
-            "selection",
-            &content,
-        ));
+    Ok(items)
+}
+
+fn collect_dir_files(dir: &Path, root: &Path, depth: usize, out: &mut Vec<String>, limit: usize) {
+    if depth > 8 || out.len() >= limit {
+        return;
     }
-    if let Some(url) = &selection.test_env_url {
-        items.push(build_item(
-            "test_env_url",
-            "Test ortamı adresi",
-            "selection",
-            url,
-        ));
+    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    let mut paths: Vec<std::path::PathBuf> = entries.flatten().map(|e| e.path()).collect();
+    paths.sort();
+    for path in paths {
+        if out.len() >= limit {
+            return;
+        }
+        let name = path
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_default();
+        if path.is_dir() {
+            if skip_dir(&name) {
+                continue;
+            }
+            collect_dir_files(&path, root, depth + 1, out, limit);
+        } else if path.is_file() {
+            out.push(
+                path.strip_prefix(root)
+                    .unwrap_or(&path)
+                    .to_string_lossy()
+                    .replace('\\', "/"),
+            );
+        }
     }
-    if let Some(project) = &selection.project {
-        items.push(build_item(
-            "project",
-            "Hedef test projesi",
-            "selection",
-            project,
-        ));
+}
+
+/// Bounded Angular e2e project context (#17): `angular.json` + `package.json`
+/// excerpts, src file names, at most two app/routing file excerpts and the
+/// existing e2e/Playwright setup. Never the whole repository.
+pub(crate) fn build_e2e_project_context_items(
+    root: &Path,
+    _selection: &TestGenerateSelection,
+) -> Result<Vec<StoredItem>, ApiError> {
+    let mut items = Vec::new();
+    let angular_excerpt = bounded_excerpt(root, "angular.json", MAX_E2E_ANGULAR_EXCERPT_CHARS)
+        .unwrap_or_else(|| "yok".to_string());
+    items.push(build_item(
+        "angular_json",
+        "angular.json (Angular sürümü ve proje yapısı)",
+        "project",
+        &angular_excerpt,
+    ));
+    let package_excerpt = bounded_excerpt(root, "package.json", MAX_E2E_PACKAGE_EXCERPT_CHARS)
+        .unwrap_or_else(|| "yok".to_string());
+    items.push(build_item(
+        "package_json",
+        "package.json",
+        "project",
+        &package_excerpt,
+    ));
+
+    let mut src_files: Vec<String> = Vec::new();
+    let src_dir = root.join("src");
+    if src_dir.is_dir() {
+        collect_dir_files(&src_dir, root, 0, &mut src_files, MAX_PROJECT_LIST);
     }
+    let src_list: Vec<String> = src_files
+        .iter()
+        .filter(|p| p.to_ascii_lowercase().ends_with(".ts") && !p.to_ascii_lowercase().ends_with(".spec.ts"))
+        .take(MAX_PROJECT_LIST)
+        .cloned()
+        .collect();
+    let src_text = if src_list.is_empty() {
+        "yok".to_string()
+    } else {
+        src_list.join("\n")
+    };
+    items.push(build_item(
+        "src_files",
+        "src dosyaları (Angular uygulama dosyaları)",
+        "project",
+        &src_text,
+    ));
+
+    let app_candidates = [
+        "src/app/app.ts",
+        "src/app/app.component.ts",
+        "src/app/app.routes.ts",
+        "src/app/app-routing.module.ts",
+        "src/main.ts",
+    ];
+    let mut taken = 0usize;
+    for rel in app_candidates {
+        if taken >= MAX_E2E_CANDIDATE_APP_FILES {
+            break;
+        }
+        if let Some(excerpt) = bounded_excerpt(root, rel, MAX_E2E_APP_FILE_EXCERPT_CHARS) {
+            taken += 1;
+            items.push(build_item(
+                &format!("app_file_{taken}"),
+                &format!("Uygulama dosyası: {rel}"),
+                "file",
+                &excerpt,
+            ));
+        }
+    }
+
+    let existing_config = find_existing_playwright_config(root)
+        .unwrap_or_else(|| "yok".to_string());
+    let mut existing_specs: Vec<String> = Vec::new();
+    let e2e_dir = root.join(E2E_SPEC_DIR);
+    if e2e_dir.is_dir() {
+        collect_dir_files(&e2e_dir, root, 0, &mut existing_specs, MAX_PROJECT_LIST);
+    }
+    let specs_text = if existing_specs.is_empty() {
+        "yok".to_string()
+    } else {
+        existing_specs.join("\n")
+    };
+    let e2e_existing = format!(
+        "Playwright yapılandırması: {existing_config}\nMevcut e2e dosyaları:\n{specs_text}"
+    );
+    items.push(build_item(
+        "e2e_existing",
+        "Mevcut e2e/Playwright kurulumu",
+        "project",
+        &e2e_existing,
+    ));
     Ok(items)
 }
 
@@ -541,12 +893,29 @@ pub(crate) fn selection_from_manifest(ctx: &StoredContext) -> Option<TestGenerat
     };
     let test_env_url = find("test_env_url").map(|s| s.to_string());
     let project = find("project").map(|s| s.to_string());
+    let base_url = find("base_url").map(|s| s.to_string());
+    let flows = match find("flows") {
+        Some(raw) => Some(serde_json::from_str::<Vec<TestFlowSelection>>(raw).ok()?),
+        None => None,
+    };
     Some(TestGenerateSelection {
         endpoints,
         modules,
         project,
         test_env_url,
+        base_url,
+        flows,
     })
+}
+
+/// Reads the generation target recorded in the approved manifest; manifests
+/// written before #17 (no `target_kind` item) are `dotnet`.
+pub(crate) fn target_from_manifest(ctx: &StoredContext) -> TestGenerationTarget {
+    ctx.items
+        .iter()
+        .find(|i| i.key == "target_kind")
+        .and_then(|i| i.content.trim().parse::<TestGenerationTarget>().ok())
+        .unwrap_or(TestGenerationTarget::Dotnet)
 }
 
 fn generation_prepare_result(call: &AiCallRow) -> Result<TestGeneratePrepareResult, ApiError> {
@@ -596,9 +965,66 @@ pub(crate) struct ParsedGeneration {
     pub files: Vec<ParsedGeneratedFile>,
 }
 
+fn forbidden_e2e_directive_regex() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(
+            r"(?i)\.\s*(?:skip|only|fixme)\s*\(|\b(?:xit|fit|xdescribe|fdescribe|xtest)\s*\(|\b(?:test|it|describe)\s*\.\s*(?:skip|only|fixme)\b",
+        )
+        .expect("e2e directive regex compiles")
+    })
+}
+
+/// True when generated e2e text adds a skip/only/fixme directive (the product
+/// never skips, disables or narrows tests through generated files).
+pub(crate) fn has_forbidden_e2e_directive(content: &str) -> bool {
+    forbidden_e2e_directive_regex().is_match(content)
+}
+
+fn is_valid_e2e_spec_path(path: &str) -> bool {
+    let Some(rest) = path.strip_prefix("e2e/") else {
+        return false;
+    };
+    let Some(name) = rest.strip_suffix(E2E_SPEC_SUFFIX) else {
+        return false;
+    };
+    !name.is_empty()
+        && name.chars().count() <= MAX_E2E_SLUG_CHARS
+        && name
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_')
+        && !name.starts_with('-')
+        && !name.ends_with('-')
+        && !name.contains("--")
+}
+
+/// Deterministic template rule for a generated `playwright.config.ts` (#17):
+/// imports `@playwright/test`, `testDir: './e2e'`, `use.baseURL` equal to the
+/// selected base URL, `trace: 'retain-on-failure'` and no skip/only directive.
+fn validate_e2e_config_content(content: &str, base_url: &str) -> Result<(), String> {
+    let has_base_url = content.contains(&format!("'{base_url}'")) || content.contains(&format!("\"{base_url}\""));
+    let ok = content.contains("@playwright/test")
+        && content.contains("defineConfig")
+        && content.contains("testDir")
+        && (content.contains("'./e2e'") || content.contains("\"./e2e\""))
+        && content.contains("baseURL")
+        && has_base_url
+        && content.contains("retain-on-failure")
+        && !has_forbidden_e2e_directive(content);
+    if ok {
+        Ok(())
+    } else {
+        Err(format!(
+            "generated {E2E_CONFIG_FILE} must be a Playwright defineConfig with testDir './e2e', use.baseURL = {base_url}, trace 'retain-on-failure' and no skip/only directive"
+        ))
+    }
+}
+
 /// Tolerant JSON extraction + strict validation of the generation format:
 /// `{ "summary"?: "...", "files": [ { "path": "...", "content": "..." } ] }`.
-pub(crate) fn parse_generation_output(text: &str) -> Result<ParsedGeneration, String> {
+/// Allowed paths depend on the target: `.cs`/`.csproj` for `dotnet`; `.ts` for
+/// `angular_e2e` (`playwright.config.ts` / `e2e/<slug>.spec.ts`, checked later).
+pub(crate) fn parse_generation_output(text: &str, target: TestGenerationTarget) -> Result<ParsedGeneration, String> {
     if text.len() > MAX_GENERATION_RESPONSE_BYTES {
         return Err("model response is too large to be a test generation proposal".to_string());
     }
@@ -653,9 +1079,17 @@ pub(crate) fn parse_generation_output(text: &str) -> Result<ParsedGeneration, St
         let path = normalize_rel_path(path_raw)
             .map_err(|e| format!("file {idx} path is not allowed: {}", e.message))?;
         let lower = path.to_ascii_lowercase();
-        if !(lower.ends_with(".cs") || lower.ends_with(".csproj")) {
+        let extension_ok = match target {
+            TestGenerationTarget::Dotnet => lower.ends_with(".cs") || lower.ends_with(".csproj"),
+            TestGenerationTarget::AngularE2e => lower.ends_with(".ts"),
+        };
+        if !extension_ok {
+            let expected = match target {
+                TestGenerationTarget::Dotnet => ".cs or .csproj",
+                TestGenerationTarget::AngularE2e => ".ts (e2e/<slug>.spec.ts or playwright.config.ts)",
+            };
             return Err(format!(
-                "file {path} must be a .cs or .csproj file (got a different extension)"
+                "file {path} must be a {expected} file (got a different extension)"
             ));
         }
         let content = raw
@@ -824,6 +1258,129 @@ pub(crate) fn build_generation_files(
     })
 }
 
+/// Validates the parsed `angular_e2e` files against the workspace (#17,
+/// all-or-nothing): new `e2e/<slug>.spec.ts` files only, plus a new
+/// `playwright.config.ts` only when the project has no Playwright config
+/// (template: testDir './e2e', use.baseURL = selection base_url,
+/// trace 'retain-on-failure'). Existing test/config files are never
+/// overwritten, and skip/only/fixme directives are blocked by the guard.
+pub(crate) fn build_e2e_generation_files(
+    root: &Path,
+    files: &[ParsedGeneratedFile],
+    selection: &TestGenerateSelection,
+) -> Result<BuiltGeneration, BuildGenerationError> {
+    let base_url = selection
+        .base_url
+        .as_deref()
+        .ok_or_else(|| BuildGenerationError::Bad("the selection has no base_url".to_string()))?;
+    let existing_config = find_existing_playwright_config(root);
+    let mut records: Vec<GeneratedTestFileRecord> = Vec::with_capacity(files.len());
+    let mut patches: Vec<FilePatch> = Vec::with_capacity(files.len());
+    let mut blocked_by_directive: Vec<String> = Vec::new();
+    let mut has_config_file = false;
+    let mut spec_count = 0usize;
+    for file in files {
+        if file.path == E2E_CONFIG_FILE {
+            if let Some(existing) = &existing_config {
+                let files = vec![file.path.clone()];
+                return Err(BuildGenerationError::GuardBlocked {
+                    message: format!(
+                        "The workspace already has a Playwright config ({existing}); an existing config is never modified or overwritten."
+                    ),
+                    guard_result: "blocked_test_removal_or_skip".to_string(),
+                    files,
+                });
+            }
+            validate_e2e_config_content(&file.content, base_url)
+                .map_err(BuildGenerationError::Bad)?;
+            has_config_file = true;
+        } else if is_valid_e2e_spec_path(&file.path) {
+            let existing = file_sha256(root, &file.path).map_err(|e| BuildGenerationError::Bad(e.message))?;
+            if existing.is_some() {
+                return Err(BuildGenerationError::GuardBlocked {
+                    message: format!(
+                        "Generated file {} already exists; existing e2e test files are never overwritten or removed.",
+                        file.path
+                    ),
+                    guard_result: "blocked_test_removal_or_skip".to_string(),
+                    files: vec![file.path.clone()],
+                });
+            }
+            if !file.content.contains("@playwright/test")
+                || !(file.content.contains("test(") || file.content.contains("test ("))
+            {
+                return Err(BuildGenerationError::Bad(format!(
+                    "generated e2e file {} must import '@playwright/test' and declare at least one test(...)",
+                    file.path
+                )));
+            }
+            spec_count += 1;
+        } else {
+            return Err(BuildGenerationError::Bad(format!(
+                "generated file {} is not allowed for angular_e2e: only new e2e/<slug>.spec.ts files and, when the project has no config, {E2E_CONFIG_FILE}",
+                file.path
+            )));
+        }
+        if has_forbidden_e2e_directive(&file.content) {
+            blocked_by_directive.push(file.path.clone());
+        }
+        let content_sha256 = ws_sha256_hex(file.content.as_bytes());
+        let diff = unified_diff(&file.path, "", &file.content);
+        patches.push(FilePatch {
+            path: file.path.clone(),
+            before: String::new(),
+            after: file.content.clone(),
+        });
+        records.push(GeneratedTestFileRecord {
+            path: file.path.clone(),
+            is_new: true,
+            change_type: "add".to_string(),
+            content_sha256,
+            base_sha256: None,
+            diff: diff.unified,
+            content: file.content.clone(),
+            expectation_changed: false,
+        });
+    }
+    if spec_count == 0 {
+        return Err(BuildGenerationError::Bad(
+            "generation proposal contains no e2e/<slug>.spec.ts test file".to_string(),
+        ));
+    }
+    if existing_config.is_none() && !has_config_file {
+        return Err(BuildGenerationError::Bad(format!(
+            "{E2E_CONFIG_FILE} is required because the workspace has no Playwright config"
+        )));
+    }
+    let mut blocked_files: Vec<String> = blocked_by_directive;
+    if !patches.is_empty() {
+        let guard = classify(&patches);
+        if guard.result != GuardResult::Ok {
+            for decision in &guard.files {
+                if decision.blocked && !blocked_files.contains(&decision.path) {
+                    blocked_files.push(decision.path.clone());
+                }
+            }
+        }
+    }
+    if !blocked_files.is_empty() {
+        blocked_files.sort();
+        return Err(BuildGenerationError::GuardBlocked {
+            message: "The test guard blocked the generated e2e files: skip/only/fixme directives are never allowed in generated tests."
+                .to_string(),
+            guard_result: "blocked_test_removal_or_skip".to_string(),
+            files: blocked_files,
+        });
+    }
+    records.sort_by(|a, b| a.path.cmp(&b.path));
+    Ok(BuiltGeneration {
+        files: records,
+        guard_result: "ok".to_string(),
+        test_expectation_changed: false,
+        expectation_files: Vec::new(),
+    })
+}
+
 // ---------------------------------------------------------------------------
 // Completing a `generate_tests` AI call (called from `ai.decide`)
 // ---------------------------------------------------------------------------
@@ -871,8 +1428,9 @@ pub(crate) fn finish_generation_ai_call(
             json!({}),
         ));
     };
+    let target = target_from_manifest(&ctx);
     let root = Path::new(&workspace.path);
-    let parsed = match parse_generation_output(response_text) {
+    let parsed = match parse_generation_output(response_text, target) {
         Ok(p) => p,
         Err(message) => {
             return Err(fail(
@@ -882,7 +1440,11 @@ pub(crate) fn finish_generation_ai_call(
             ))
         }
     };
-    let built = match build_generation_files(root, &parsed.files) {
+    let built = match target {
+        TestGenerationTarget::Dotnet => build_generation_files(root, &parsed.files),
+        TestGenerationTarget::AngularE2e => build_e2e_generation_files(root, &parsed.files, &selection),
+    };
+    let built = match built {
         Ok(b) => b,
         Err(BuildGenerationError::GuardBlocked {
             message,
@@ -907,7 +1469,6 @@ pub(crate) fn finish_generation_ai_call(
             ))
         }
     };
-    let target = TestGenerationTarget::Dotnet;
     let files_json = serde_json::to_string(&built.files)
         .map_err(|e| ApiError::internal(e.to_string()))?;
     let selection_json = serde_json::to_string(&selection)
@@ -1060,13 +1621,17 @@ pub(crate) fn resolve_generation_test_project(
     }
 }
 
-fn framework_unsupported_generation(reason: &str, message: &str) -> ApiError {
+fn framework_unsupported_generation(
+    target: TestGenerationTarget,
+    reason: &str,
+    message: &str,
+) -> ApiError {
     ApiError::with_details(
         ErrorCode::TestFrameworkUnsupported,
         format!("{message} Supported frameworks: .NET/C# + Angular/TypeScript."),
         json!({
-            "framework": "dotnet",
-            "target": "dotnet",
+            "framework": target.as_str(),
+            "target": target.as_str(),
             "reason": reason,
             "supported_frameworks": ["dotnet", "angular"],
             "supported_label": ".NET/C# + Angular/TypeScript",
@@ -1082,43 +1647,50 @@ impl Engine {
     pub(crate) fn cmd_tests_generate_prepare(&self, params: Value) -> Result<Value, ApiError> {
         self.require_privacy_consent()?;
         let p: TestsGeneratePrepareParams = parse_params(params)?;
-        if p.target != TestGenerationTarget::Dotnet {
-            return Err(ApiError::with_details(
-                ErrorCode::TestFrameworkUnsupported,
-                "Only the 'dotnet' test generation target is supported in this build.",
-                json!({
-                    "target": p.target.as_str(),
-                    "reason": "not_supported_in_this_round",
-                    "supported_targets": ["dotnet"],
-                    "supported_label": ".NET/C#",
-                }),
-            ));
-        }
-        let selection = validate_selection(&p.selection)?;
+        let target = p.target;
+        let selection = match target {
+            TestGenerationTarget::Dotnet => validate_selection(&p.selection)?,
+            TestGenerationTarget::AngularE2e => validate_e2e_selection(&p.selection)?,
+        };
         let client_request_id = normalize_client_request_id(p.client_request_id.as_deref())?;
         let workspace = self
             .active_workspace_row()?
             .ok_or_else(|| ApiError::new(ErrorCode::NoActiveWorkspace, "No active workspace is selected."))?;
         let root = Path::new(&workspace.path);
         duyarga_scan::walk::normalize_root(root).map_err(crate::mapping::map_scan_error)?;
-        if let Some(project) = &selection.project {
-            let exists = file_sha256(root, project)
-                .map_err(|e| ApiError::internal(e.message))?
-                .is_some();
-            if !exists {
-                return Err(invalid_field(
-                    "selection.project",
-                    format!("selected project {project} does not exist in the workspace"),
-                    "not_found",
-                ));
+        match target {
+            TestGenerationTarget::Dotnet => {
+                if let Some(project) = &selection.project {
+                    let exists = file_sha256(root, project)
+                        .map_err(|e| ApiError::internal(e.message))?
+                        .is_some();
+                    if !exists {
+                        return Err(invalid_field(
+                            "selection.project",
+                            format!("selected project {project} does not exist in the workspace"),
+                            "not_found",
+                        ));
+                    }
+                }
+                let discovery = discover_dotnet(root);
+                if !has_dotnet_files(&discovery) {
+                    return Err(framework_unsupported_generation(
+                        target,
+                        "not_detected",
+                        "No .NET/C# project was found in this workspace.",
+                    ));
+                }
             }
-        }
-        let discovery = discover_dotnet(root);
-        if !has_dotnet_files(&discovery) {
-            return Err(framework_unsupported_generation(
-                "not_detected",
-                "No .NET/C# project was found in this workspace.",
-            ));
+            TestGenerationTarget::AngularE2e => {
+                let discovery = discover_angular(root);
+                if !discovery.has_angular_json {
+                    return Err(framework_unsupported_generation(
+                        target,
+                        "not_angular",
+                        "No angular.json (Angular/TypeScript project) was found in this workspace.",
+                    ));
+                }
+            }
         }
         let connection = {
             let conn = self.db.conn();
@@ -1142,7 +1714,9 @@ impl Engine {
                     if existing.status == "awaiting_approval" {
                         let ctx: StoredContext = serde_json::from_str(&existing.context_manifest_json)
                             .map_err(|e| ApiError::internal(e.to_string()))?;
-                        if selection_from_manifest(&ctx).as_ref() != Some(&selection) {
+                        if selection_from_manifest(&ctx).as_ref() != Some(&selection)
+                            || target_from_manifest(&ctx) != target
+                        {
                             return Err(ApiError::param(
                                 "client_request_id",
                                 "client_request_id was already used for a different selection",
@@ -1161,14 +1735,25 @@ impl Engine {
 
         let now = now_utc();
         let session_id = self.ensure_test_session(&workspace.id, &now)?;
+        let instruction = match target {
+            TestGenerationTarget::Dotnet => GENERATION_INSTRUCTION,
+            TestGenerationTarget::AngularE2e => E2E_GENERATION_INSTRUCTION,
+        };
         let mut items = vec![build_item(
             "instruction",
             "Talimat",
             "system",
-            GENERATION_INSTRUCTION,
+            instruction,
         )];
-        items.extend(build_selection_items(&selection)?);
-        items.extend(build_project_context_items(root, &selection)?);
+        items.extend(build_selection_items(target, &selection)?);
+        match target {
+            TestGenerationTarget::Dotnet => {
+                items.extend(build_project_context_items(root, &selection)?);
+            }
+            TestGenerationTarget::AngularE2e => {
+                items.extend(build_e2e_project_context_items(root, &selection)?);
+            }
+        }
         let ctx = StoredContext {
             schema: CONTEXT_SCHEMA.to_string(),
             provider: connection.provider.clone(),
@@ -1178,7 +1763,7 @@ impl Engine {
             not_sent: vec![
                 "projenin geri kalanı".to_string(),
                 "seçilmeyen dosyalar".to_string(),
-                "seçilmeyen uç noktalar ve modüller".to_string(),
+                "seçilmeyen uç noktalar, modüller ve akışlar".to_string(),
                 "kaynak kod dosyaları (test/proje dosyaları dışında)".to_string(),
             ],
         };
@@ -1346,27 +1931,43 @@ impl Engine {
                 }),
             ));
         }
-        let test_project = match resolve_generation_test_project(root, selection.project.as_deref(), &records) {
-            Ok(project) => project,
-            Err(ProjectResolveError::MissingSelected(project)) => {
-                return Err(ApiError::with_details(
-                    ErrorCode::TargetFileChanged,
-                    format!("Selected test project {project} no longer exists."),
-                    json!({ "generated_test_id": gt.id, "files": [project], "reason": "project_missing", "retryable": true }),
-                ))
-            }
-            Err(ProjectResolveError::NoTestProject) => {
-                return Err(framework_unsupported_generation(
-                    "no_test_projects",
-                    "No runnable .NET/C# test project exists and the proposal adds none.",
-                ))
-            }
-        };
-
         let target: TestGenerationTarget = gt
             .target
             .parse()
             .map_err(|e: String| ApiError::internal(format!("generated_tests.target: {e}")))?;
+        let test_project = match target {
+            TestGenerationTarget::Dotnet => {
+                match resolve_generation_test_project(root, selection.project.as_deref(), &records) {
+                    Ok(project) => project,
+                    Err(ProjectResolveError::MissingSelected(project)) => {
+                        return Err(ApiError::with_details(
+                            ErrorCode::TargetFileChanged,
+                            format!("Selected test project {project} no longer exists."),
+                            json!({ "generated_test_id": gt.id, "files": [project], "reason": "project_missing", "retryable": true }),
+                        ))
+                    }
+                    Err(ProjectResolveError::NoTestProject) => {
+                        return Err(framework_unsupported_generation(
+                            TestGenerationTarget::Dotnet,
+                            "no_test_projects",
+                            "No runnable .NET/C# test project exists and the proposal adds none.",
+                        ))
+                    }
+                }
+            }
+            TestGenerationTarget::AngularE2e => {
+                // The Playwright config the run will use: an existing project
+                // config, else the generated `playwright.config.ts`.
+                find_existing_playwright_config(root)
+                    .unwrap_or_else(|| {
+                        records
+                            .iter()
+                            .find(|r| r.path == E2E_CONFIG_FILE)
+                            .map(|r| r.path.clone())
+                            .unwrap_or_else(|| E2E_CONFIG_FILE.to_string())
+                    })
+            }
+        };
         let files: Vec<TestWriteFile> = records
             .iter()
             .map(|r| TestWriteFile {
@@ -1387,8 +1988,25 @@ impl Engine {
         };
         let mut statements = vec![
             format!("{new_count} yeni dosya yazılacak; {modify_count} mevcut dosya değiştirilecek."),
-            "Onaylarsan testler projedeki mevcut .NET test kurulumunda çalıştırılacak.".to_string(),
         ];
+        match target {
+            TestGenerationTarget::Dotnet => {
+                statements.push(
+                    "Onaylarsan testler projedeki mevcut .NET test kurulumunda çalıştırılacak.".to_string(),
+                );
+            }
+            TestGenerationTarget::AngularE2e => {
+                let base_url = selection.base_url.as_deref().unwrap_or("");
+                statements.push(format!(
+                    "Onaylarsan testler Playwright (Chromium) ile {base_url} adresine karşı çalıştırılacak."
+                ));
+                if records.iter().any(|r| r.path == E2E_CONFIG_FILE && r.is_new) {
+                    statements.push(format!(
+                        "{E2E_CONFIG_FILE} yeni dosya olarak yazılacak (testDir './e2e', use.baseURL {base_url}, trace 'retain-on-failure')."
+                    ));
+                }
+            }
+        }
         if gt.test_expectation_changed {
             statements.push(format!(
                 "Test beklentisi değişikliği: {}. Onaylarsan bu değişiklik raporda ayrı bir kalem olarak gösterilir.",
@@ -1400,7 +2018,10 @@ impl Engine {
             generated_test_id: gt.id.clone(),
             target,
             session_id: gt.session_id.clone(),
-            test_env_url: selection.test_env_url.clone(),
+            test_env_url: match target {
+                TestGenerationTarget::Dotnet => selection.test_env_url.clone(),
+                TestGenerationTarget::AngularE2e => selection.base_url.clone(),
+            },
             test_project,
             files,
             run_after_approval: true,
@@ -1729,10 +2350,20 @@ pub(crate) fn approve_test_write(
     // run active, missing target) is recorded; the proposal stays written.
     let mut test_run_id: Option<String> = None;
     let mut run_start_error: Option<String> = None;
+    let run_framework = if payload.target == TestGenerationTarget::AngularE2e {
+        TestFramework::AngularE2e
+    } else {
+        TestFramework::Dotnet
+    };
+    let run_target = if payload.target == TestGenerationTarget::AngularE2e {
+        None
+    } else {
+        Some(payload.test_project.clone())
+    };
     match engine.start_test_run_internal(StartRunSpec {
         workspace: workspace.clone(),
-        framework: TestFramework::Dotnet,
-        explicit_target: Some(payload.test_project.clone()),
+        framework: run_framework,
+        explicit_target: run_target,
         filter: None,
         filter_exact: false,
         trigger: "generated_tests",

@@ -221,11 +221,14 @@ string_enum!(ActiveRunStatus {
 // #13/#15 existing-test execution vocabularies (no AI generation in this round)
 // ---------------------------------------------------------------------------
 
-// Language/framework family of a test run (`test_runs.framework`). Angular e2e
-// (#17) will add its own value in a later migration.
+// Language/framework family of a test run (`test_runs.framework`).
+//   dotnet      - existing .NET/C# tests (#13, `dotnet test`)
+//   angular     - existing Angular unit tests (#15, Vitest via `ng test`)
+//   angular_e2e - Angular UI/e2e tests (#17, Playwright generated tests)
 string_enum!(TestFramework {
     Dotnet => "dotnet",
     Angular => "angular",
+    AngularE2e => "angular_e2e",
 });
 
 // Lifecycle of one test run (`test_runs.status`).
@@ -262,6 +265,7 @@ string_enum!(TestRunner {
     Mstest => "mstest",
     Vitest => "vitest",
     Karma => "karma",
+    Playwright => "playwright",
     Other => "other",
 });
 
@@ -269,9 +273,8 @@ string_enum!(TestRunner {
 // #14/#16 AI test generation and failed-test fix vocabularies
 // ---------------------------------------------------------------------------
 
-// Target of `tests.generate.prepare` (#14). Only `dotnet` is generated in this
-// round; `angular_e2e` is accepted by the contract and rejected with a typed
-// error until #17 ships.
+// Target of `tests.generate.prepare`: `dotnet` (#14, .NET/C# API + unit tests)
+// or `angular_e2e` (#17, Angular/TypeScript Playwright e2e tests for user flows).
 string_enum!(TestGenerationTarget {
     Dotnet => "dotnet",
     AngularE2e => "angular_e2e",

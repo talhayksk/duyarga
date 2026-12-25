@@ -99,23 +99,25 @@ import {
   type ReportsPreviewParams,
   type WorkspacePathParams,
   type WorkspaceSetActiveParams,
-  type TestDiscoveryResult,
   type TestFixPrepareAiResult,
   type TestGeneratePrepareResult,
   type TestGeneratePrepareWriteResult,
-  type TestHistoryResult,
   type TestResultsResult,
   type TestRunCancelResult,
-  type TestRunDetail,
   type TestsDiscoverParams,
   type TestsFixPrepareAiParams,
   type TestsGenerateGetParams,
-  type TestsGeneratePrepareParams,
   type TestsGeneratePrepareWriteParams,
-  type TestsHistoryParams,
   type TestsResultsParams,
   type TestsRunIdParams,
+  type TestDiscoveryResult,
+  type TestHistoryResult,
+  type TestRunDetail,
+  type TestScreenshotResult,
+  type TestsGeneratePrepareParams,
+  type TestsHistoryParams,
   type TestsRunParams,
+  type TestsScreenshotParams,
 } from '../generated';
 export type * from '../generated';
 export type { DiffLineKind, FixState, RescanOutcome } from './round3Contract';
@@ -245,6 +247,7 @@ export interface MethodMap {
   'tests.get': { params: TestsRunIdParams; result: TestRunDetail };
   'tests.results': { params: TestsResultsParams; result: TestResultsResult };
   'tests.history': { params: TestsHistoryParams; result: TestHistoryResult };
+  'tests.screenshot': { params: TestsScreenshotParams; result: TestScreenshotResult };
   'tests.generate.prepare': { params: TestsGeneratePrepareParams; result: TestGeneratePrepareResult };
   'tests.generate.prepareWrite': {
     params: TestsGeneratePrepareWriteParams;

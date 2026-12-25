@@ -175,6 +175,12 @@ pub enum ErrorCode {
     TargetFileChanged,
     /// The AI response could not be parsed into valid, safe generated test files.
     TestGenerationBadResponse,
+    /// Playwright is not resolvable for this workspace (not installed in the project and not bundled).
+    PlaywrightUnavailable,
+    /// The requested test result has no readable screenshot file in the run directory.
+    TestScreenshotNotFound,
+    /// The screenshot file exceeds the 5 MiB read limit.
+    TestScreenshotTooLarge,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
@@ -315,6 +321,9 @@ impl ErrorCode {
             TestResultNotFound => "TEST_RESULT_NOT_FOUND",
             TargetFileChanged => "TARGET_FILE_CHANGED",
             TestGenerationBadResponse => "TEST_GENERATION_BAD_RESPONSE",
+            PlaywrightUnavailable => "PLAYWRIGHT_UNAVAILABLE",
+            TestScreenshotNotFound => "TEST_SCREENSHOT_NOT_FOUND",
+            TestScreenshotTooLarge => "TEST_SCREENSHOT_TOO_LARGE",
         }
     }
 }

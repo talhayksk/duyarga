@@ -17,6 +17,8 @@ export interface TestProjectView {
   name: string;
   path: string;
   framework: TestFramework;
+  /** Detected runner/framework (`xunit`, `vitest`, `playwright`, ...); null when unknown. */
+  runner: string | null;
   testCount: number | null;
   supported: boolean;
   reasonCode: string | null;
@@ -72,17 +74,23 @@ export type TestResultFilter = 'all' | 'failed' | 'skipped';
 /* Frameworks & tabs                                                   */
 /* ------------------------------------------------------------------ */
 
+/** Top-level E-30 tabs (.NET / Angular). Angular holds the unit + e2e kinds. */
 export const TEST_FRAMEWORKS: readonly TestFramework[] = ['dotnet', 'angular'];
+
+/** All wire frameworks in display order (discovery supported list). */
+export const TEST_FRAMEWORK_ORDER: readonly TestFramework[] = ['dotnet', 'angular', 'angular_e2e'];
 
 export const TEST_FRAMEWORK_TABS: Record<TestFramework, string> = {
   dotnet: '.NET',
   angular: 'Angular',
+  angular_e2e: 'Angular e2e',
 };
 
 /** Long-form label used inside sentences ("yüklenen .NET testleri"). */
 export const TEST_FRAMEWORK_LONG: Record<TestFramework, string> = {
   dotnet: '.NET/C#',
   angular: 'Angular/TypeScript',
+  angular_e2e: 'Angular e2e (Playwright)',
 };
 
 /* ------------------------------------------------------------------ */
@@ -111,15 +119,33 @@ export const TESTS_UNSUPPORTED_RUNNER =
 export const TESTS_NOT_RUN_YET = 'Henüz test çalıştırılmadı.';
 export const TESTS_RUN = 'Testleri çalıştır';
 export const TESTS_RERUN = 'Testleri yeniden çalıştır';
+/** Angular e2e run action labels (#17). */
+export const TESTS_RUN_E2E = 'E2E testlerini çalıştır';
+export const TESTS_RERUN_E2E = 'E2E testlerini yeniden çalıştır';
 export const TESTS_STARTING = 'Başlatılıyor…';
 export const TESTS_CANCEL = 'İptal';
 export const TESTS_CANCELLING = 'İptal ediliyor…';
 export const TESTS_RETRY = 'Yeniden dene';
 export const TESTS_LOADING = 'Testler listeleniyor…';
 export const TESTS_GENERATE = 'Test üret';
-export const TESTS_SOON = 'yakında';
-export const TESTS_GENERATE_SOON_NOTE = 'Test üretimi yakında eklenecek.';
 export const TESTS_NO_AI_NOTE = 'Mevcut testleri çalıştırmak AI anahtarı gerektirmez.';
+
+/** Angular tab kind filter (#17): unit (Vitest) vs e2e (Playwright). */
+export const TESTS_KIND_LABEL = 'Angular test türü';
+export const TESTS_KIND_UNIT = 'Birim';
+export const TESTS_KIND_E2E = 'E2E';
+
+/** Angular e2e unavailable reasons from `tests.discover` (#17). */
+export const TESTS_E2E_NO_PLAYWRIGHT =
+  'Playwright bulunamadı — e2e testleri bu cihazda çalıştırılamaz.';
+export const TESTS_E2E_NO_CONFIG = 'E2E yapılandırması bulunamadı.';
+export const TESTS_E2E_NO_TESTS = 'Bu projede e2e testi bulunamadı.';
+export const TESTS_E2E_NOT_ANGULAR =
+  'Bu proje bir Angular projesi değil; Angular e2e testleri çalıştırılamaz.';
+export const TESTS_E2E_UNSUPPORTED = 'Angular e2e testleri bu cihazda çalıştırılamıyor.';
+export const TESTS_E2E_NO_PROJECT = 'Bu projede Angular e2e testi çalıştırılamaz.';
+export const TESTS_E2E_TARGET_NOTE =
+  'Üretilen testler Playwright ile Angular e2e testleri olarak yazılır; sonuçlar Angular → E2E görünümünde listelenir.';
 
 export const TESTS_RUNNING_PREFIX = 'Testler çalışıyor…';
 export const TESTS_TOPBAR_PREFIX = 'Testler çalışıyor';
@@ -170,7 +196,12 @@ export const TEST_DETAIL_STEPS_LABEL = 'Kalan adımlar';
 export const TEST_DETAIL_OUTPUT_LABEL = 'Çıktı';
 export const TEST_DETAIL_SCREENSHOT_LABEL = 'Ekran görüntüsü';
 export const TEST_DETAIL_SCREENSHOT_NOTE =
-  'Ekran görüntüsü dosyası çalıştırma klasöründe saklanır; bu görünümde dosya yolu gösterilir.';
+  'Hata anı ekran görüntüsü çalıştırma klasöründe saklanır.';
+/** #17: the failure-moment image rendered via `tests.screenshot` (data URL). */
+export const TEST_DETAIL_SCREENSHOT_CAPTION = 'Hata anı ekran görüntüsü';
+export const TEST_DETAIL_SCREENSHOT_LOADING = 'Ekran görüntüsü yükleniyor…';
+export const TEST_DETAIL_SCREENSHOT_ERROR =
+  'Ekran görüntüsü yüklenemedi. Dosya yolu aşağıda gösteriliyor.';
 export const TEST_DETAIL_NO_STACK = 'Bu test için yığın izi kaydedilmedi.';
 export const TEST_DETAIL_PASSED_NOTE = 'Bu test geçti; hata ayrıntısı yok.';
 export const TEST_DETAIL_SKIPPED_NOTE = 'Bu test atlandı; geçti sayılmaz.';
@@ -333,6 +364,36 @@ export function testScreenshotSavedLine(path: string): string {
   return `Ekran görüntüsü kaydedildi: ${testScreenshotFileName(path)}`;
 }
 
+/** Meaningful alt text for the failure-moment screenshot (E-33, #17). */
+export function testScreenshotAlt(testName: string): string {
+  return `${TEST_DETAIL_SCREENSHOT_CAPTION}: ${testName}`;
+}
+
+/** True for the Angular e2e framework (`angular_e2e`, #17). */
+export function isAngularE2eFramework(framework: TestFramework): boolean {
+  return framework === 'angular_e2e';
+}
+
+/**
+ * Why Angular e2e runs are unavailable in this workspace, from the discovery
+ * reason code (`NO_PLAYWRIGHT`, `NO_E2E_CONFIG`, ...); null when supported.
+ */
+export function testE2eUnavailableReason(reasonCode: string | null): string {
+  if (reasonCode === 'NO_PLAYWRIGHT') return TESTS_E2E_NO_PLAYWRIGHT;
+  if (reasonCode === 'NO_E2E_CONFIG' || reasonCode === 'NO_PLAYWRIGHT_CONFIG') {
+    return TESTS_E2E_NO_CONFIG;
+  }
+  if (reasonCode === 'NO_E2E_TESTS') return TESTS_E2E_NO_TESTS;
+  if (reasonCode === 'NOT_ANGULAR') return TESTS_E2E_NOT_ANGULAR;
+  return TESTS_E2E_UNSUPPORTED;
+}
+
+/** Run/rerun button label for the active framework (e2e has its own action copy). */
+export function testRunActionLabel(framework: TestFramework, rerun: boolean): string {
+  if (framework === 'angular_e2e') return rerun ? TESTS_RERUN_E2E : TESTS_RUN_E2E;
+  return rerun ? TESTS_RERUN : TESTS_RUN;
+}
+
 /** Rebuilds the wire run shape from a view (used when hydrating the store from `tests.get`). */
 export function testRunViewToWire(view: TestRunView): TestRun {
   return {
@@ -357,6 +418,11 @@ export function testRunViewToWire(view: TestRunView): TestRun {
 /** E-30 empty/unsupported copy for a framework tab. */
 export function testFrameworkEmptyMessage(framework: TestFramework): string {
   return framework === 'dotnet' ? TESTS_NO_DOTNET_PROJECT : TESTS_NO_ANGULAR_PROJECT;
+}
+
+/** E-33 screenshot path validation: only image data URLs are accepted for rendering. */
+export function isImageDataUrl(value: string): boolean {
+  return /^data:image\/(png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=]+$/i.test(value);
 }
 
 /** Run history option label: "21.12.2026 14:05 — Tamamlandı · Geçti 3 · Kaldı 1 · Atlandı 1". */

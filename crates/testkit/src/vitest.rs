@@ -180,6 +180,14 @@ pub fn map_vitest_report(report: &Value, workspace: Option<&Path>) -> Vec<TestRe
 /// into the single result model. Each entry is
 /// `{test_key, test_name, full_name, suite, outcome, duration_ms, failure:{message,file,line,stack}}`.
 pub fn map_protocol_results(results: &Value) -> Vec<TestResultData> {
+    map_protocol_results_for(results, TestFramework::Angular)
+}
+
+/// Shared protocol result mapping for the Angular unit runner (`angular`) and
+/// the Playwright e2e runner (`angular_e2e`, #17). E2e entries additionally
+/// carry `failure.remaining_steps[]` (or top-level `remaining_steps`),
+/// `screenshot_path` and `output_excerpt`; non-failed results keep them empty.
+pub fn map_protocol_results_for(results: &Value, framework: TestFramework) -> Vec<TestResultData> {
     let Some(items) = results.as_array() else {
         return Vec::new();
     };
@@ -250,18 +258,29 @@ pub fn map_protocol_results(results: &Value) -> Vec<TestResultData> {
             .map(|s| s.trim())
             .filter(|s| !s.is_empty())
             .map(|s| truncate_chars(s, MAX_STACK_CHARS));
-        let remaining_steps = item
-            .get("remaining_steps")
+        let steps_array = failure
+            .and_then(|f| f.get("remaining_steps"))
             .and_then(|v| v.as_array())
-            .map(|arr| arr.iter().filter_map(|s| s.as_str().map(|s| s.to_string())).collect::<Vec<_>>());
+            .or_else(|| item.get("remaining_steps").and_then(|v| v.as_array()));
+        let remaining_steps = steps_array.map(|arr| {
+            arr.iter()
+                .filter_map(|s| s.as_str().map(|s| s.to_string()))
+                .collect::<Vec<_>>()
+        });
         let screenshot_path = item
             .get("screenshot_path")
             .and_then(|v| v.as_str())
             .map(|s| s.to_string());
+        let output_excerpt = item
+            .get("output_excerpt")
+            .and_then(|v| v.as_str())
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty())
+            .map(|s| truncate_chars(s, crate::model::MAX_OUTPUT_CHARS));
         out.push(TestResultData {
             test_key,
             name,
-            framework: TestFramework::Angular,
+            framework,
             outcome,
             duration_ms,
             failure_message,
@@ -270,7 +289,7 @@ pub fn map_protocol_results(results: &Value) -> Vec<TestResultData> {
             stack_trace,
             remaining_steps,
             screenshot_path,
-            output_excerpt: None,
+            output_excerpt,
         });
     }
     out

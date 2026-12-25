@@ -641,6 +641,7 @@ impl Engine {
             "tests.get" => self.cmd_tests_get(params),
             "tests.results" => self.cmd_tests_results(params),
             "tests.history" => self.cmd_tests_history(params),
+            "tests.screenshot" => self.cmd_tests_screenshot(params),
             "tests.generate.prepare" => self.cmd_tests_generate_prepare(params),
             "tests.generate.prepareWrite" => self.cmd_tests_generate_prepare_write(params),
             "tests.generate.get" => self.cmd_tests_generate_get(params),

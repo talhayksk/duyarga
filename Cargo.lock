@@ -1014,6 +1014,7 @@ dependencies = [
 name = "duyarga-core"
 version = "0.1.0"
 dependencies = [
+ "base64 0.22.1",
  "chrono",
  "duyarga-active",
  "duyarga-ai",
@@ -1025,6 +1026,7 @@ dependencies = [
  "duyarga-store",
  "duyarga-testkit",
  "duyarga-wsops",
+ "regex",
  "serde",
  "serde_json",
  "sha2 0.10.9",

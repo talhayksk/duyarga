@@ -1549,13 +1549,14 @@ pub struct TestProjectInfo {
     pub name: String,
     /// .NET: workspace-relative `.csproj` path. Angular: `angular.json` (workspace-relative).
     pub path: String,
-    /// Detected runner/framework (`xunit`, `nunit`, `mstest`, `vitest`, `karma`, `other`).
+    /// Detected runner/framework (`xunit`, `nunit`, `mstest`, `vitest`, `karma`, `playwright`, `other`).
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub runner: Option<TestRunner>,
     pub supported: bool,
     /// Stable reason code when `supported` is false: `KARMA_UNSUPPORTED`, `UNSUPPORTED_RUNNER`,
-    /// `NO_TEST_TARGET`, `NOT_DOTNET`, `NO_TEST_PROJECTS`.
+    /// `NO_TEST_TARGET`, `NOT_DOTNET`, `NO_TEST_PROJECTS`; for `angular_e2e`: `NO_PLAYWRIGHT`,
+    /// `NO_E2E_CONFIG`, `NO_E2E_TESTS`, `NOT_ANGULAR`.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub reason: Option<String>,
@@ -1582,18 +1583,23 @@ pub struct TestsDiscoverParams {
 
 /// `tests.run` params. Runs the user's existing tests without an approval: no
 /// workspace file is changed (only `<appdata>/runs/<run_id>` scratch output is written).
+/// `angular_e2e` (#17) runs the workspace's Playwright e2e tests (`runner.runE2e`);
+/// `target` is ignored there (the discovered Playwright config is used) and
+/// `filter` is passed to Playwright as `--grep`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[ts(export)]
 #[serde(deny_unknown_fields)]
 pub struct TestsRunParams {
     pub framework: TestFramework,
     /// .NET: workspace-relative `.csproj`/`.sln` path. Angular: `angular.json` project name.
+    /// `angular_e2e`: omitted (the discovered `playwright.config.*` is the target).
     /// Omitted: the single test project/solution of the workspace.
     #[serde(default)]
     #[ts(optional)]
     pub target: Option<String>,
     /// Optional test filter (1..=200 chars): .NET `FullyQualifiedName~<filter>`; Angular
-    /// full-name/test-key substring applied to the parsed results.
+    /// full-name/test-key substring applied to the parsed results; `angular_e2e`
+    /// Playwright `--grep` pattern.
     #[serde(default)]
     #[ts(optional)]
     pub filter: Option<String>,
@@ -1607,7 +1613,8 @@ pub struct TestRun {
     pub session_id: String,
     pub workspace_id: String,
     pub framework: TestFramework,
-    /// Resolved target: .NET workspace-relative `.csproj`/`.sln` path, Angular project name.
+    /// Resolved target: .NET workspace-relative `.csproj`/`.sln` path, Angular project name,
+    /// `angular_e2e` workspace-relative Playwright config path (`playwright.config.ts`).
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub target: Option<String>,
@@ -1644,7 +1651,8 @@ pub struct TestRun {
 pub struct TestResultItem {
     pub id: String,
     pub run_id: String,
-    /// Stable identity inside the framework: .NET `FullyQualifiedName`, Angular `<file> > <fullName>`.
+    /// Stable identity inside the framework: .NET `FullyQualifiedName`, Angular `<file> > <fullName>`,
+    /// Angular e2e `<file> > <title path>`.
     pub test_key: String,
     /// Display name (test title / fully qualified name).
     pub name: String,
@@ -1738,6 +1746,29 @@ pub struct TestResultsResult {
     pub next_cursor: Option<String>,
 }
 
+/// `tests.screenshot` params (#17): reads the stored screenshot of one failed
+/// e2e test result (`test_results.screenshot_path`) from `<appdata>/runs/<run_id>/`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+#[serde(deny_unknown_fields)]
+pub struct TestsScreenshotParams {
+    pub test_result_id: String,
+}
+
+/// Result of `tests.screenshot`: the PNG screenshot as a data URL (the UI shows
+/// it in an `<img>`; CSP allows `data:` images). Bounded to 5 MiB.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct TestScreenshotResult {
+    pub test_result_id: String,
+    /// Always `image/png` (Playwright failure screenshots).
+    pub mime: String,
+    /// `data:image/png;base64,<base64>` of the stored screenshot bytes.
+    pub data_url: String,
+    /// Decoded screenshot size in bytes.
+    pub bytes: u32,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default, TS)]
 #[ts(export)]
 #[serde(deny_unknown_fields)]
@@ -1787,8 +1818,21 @@ pub struct TestModuleSelection {
     pub description: Option<String>,
 }
 
-/// `tests.generate.prepare` selection: at least one endpoint or module; at most
-/// 20 of each; `test_env_url` is required when endpoints are selected.
+/// One Angular UI flow selected for e2e test generation (#17, E-31): the user
+/// enters a name (1..=80 chars) and a description of what to test (1..=2000 chars).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+#[serde(deny_unknown_fields)]
+pub struct TestFlowSelection {
+    /// Flow name (1..=80 chars after trimming); used to derive the spec file slug.
+    pub name: String,
+    /// What the user does in this flow and what should be verified (1..=2000 chars).
+    pub description: String,
+}
+
+/// `tests.generate.prepare` selection (#14/#17): .NET selects at least one
+/// endpoint or module (at most 20 of each; `test_env_url` required with
+/// endpoints); `angular_e2e` selects the app base URL and 1..=20 user flows.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default, TS)]
 #[ts(export)]
 #[serde(deny_unknown_fields)]
@@ -1807,6 +1851,15 @@ pub struct TestGenerateSelection {
     #[serde(default)]
     #[ts(optional)]
     pub test_env_url: Option<String>,
+    /// `angular_e2e` only: the Angular application base URL; absolute `http://`/`https://` URL
+    /// (required for `angular_e2e`, becomes the generated Playwright config `use.baseURL`).
+    #[serde(default)]
+    #[ts(optional)]
+    pub base_url: Option<String>,
+    /// `angular_e2e` only: 1..=20 user flows, one runnable e2e test per flow.
+    #[serde(default)]
+    #[ts(optional)]
+    pub flows: Option<Vec<TestFlowSelection>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
@@ -1881,8 +1934,11 @@ pub struct TestWriteApprovalPayload {
     pub generated_test_id: String,
     pub target: TestGenerationTarget,
     pub session_id: String,
+    /// Test environment address for `.NET` API tests; for `angular_e2e` the selected
+    /// application base URL (becomes `use.baseURL` in the generated Playwright config).
     pub test_env_url: Option<String>,
-    /// Resolved workspace-relative `.csproj`/`.sln` the generated tests will run with.
+    /// Resolved workspace-relative `.csproj`/`.sln` the generated tests will run with;
+    /// for `angular_e2e` the Playwright config path (`playwright.config.ts` or the existing config).
     pub test_project: String,
     pub files: Vec<TestWriteFile>,
     /// Fixed true: approving writes the files and starts the test run.

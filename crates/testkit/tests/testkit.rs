@@ -4,7 +4,7 @@
 //! Vitest JSON mapping and the sidecar NDJSON protocol helpers. No real
 //! `dotnet`, `node` or `ng` process is ever started here.
 
-use duyarga_contract::vocab::{TestOutcome, TestRunner};
+use duyarga_contract::vocab::{TestFramework, TestOutcome, TestRunner};
 use duyarga_testkit::angular::{
     discover_angular, parse_angular_json, resolve_angular_project, unsupported_project_error,
     REASON_KARMA_UNSUPPORTED, REASON_NO_TEST_TARGET, REASON_UNSUPPORTED_RUNNER,
@@ -19,14 +19,16 @@ use duyarga_testkit::model::{
     disambiguate_keys, normalize_path, truncate_chars, CancelToken, RunTotals, TestResultData,
 };
 use duyarga_testkit::sidecar::{
-    map_error_reason, map_run_result, notification_line, parse_line, request_line, resolve_runner_path,
-    Incoming, RunnerEvent, SidecarStatus, SIDECAR_PROTOCOL,
+    map_e2e_result, map_error_reason, map_run_result, notification_line, parse_e2e_discovery, parse_hello, parse_line,
+    request_line, resolve_runner_path, Incoming, RunnerEvent, SidecarHello, SidecarStatus, SIDECAR_PROTOCOL,
 };
 use duyarga_testkit::trx::{
     decode_xml_entities, extract_location_from_stack, format_build_errors, map_trx_outcome, parse_build_errors,
     parse_trx, parse_trx_duration, summarize_stack,
 };
-use duyarga_testkit::vitest::{map_protocol_results, map_vitest_report, map_vitest_status, parse_vitest_location};
+use duyarga_testkit::vitest::{
+    map_protocol_results, map_protocol_results_for, map_vitest_report, map_vitest_status, parse_vitest_location,
+};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -1052,4 +1054,172 @@ fn unified_model_helpers_keep_totals_honest() {
         RunnerEvent::Progress { completed, total, .. } => assert_eq!((completed, total), (6, 9)),
     }
     assert_eq!(SIDECAR_PROTOCOL, 1);
+}
+
+// ---------------------------------------------------------------------------
+// #17 Angular e2e (Playwright): sidecar hello/discovery/error/result mapping
+// ---------------------------------------------------------------------------
+
+#[test]
+fn e2e_sidecar_hello_discovery_and_error_reasons_map_to_the_protocol() {
+    // runner.hello: Playwright fields are null/[] when not resolvable.
+    let absent = parse_hello(&json!({
+        "protocol": 1,
+        "runner_version": "0.1.0",
+        "playwright_version": null,
+        "node_version": "v22.0.0",
+        "browsers": []
+    }));
+    assert_eq!(
+        absent,
+        SidecarHello {
+            protocol: 1,
+            runner_version: "0.1.0".into(),
+            playwright_version: None,
+            node_version: "v22.0.0".into(),
+            browsers: vec![],
+        }
+    );
+    let present = parse_hello(&json!({
+        "protocol": 1,
+        "runner_version": "0.1.0",
+        "playwright_version": "1.55.0",
+        "node_version": "v22.0.0",
+        "browsers": ["chromium"]
+    }));
+    assert_eq!(present.playwright_version.as_deref(), Some("1.55.0"));
+    assert_eq!(present.browsers, vec!["chromium".to_string()]);
+
+    // runner.discoverE2e result shapes.
+    let supported = parse_e2e_discovery(&json!({ "supported": true, "config_path": "playwright.config.ts" }));
+    assert!(supported.supported);
+    assert_eq!(supported.config_path.as_deref(), Some("playwright.config.ts"));
+    assert_eq!(supported.reason, None);
+    let unsupported = parse_e2e_discovery(&json!({ "supported": false, "reason": "NO_PLAYWRIGHT" }));
+    assert!(!unsupported.supported);
+    assert_eq!(unsupported.config_path, None);
+    assert_eq!(unsupported.reason.as_deref(), Some("NO_PLAYWRIGHT"));
+
+    // Error reasons -> test_runs.status + error_code.
+    let cases = [
+        ("NO_PLAYWRIGHT", SidecarStatus::RunnerMissing, "PLAYWRIGHT_UNAVAILABLE"),
+        ("NO_E2E_CONFIG", SidecarStatus::Unsupported, "NO_E2E_CONFIG"),
+        ("NO_E2E_TESTS", SidecarStatus::Failed, "NO_E2E_TESTS"),
+        ("BROWSER_MISSING", SidecarStatus::RunnerMissing, "BROWSER_MISSING"),
+        ("BROWSER_CRASH", SidecarStatus::Crashed, "BROWSER_CRASH"),
+        ("NPM_DEPS_MISSING", SidecarStatus::RunnerMissing, "NPM_DEPS_MISSING"),
+        ("E2E_RUN_FAILED", SidecarStatus::Failed, "E2E_RUN_FAILED"),
+        ("TIMEOUT", SidecarStatus::Failed, "TIMEOUT"),
+        ("UNSUPPORTED_RUNNER", SidecarStatus::Unsupported, "UNSUPPORTED_RUNNER"),
+    ];
+    for (reason, status, code) in cases {
+        let (got_status, got_code, message) = map_error_reason(Some(reason), "runner said no");
+        assert_eq!((got_status, got_code.as_str()), (status, code), "{reason}");
+        assert_eq!(message, "runner said no");
+    }
+}
+
+#[test]
+fn e2e_protocol_results_map_failure_steps_screenshot_output_and_framework() {
+    let long_excerpt = format!("HEAD{}tail", "x".repeat(2500));
+    let result = json!({
+        "status": "completed",
+        "build_ok": true,
+        "results": [
+            {
+                "test_key": "e2e/orders.spec.ts > Sipariş listesi",
+                "test_name": "Sipariş listesi",
+                "full_name": "Sipariş listesi",
+                "suite": "",
+                "outcome": "passed",
+                "duration_ms": 120,
+                "failure": null
+            },
+            {
+                "test_key": "e2e/orders.spec.ts > Sipariş detayı",
+                "test_name": "Sipariş detayı",
+                "full_name": "Sipariş detayı",
+                "suite": "",
+                "outcome": "failed",
+                "duration_ms": 250,
+                "failure": {
+                    "message": "expect(locator).toBeVisible() failed\nKanıt: ilk denemede kaldı (son denemede geçti; flaky).",
+                    "file": "e2e/orders.spec.ts",
+                    "line": 14,
+                    "stack": "Error: expect(locator).toBeVisible() failed\n    at e2e/orders.spec.ts:14:9",
+                    "remaining_steps": ["formu doldur", "gönder"]
+                },
+                "remaining_steps": ["formu doldur", "gönder"],
+                "screenshot_path": "shots/0123456789abcdef.png",
+                "output_excerpt": long_excerpt
+            },
+            {
+                "test_key": "e2e/checkout.spec.ts > Satır atlama",
+                "test_name": "Satır atlama",
+                "full_name": "Satır atlama",
+                "suite": "",
+                "outcome": "skipped",
+                "duration_ms": null,
+                "failure": null
+            }
+        ]
+    });
+    let outcome = map_e2e_result(&result);
+    assert_eq!(outcome.status, SidecarStatus::Completed);
+    assert!(outcome.build_ok);
+    assert_eq!(outcome.error_code, None);
+    assert_eq!(outcome.totals.as_tuple(), (1, 1, 1, 3));
+    assert_eq!(outcome.results.len(), 3);
+    for item in &outcome.results {
+        assert_eq!(item.framework, TestFramework::AngularE2e, "e2e results carry angular_e2e");
+    }
+
+    let passed = &outcome.results[0];
+    assert_eq!(passed.outcome, TestOutcome::Passed);
+    assert_eq!(passed.test_key, "e2e/orders.spec.ts > Sipariş listesi");
+    assert_eq!(passed.duration_ms, Some(120));
+    assert_eq!(passed.failure_message, None);
+    assert_eq!(passed.remaining_steps, None);
+    assert_eq!(passed.screenshot_path, None);
+    assert_eq!(passed.output_excerpt, None);
+
+    let failed = &outcome.results[1];
+    assert_eq!(failed.outcome, TestOutcome::Failed);
+    assert!(failed.failure_message.as_deref().unwrap().contains("Kanıt: ilk denemede kaldı"));
+    assert_eq!(failed.location_file.as_deref(), Some("e2e/orders.spec.ts"));
+    assert_eq!(failed.location_line, Some(14));
+    assert!(failed.stack_trace.as_deref().unwrap().contains("orders.spec.ts:14:9"));
+    assert_eq!(
+        failed.remaining_steps,
+        Some(vec!["formu doldur".to_string(), "gönder".to_string()])
+    );
+    assert_eq!(failed.screenshot_path.as_deref(), Some("shots/0123456789abcdef.png"));
+    let excerpt = failed.output_excerpt.as_deref().unwrap();
+    assert_eq!(excerpt.chars().count(), duyarga_testkit::model::MAX_OUTPUT_CHARS);
+    assert!(excerpt.ends_with('…'));
+    assert!(excerpt.starts_with("HEAD"));
+
+    let skipped = &outcome.results[2];
+    assert_eq!(skipped.outcome, TestOutcome::Skipped);
+    assert_eq!(skipped.duration_ms, None);
+    assert_eq!(skipped.failure_message, None);
+
+    // Unit mapping stays `angular`, and item-level remaining_steps is still accepted.
+    let unit = map_protocol_results(&json!([{
+        "test_key": "src/a.spec.ts > A shows one",
+        "test_name": "shows one",
+        "full_name": "A shows one",
+        "suite": "A",
+        "outcome": "failed",
+        "duration_ms": 5,
+        "failure": { "message": "boom", "file": "src/a.spec.ts", "line": 3, "stack": "stack" },
+        "remaining_steps": ["legacy step"]
+    }]));
+    assert_eq!(unit[0].framework, TestFramework::Angular);
+    assert_eq!(unit[0].remaining_steps, Some(vec!["legacy step".to_string()]));
+    let explicit_e2e = map_protocol_results_for(
+        &json!([{ "test_key": "e2e/x.spec.ts > X", "outcome": "passed" }]),
+        TestFramework::AngularE2e,
+    );
+    assert_eq!(explicit_e2e[0].framework, TestFramework::AngularE2e);
 }

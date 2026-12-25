@@ -6,9 +6,15 @@ import type { TestWriteFile } from "./TestWriteFile";
  * Everything the E-32 "generated files" approval screen shows; stored as the
  * `test_write` approval payload and bound by `payload_hash`.
  */
-export type TestWriteApprovalPayload = { kind: string, generated_test_id: string, target: TestGenerationTarget, session_id: string, test_env_url: string | null, 
+export type TestWriteApprovalPayload = { kind: string, generated_test_id: string, target: TestGenerationTarget, session_id: string, 
 /**
- * Resolved workspace-relative `.csproj`/`.sln` the generated tests will run with.
+ * Test environment address for `.NET` API tests; for `angular_e2e` the selected
+ * application base URL (becomes `use.baseURL` in the generated Playwright config).
+ */
+test_env_url: string | null, 
+/**
+ * Resolved workspace-relative `.csproj`/`.sln` the generated tests will run with;
+ * for `angular_e2e` the Playwright config path (`playwright.config.ts` or the existing config).
  */
 test_project: string, files: Array<TestWriteFile>, 
 /**

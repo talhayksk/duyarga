@@ -1,21 +1,29 @@
 /**
- * E-30 — Testler ana ekranı (UX F6a, backlog #13/#15, AI'sız).
+ * E-30 — Testler ana ekranı (UX F6a/F6b, backlog #13/#15/#17).
  *
- * Tabs **.NET** / **Angular**; discovery state from `tests.discover`; run with
- * `tests.run`; live counters from `evt.tests.progress` via testsStore; [İptal]
- * calls `tests.cancel`. Results: summary counts with skipped kept separate
- * ("Atlanan testler geçti sayılmaz"), failed tests first, per-row status
- * (geçti / kaldı / atlandı), failed rows show message + location; opening a
- * row goes to E-33 (`/tests/runs/:runId?test=<key>`). Run-level non-completed
- * states (build_failed, runner_missing, unsupported, crashed, cancelled, failed)
- * use honest copy. "Test üret" is a disabled "yakında" placeholder this round
- * (#14/#17 are later tickets); no AI call is made here.
+ * Top tabs **.NET** / **Angular**; the Angular tab holds a kind filter
+ * "Birim" (Vitest unit) / "E2E" (Playwright e2e, `?kind=e2e`). Discovery state
+ * comes from `tests.discover`; runs use `tests.run`; live counters from
+ * `evt.tests.progress` via testsStore; [İptal] calls `tests.cancel`. Results:
+ * summary counts with skipped kept separate ("Atlanan testler geçti sayılmaz"),
+ * failed tests first, per-row status (geçti / kaldı / atlandı), failed rows
+ * show message + location; opening a row goes to E-33
+ * (`/tests/runs/:runId?test=<key>`). Run-level non-completed states use honest
+ * copy. "Test üret" opens E-31: the .NET form for the .NET tab and the Angular
+ * e2e form for the Angular tab (#17); without AI it is disabled with the
+ * "AI anahtarı bağla" invite. Angular e2e runs are blocked with the discovery
+ * reason when Playwright is unavailable.
  */
 import { useEffect, useState, type ReactNode } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { Tab, TabList, TabPanel, Tabs } from 'react-aria-components';
 import { useNavigate, useSearchParams } from 'react-router-dom';
-import type { TestFramework, TestOutcome, TestRun } from '../../ipc/contract';
+import type {
+  TestFramework,
+  TestGenerationTarget,
+  TestOutcome,
+  TestRun,
+} from '../../ipc/contract';
 import type { ShellData } from '../../ipc/adapters';
 import {
   errorCode,
@@ -33,25 +41,25 @@ import {
   TESTS_CANCELLING,
   TESTS_CANCEL,
   TESTS_ELAPSED_LABEL,
+  TESTS_E2E_TARGET_NOTE,
   TESTS_FILTER_LABEL,
   TESTS_FILTER_EMPTY,
   TESTS_FRAMEWORK_UNSUPPORTED,
-  TESTS_GENERATE,
   TESTS_HISTORY_CURRENT,
   TESTS_HISTORY_LABEL,
   TESTS_INTRO,
   TESTS_KARMA_UNSUPPORTED,
+  TESTS_KIND_E2E,
+  TESTS_KIND_LABEL,
+  TESTS_KIND_UNIT,
   TESTS_LOADING,
   TESTS_NO_TESTS,
   TESTS_NOT_RUN_YET,
   TESTS_PROGRESS_LABEL,
-  TESTS_RERUN,
   TESTS_RETRY,
-  TESTS_RUN,
   TESTS_RUN_FAILED_GENERIC,
   TESTS_RUN_FAILED_TITLE,
   TESTS_SCREEN_TITLE,
-  TESTS_SOON,
   TESTS_STARTING,
   TESTS_SUMMARY_NOTE,
   TESTS_TABS_LABEL,
@@ -63,10 +71,12 @@ import {
   formatTestDuration,
   formatTestLocation,
   isTestRunRunning,
+  testE2eUnavailableReason,
   testFailureSummary,
   testFrameworkEmptyMessage,
   testHistoryOptionLabel,
   testOutcomeLabel,
+  testRunActionLabel,
   testRunDurationLabel,
   testRunElapsedMs,
   testRunStatusLabel,
@@ -80,7 +90,7 @@ import {
 import {
   TEST_GEN_AI_INVITE,
   TEST_GEN_AI_LOCKED_NOTE,
-  TEST_GEN_ANGULAR_SOON_NOTE,
+  TEST_GEN_ANGULAR_NO_PROJECT_NOTE,
   TEST_GEN_BUTTON,
   TEST_GEN_CLOSE,
   TEST_GEN_ERROR_TITLE,
@@ -88,6 +98,7 @@ import {
   TEST_GEN_NO_PROJECT_NOTE,
   TEST_GEN_PREPARING_PROPOSAL,
   TEST_GEN_RETRY,
+  TEST_GEN_TARGET_ANGULAR_E2E,
   TEST_GEN_WAITING,
   TEST_WRITE_CANCEL,
   TEST_WRITE_EYEBROW,
@@ -114,6 +125,7 @@ import { cx } from '../../components/cx';
 import { EmptyState, ErrorBox } from '../../components/Feedback';
 import { ModalDialog } from '../../components/ModalDialog';
 import { ScreenTitle } from '../../components/ScreenTitle';
+import { AngularE2eGenDialog } from './AngularE2eGenDialog';
 import { TestGenDialog } from './TestGenDialog';
 import { TestWriteDialog } from './TestWriteDialog';
 import { useTestAiFlow } from './useTestAiFlow';
@@ -125,11 +137,27 @@ function outcomeClass(outcome: TestOutcome): string | undefined {
   return styles.testStatusPassed;
 }
 
-function defaultFramework(supported: readonly TestFramework[], requested: TestFramework | null): TestFramework {
+type TabFramework = 'dotnet' | 'angular';
+type AngularKind = 'unit' | 'e2e';
+
+function defaultTab(supported: readonly TestFramework[], requested: TabFramework | null): TabFramework {
   if (requested !== null) return requested;
   if (supported.includes('dotnet')) return 'dotnet';
-  if (supported.includes('angular')) return 'angular';
+  if (supported.includes('angular') || supported.includes('angular_e2e')) return 'angular';
   return 'dotnet';
+}
+
+/** URL search params for a framework view (keeps Angular e2e under `framework=angular&kind=e2e`). */
+function frameworkParams(
+  framework: TestFramework,
+  runId?: string | null,
+): Record<string, string> {
+  const base: Record<string, string> =
+    framework === 'angular_e2e'
+      ? { framework: 'angular', kind: 'e2e' }
+      : { framework };
+  if (runId) base.run = runId;
+  return base;
 }
 
 export function TestsScreen({ shell }: { shell: ShellData }) {
@@ -140,6 +168,7 @@ export function TestsScreen({ shell }: { shell: ShellData }) {
 
   useTestAiFlow();
   const genStep = useTestGenStore((s) => s.step);
+  const genTarget = useTestGenStore((s) => s.target);
   const genAiCall = useTestGenStore((s) => s.aiCall);
   const genContextPhase = useTestGenStore((s) => s.contextPhase);
   const genContextError = useTestGenStore((s) => s.contextError);
@@ -156,12 +185,32 @@ export function TestsScreen({ shell }: { shell: ShellData }) {
   const discovery = discoveryQuery.data ?? null;
 
   const rawFramework = searchParams.get('framework');
-  const requestedFramework: TestFramework | null =
-    rawFramework === 'angular' ? 'angular' : rawFramework === 'dotnet' ? 'dotnet' : null;
-  const framework = defaultFramework(discovery?.supportedFrameworks ?? [], requestedFramework);
+  const requestedTab: TabFramework | null =
+    rawFramework === 'angular' || rawFramework === 'angular_e2e'
+      ? 'angular'
+      : rawFramework === 'dotnet'
+        ? 'dotnet'
+        : null;
+  const tabFramework = defaultTab(discovery?.supportedFrameworks ?? [], requestedTab);
+  const requestedKind: AngularKind =
+    rawFramework === 'angular_e2e' || searchParams.get('kind') === 'e2e' ? 'e2e' : 'unit';
+  const kind: AngularKind = tabFramework === 'angular' ? requestedKind : 'unit';
+  const framework: TestFramework =
+    tabFramework === 'angular' && kind === 'e2e'
+      ? TEST_GEN_TARGET_ANGULAR_E2E
+      : tabFramework;
+  const isE2e = framework === 'angular_e2e';
 
   const frameworkProject = discovery?.projects.find((project) => project.framework === framework) ?? null;
-  const frameworkSupported = discovery?.supportedFrameworks.includes(framework) ?? false;
+  const angularUnitProject =
+    discovery?.projects.find((project) => project.framework === 'angular') ?? null;
+  const angularE2eProject =
+    discovery?.projects.find((project) => project.framework === 'angular_e2e') ?? null;
+  // Angular e2e readiness comes from the e2e project info (runner `playwright`,
+  // supported / reason `NO_PLAYWRIGHT` | `NO_E2E_CONFIG`), #17.
+  const frameworkSupported = isE2e
+    ? angularE2eProject !== null && angularE2eProject.supported
+    : (discovery?.supportedFrameworks.includes(framework) ?? false);
   const unsupportedWorkspace =
     shell.activeWorkspace?.kind === 'unsupported' ||
     (discovery !== null && discovery.supportedFrameworks.length === 0 && discovery.projects.length === 0);
@@ -257,23 +306,22 @@ export function TestsScreen({ shell }: { shell: ShellData }) {
   const anyRunning = trackedRun !== null && isTestRunRunning(trackedRun.status);
   const canRun = projectReady && !anyRunning && !starting;
   const aiConnected = shell.ai.connected;
-  const canGenerateProject =
-    framework === 'dotnet' && !unsupportedWorkspace && frameworkProject !== null && projectSupported && !zeroTests;
+  const isAngularTab = tabFramework === 'angular';
+  const generateTarget: TestGenerationTarget = isAngularTab ? 'angular_e2e' : 'dotnet';
+  // .NET: needs a supported .NET test project. Angular: needs an Angular project
+  // (unit or e2e); the AI form generates Playwright e2e tests (#17).
+  const canGenerateProject = isAngularTab
+    ? !unsupportedWorkspace && (angularUnitProject !== null || angularE2eProject !== null)
+    : !unsupportedWorkspace && frameworkProject !== null && projectSupported && !zeroTests;
+  const generateNoProjectNote = isAngularTab ? TEST_GEN_ANGULAR_NO_PROJECT_NOTE : TEST_GEN_NO_PROJECT_NOTE;
 
   function renderGenerateButton() {
-    if (framework !== 'dotnet') {
-      return (
-        <Button variant="secondary" disabled title={TEST_GEN_ANGULAR_SOON_NOTE}>
-          {TESTS_GENERATE} <span className={styles.soonTag}>{TESTS_SOON}</span>
-        </Button>
-      );
-    }
     if (!canGenerateProject) {
       return (
         <Button
           variant="secondary"
           disabled
-          title={TEST_GEN_NO_PROJECT_NOTE}
+          title={generateNoProjectNote}
           data-testid="tests-generate-button"
         >
           {TEST_GEN_BUTTON}
@@ -295,7 +343,7 @@ export function TestsScreen({ shell }: { shell: ShellData }) {
     return (
       <Button
         variant="secondary"
-        onClick={() => openTestGenForm()}
+        onClick={() => openTestGenForm(generateTarget)}
         disabled={anyRunning || starting}
         data-testid="tests-generate-button"
       >
@@ -305,11 +353,8 @@ export function TestsScreen({ shell }: { shell: ShellData }) {
   }
 
   function renderGenerateNote(): ReactNode {
-    if (framework !== 'dotnet') {
-      return <p className={styles.small}>{TEST_GEN_ANGULAR_SOON_NOTE}</p>;
-    }
     if (!canGenerateProject) {
-      return <p className={styles.small}>{TEST_GEN_NO_PROJECT_NOTE}</p>;
+      return <p className={styles.small}>{generateNoProjectNote}</p>;
     }
     if (!aiConnected) {
       return (
@@ -321,16 +366,30 @@ export function TestsScreen({ shell }: { shell: ShellData }) {
         </>
       );
     }
+    if (isAngularTab) {
+      return <p className={styles.small}>{TESTS_E2E_TARGET_NOTE}</p>;
+    }
     return null;
   }
 
   function renderTestGenDialogs(): ReactNode {
     if (genStep === 'form' || genStep === 'preparing') {
+      if (genTarget === TEST_GEN_TARGET_ANGULAR_E2E) {
+        return (
+          <AngularE2eGenDialog
+            busy={genStep === 'preparing'}
+            onCancel={closeTestGenForm}
+            onSubmit={(selection) =>
+              void submitTestGen(client, queryClient, selection, TEST_GEN_TARGET_ANGULAR_E2E)
+            }
+          />
+        );
+      }
       return (
         <TestGenDialog
           busy={genStep === 'preparing'}
           onCancel={closeTestGenForm}
-          onSubmit={(selection) => void submitTestGen(client, queryClient, selection)}
+          onSubmit={(selection) => void submitTestGen(client, queryClient, selection, 'dotnet')}
         />
       );
     }
@@ -378,8 +437,12 @@ export function TestsScreen({ shell }: { shell: ShellData }) {
               if (result.runId) {
                 setFilter('all');
                 setStartError(null);
+                setCancelError(null);
                 setSearchParams(
-                  { framework: 'dotnet', run: result.runId },
+                  frameworkParams(
+                    result.target === TEST_GEN_TARGET_ANGULAR_E2E ? 'angular_e2e' : 'dotnet',
+                    result.runId,
+                  ),
                   { replace: true },
                 );
               }
@@ -404,7 +467,7 @@ export function TestsScreen({ shell }: { shell: ShellData }) {
               {genSelection ? (
                 <Button
                   variant="primary"
-                  onClick={() => void submitTestGen(client, queryClient, genSelection)}
+                  onClick={() => void submitTestGen(client, queryClient, genSelection, genTarget)}
                 >
                   {TEST_GEN_RETRY}
                 </Button>
@@ -420,18 +483,29 @@ export function TestsScreen({ shell }: { shell: ShellData }) {
   }
 
   function handleTabChange(key: string | number) {
-    const next: TestFramework = key === 'angular' ? 'angular' : 'dotnet';
+    const next: TabFramework = key === 'angular' ? 'angular' : 'dotnet';
     setFilter('all');
     setStartError(null);
     setCancelError(null);
     setSearchParams({ framework: next }, { replace: true });
   }
 
+  function handleKindChange(next: AngularKind) {
+    if (next === kind) return;
+    setFilter('all');
+    setStartError(null);
+    setCancelError(null);
+    setSearchParams(
+      next === 'e2e' ? { framework: 'angular', kind: 'e2e' } : { framework: 'angular' },
+      { replace: true },
+    );
+  }
+
   function selectRun(runId: string) {
     setFilter('all');
     setStartError(null);
     setCancelError(null);
-    setSearchParams({ framework, run: runId }, { replace: false });
+    setSearchParams(frameworkParams(framework, runId), { replace: false });
   }
 
   async function runTests() {
@@ -445,7 +519,7 @@ export function TestsScreen({ shell }: { shell: ShellData }) {
       const wire = readTestRunWire(result);
       if (wire) useTestsStore.getState().adoptRun(wire as unknown as TestRun);
       const startedId = typeof wire?.id === 'string' ? wire.id : null;
-      setSearchParams(startedId ? { framework, run: startedId } : { framework }, { replace: true });
+      setSearchParams(frameworkParams(framework, startedId), { replace: true });
       void queryClient.invalidateQueries({ queryKey: ['tests-history'] });
       void queryClient.invalidateQueries({ queryKey: ['test-run'] });
     } catch (error) {
@@ -727,7 +801,9 @@ export function TestsScreen({ shell }: { shell: ShellData }) {
               disabled={!canRun}
               data-testid="tests-run-button"
             >
-              {starting ? TESTS_STARTING : run.status === 'completed' || results.length > 0 ? TESTS_RERUN : TESTS_RUN}
+              {starting
+                ? TESTS_STARTING
+                : testRunActionLabel(framework, run.status === 'completed' || results.length > 0)}
             </Button>
             {renderGenerateButton()}
           </div>
@@ -739,13 +815,14 @@ export function TestsScreen({ shell }: { shell: ShellData }) {
   }
 
   function renderFrameworkPanel() {
+    const runAction = testRunActionLabel(framework, false);
     if (unsupportedWorkspace) {
       return (
         <EmptyState
           actions={
             <>
               <Button variant="primary" disabled data-testid="tests-run-button">
-                {TESTS_RUN}
+                {runAction}
               </Button>
               {renderGenerateButton()}
             </>
@@ -762,7 +839,7 @@ export function TestsScreen({ shell }: { shell: ShellData }) {
           actions={
             <>
               <Button variant="primary" disabled data-testid="tests-run-button">
-                {TESTS_RUN}
+                {runAction}
               </Button>
               {renderGenerateButton()}
             </>
@@ -774,8 +851,9 @@ export function TestsScreen({ shell }: { shell: ShellData }) {
       );
     }
     if (!projectSupported) {
-      const message =
-        frameworkProject.reasonCode === 'KARMA_UNSUPPORTED'
+      const message = isE2e
+        ? testE2eUnavailableReason(frameworkProject.reasonCode)
+        : frameworkProject.reasonCode === 'KARMA_UNSUPPORTED'
           ? TESTS_KARMA_UNSUPPORTED
           : frameworkProject.reasonCode === 'UNSUPPORTED_RUNNER'
             ? TESTS_UNSUPPORTED_RUNNER
@@ -784,14 +862,30 @@ export function TestsScreen({ shell }: { shell: ShellData }) {
         <EmptyState
           actions={
             <>
-              <Button variant="primary" disabled data-testid="tests-run-button">
-                {TESTS_RUN}
+              <Button
+                variant="primary"
+                disabled
+                title={message}
+                data-testid="tests-run-button"
+              >
+                {runAction}
               </Button>
               {renderGenerateButton()}
             </>
           }
         >
-          <p className={styles.lead}>{message}</p>
+          <p
+            className={styles.lead}
+            data-testid={isE2e ? 'tests-e2e-reason' : undefined}
+          >
+            {message}
+          </p>
+          {isE2e ? (
+            <p className={styles.small} data-testid="tests-e2e-reason-note">
+              E2E testleri üretmek için AI ile test üretebilirsiniz; çalıştırma için Playwright
+              gerekir.
+            </p>
+          ) : null}
           {renderGenerateNote()}
         </EmptyState>
       );
@@ -802,7 +896,7 @@ export function TestsScreen({ shell }: { shell: ShellData }) {
           actions={
             <>
               <Button variant="primary" disabled data-testid="tests-run-button">
-                {TESTS_RUN}
+                {runAction}
               </Button>
               {renderGenerateButton()}
             </>
@@ -942,7 +1036,7 @@ export function TestsScreen({ shell }: { shell: ShellData }) {
                 disabled={!canRun}
                 data-testid="tests-run-button"
               >
-                {starting ? TESTS_STARTING : TESTS_RUN}
+                {starting ? TESTS_STARTING : runAction}
               </Button>
               {renderGenerateButton()}
             </>
@@ -956,6 +1050,36 @@ export function TestsScreen({ shell }: { shell: ShellData }) {
     );
   }
 
+  function renderKindFilter(): ReactNode {
+    return (
+      <div
+        role="group"
+        aria-label={TESTS_KIND_LABEL}
+        className={styles.testKindRow}
+        data-testid="tests-angular-kind"
+      >
+        <Button
+          variant={kind === 'unit' ? 'primary' : 'secondary'}
+          small
+          aria-pressed={kind === 'unit'}
+          onClick={() => handleKindChange('unit')}
+          data-testid="tests-kind-unit"
+        >
+          {TESTS_KIND_UNIT}
+        </Button>
+        <Button
+          variant={kind === 'e2e' ? 'primary' : 'secondary'}
+          small
+          aria-pressed={kind === 'e2e'}
+          onClick={() => handleKindChange('e2e')}
+          data-testid="tests-kind-e2e"
+        >
+          {TESTS_KIND_E2E}
+        </Button>
+      </div>
+    );
+  }
+
   const activePanel = renderFrameworkPanel();
 
   return (
@@ -965,7 +1089,7 @@ export function TestsScreen({ shell }: { shell: ShellData }) {
       <p className={styles.activeIntro}>{TESTS_INTRO}</p>
 
       <Tabs
-        selectedKey={framework}
+        selectedKey={tabFramework}
         onSelectionChange={handleTabChange}
         className={styles.stack}
       >
@@ -979,7 +1103,12 @@ export function TestsScreen({ shell }: { shell: ShellData }) {
         </TabList>
         {TEST_FRAMEWORKS.map((item) => (
           <TabPanel key={item} id={item} className={styles.tabPanel}>
-            {item === framework ? activePanel : null}
+            {item === tabFramework ? (
+              <>
+                {isAngularTab ? renderKindFilter() : null}
+                {activePanel}
+              </>
+            ) : null}
           </TabPanel>
         ))}
       </Tabs>

@@ -27,7 +27,11 @@ import {
   TEST_FIX_REVERT,
   TEST_FIX_REVERTED,
   TEST_FIX_SKIPPED_NOTE,
+  TEST_FIX_STEPS_LABEL,
   TEST_FIX_STILL_FAILED_BODY,
+  TEST_FIX_APPLY_STEP,
+  TEST_FIX_RESULT_STEP,
+  TEST_FIX_RERUN_STEP,
   TEST_FIX_TITLE,
   TEST_FIX_UNVERIFIED_BODY,
 } from '../../domain/testAi';
@@ -163,6 +167,12 @@ describe('#16 E-34 approval and single-test rerun outcomes', () => {
     expect(within(rerunning).getByTestId('test-fix-rerun-running')).toHaveTextContent(
       'Test yeniden çalıştırılıyor…',
     );
+    // While rerunning, only the rerun step is "sürüyor"; the result step is still pending.
+    const runningSteps = within(rerunning).getByRole('list', { name: TEST_FIX_STEPS_LABEL });
+    const runningItems = within(runningSteps).getAllByRole('listitem');
+    expect(runningItems[0]).toHaveTextContent(`${TEST_FIX_APPLY_STEP} — tamamlandı`);
+    expect(runningItems[1]).toHaveTextContent(`${TEST_FIX_RERUN_STEP} — sürüyor`);
+    expect(runningItems[2]).toHaveTextContent(`${TEST_FIX_RESULT_STEP} — bekliyor`);
     const rerunRun = mock.getState().testRuns[1]!;
     expect(rerunRun.trigger).toBe('fix_rerun');
     expect(rerunRun.filter).toBe(DOTNET_FAILED_KEY);
@@ -173,6 +183,15 @@ describe('#16 E-34 approval and single-test rerun outcomes', () => {
     await waitFor(() =>
       expect(within(result).getByTestId('test-fix-result-headline')).toHaveFocus(),
     );
+    // BUG-R8-01: once the outcome is shown the final step is settled ("tamamlandı"),
+    // never left at the in-progress "sürüyor" label.
+    const resultSteps = within(result).getByRole('list', { name: TEST_FIX_STEPS_LABEL });
+    expect(within(resultSteps).getAllByRole('listitem').map((item) => item.textContent)).toEqual([
+      `${TEST_FIX_APPLY_STEP} — tamamlandı`,
+      `${TEST_FIX_RERUN_STEP} — tamamlandı`,
+      `${TEST_FIX_RESULT_STEP} — tamamlandı`,
+    ]);
+    expect(resultSteps.textContent).not.toContain('sürüyor');
     const message = within(result).getByTestId('test-fix-result-message');
     expect(message).toHaveTextContent(
       'Düzeltildi ve doğrulandı — Import_Json_Dosyasi_Siparis_Uretir artık geçti',
@@ -190,6 +209,14 @@ describe('#16 E-34 approval and single-test rerun outcomes', () => {
     await user.click(within(result).getByRole('button', { name: TEST_FIX_REVERT }));
     const reverted = await screen.findByRole('dialog', { name: 'Geri alındı' });
     expect(within(reverted).getByTestId('test-fix-reverted')).toHaveTextContent(TEST_FIX_REVERTED);
+    // BUG-R8-01: after revert the step indicator also completes (no lingering "sürüyor").
+    const revertedSteps = within(reverted).getByRole('list', { name: TEST_FIX_STEPS_LABEL });
+    expect(within(revertedSteps).getAllByRole('listitem').map((item) => item.textContent)).toEqual([
+      `${TEST_FIX_APPLY_STEP} — tamamlandı`,
+      `${TEST_FIX_RERUN_STEP} — tamamlandı`,
+      `${TEST_FIX_RESULT_STEP} — tamamlandı`,
+    ]);
+    expect(revertedSteps.textContent).not.toContain('sürüyor');
     expect(mock.getMockFile(SERVICE_FILE)).toBe(before);
     expect(mock.getState().fixes.find((f) => f.fix_id === 'test-fix-1')!.state).toBe('reverted');
 
@@ -306,6 +333,12 @@ describe('#16 E-34 approval and single-test rerun outcomes', () => {
     expect(within(result).getByTestId('test-fix-result-headline')).toHaveTextContent(
       'Yeniden çalıştırma tamamlanamadı',
     );
+    // BUG-R8-01: an incomplete rerun settles the final step as "tamamlanamadı", not "sürüyor".
+    const steps = within(result).getByRole('list', { name: TEST_FIX_STEPS_LABEL });
+    const items = within(steps).getAllByRole('listitem');
+    expect(items[1]).toHaveTextContent(`${TEST_FIX_RERUN_STEP} — tamamlanamadı`);
+    expect(items[2]).toHaveTextContent(`${TEST_FIX_RESULT_STEP} — tamamlanamadı`);
+    expect(steps.textContent).not.toContain('sürüyor');
     expect(within(result).getByTestId('test-fix-result-message')).toHaveTextContent(
       TEST_FIX_UNVERIFIED_BODY,
     );

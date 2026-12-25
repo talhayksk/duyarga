@@ -8,7 +8,8 @@ import type { TestOutcome } from "./TestOutcome";
  */
 export type TestResultItem = { id: string, run_id: string, 
 /**
- * Stable identity inside the framework: .NET `FullyQualifiedName`, Angular `<file> > <fullName>`.
+ * Stable identity inside the framework: .NET `FullyQualifiedName`, Angular `<file> > <fullName>`,
+ * Angular e2e `<file> > <title path>`.
  */
 test_key: string, 
 /**

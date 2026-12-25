@@ -1026,3 +1026,329 @@ fn test_results_section_reports_generated_files_test_fixes_expectation_and_rever
     assert!(omitted.summary.omitted_sections.contains(&"test_results".to_string()));
     assert!(!omitted.summary.included_sections.contains(&"test_results".to_string()));
 }
+
+#[test]
+fn test_results_section_reports_e2e_steps_screenshot_output_and_playwright_labels() {
+    let mut data = empty_data();
+    data.test_runs = vec![TestRunRow {
+        id: "run-e2e".into(),
+        session_id: "sess-1".into(),
+        workspace_id: "ws-1".into(),
+        framework: "angular_e2e".into(),
+        target: Some("playwright.config.ts".into()),
+        filter: Some("siparis".into()),
+        trigger: "generated_tests".into(),
+        status: "completed".into(),
+        totals_passed: 1,
+        totals_failed: 2,
+        totals_skipped: 1,
+        totals_total: 4,
+        started_at: "2026-12-24T10:00:00.000Z".into(),
+        finished_at: Some("2026-12-24T10:00:04.000Z".into()),
+        duration_ms: Some(4000),
+        error_code: None,
+        error_message: None,
+        created_at: "2026-12-24T10:00:00.000Z".into(),
+    }];
+    data.test_results = vec![
+        TestResultRow {
+            id: "res-e2e-pass".into(),
+            run_id: "run-e2e".into(),
+            test_key: "e2e/siparis-listesi.spec.ts > Sipariş listesi".into(),
+            name: "Sipariş listesi".into(),
+            framework: "angular_e2e".into(),
+            status: "passed".into(),
+            duration_ms: Some(900),
+            failure_message: None,
+            location_file: None,
+            location_line: None,
+            stack_trace: None,
+            remaining_steps_json: None,
+            screenshot_path: None,
+            output_excerpt: None,
+            created_at: "2026-12-24T10:00:01.000Z".into(),
+            is_generated: true,
+        },
+        TestResultRow {
+            id: "res-e2e-fail".into(),
+            run_id: "run-e2e".into(),
+            test_key: "e2e/siparis-detayi.spec.ts > Sipariş detayı".into(),
+            name: "Sipariş detayı".into(),
+            framework: "angular_e2e".into(),
+            status: "failed".into(),
+            duration_ms: Some(1500),
+            failure_message: Some(
+                "expect(locator).toBeVisible() failed\nKanıt: ilk denemede kaldı (son denemede geçti; flaky)."
+                    .into(),
+            ),
+            location_file: Some("e2e/siparis-detayi.spec.ts".into()),
+            location_line: Some(14),
+            stack_trace: Some("Error: expect(locator).toBeVisible() failed".into()),
+            remaining_steps_json: Some(r#"["formu doldur","gönder"]"#.into()),
+            screenshot_path: Some("shots/0123456789abcdef.png".into()),
+            output_excerpt: Some(format!("stderr: {RAW_AWS}")),
+            created_at: "2026-12-24T10:00:02.000Z".into(),
+            is_generated: true,
+        },
+        TestResultRow {
+            id: "res-e2e-fail-2".into(),
+            run_id: "run-e2e".into(),
+            test_key: "e2e/sepete-ekle.spec.ts > Sepete ekle".into(),
+            name: "Sepete ekle".into(),
+            framework: "angular_e2e".into(),
+            status: "failed".into(),
+            duration_ms: Some(300),
+            failure_message: Some("Timeout 5000ms exceeded".into()),
+            location_file: None,
+            location_line: None,
+            stack_trace: None,
+            remaining_steps_json: None,
+            screenshot_path: None,
+            output_excerpt: None,
+            created_at: "2026-12-24T10:00:03.000Z".into(),
+            is_generated: true,
+        },
+        TestResultRow {
+            id: "res-e2e-skip".into(),
+            run_id: "run-e2e".into(),
+            test_key: "e2e/iptal.spec.ts > Satır atlama".into(),
+            name: "Satır atlama".into(),
+            framework: "angular_e2e".into(),
+            status: "skipped".into(),
+            duration_ms: None,
+            failure_message: None,
+            location_file: None,
+            location_line: None,
+            stack_trace: None,
+            remaining_steps_json: None,
+            screenshot_path: None,
+            output_excerpt: None,
+            created_at: "2026-12-24T10:00:04.000Z".into(),
+            is_generated: true,
+        },
+    ];
+    let e2e_files = serde_json::json!([
+        {
+            "path": "e2e/siparis-detayi.spec.ts",
+            "is_new": true,
+            "change_type": "add",
+            "content_sha256": "a",
+            "diff": "+test('Sipariş detayı', async ({ page }) => {});",
+            "content": "x",
+            "expectation_changed": false
+        },
+        {
+            "path": "e2e/siparis-listesi.spec.ts",
+            "is_new": true,
+            "change_type": "add",
+            "content_sha256": "b",
+            "diff": "+test('Sipariş listesi', async ({ page }) => {});",
+            "content": "y",
+            "expectation_changed": false
+        },
+        {
+            "path": "playwright.config.ts",
+            "is_new": true,
+            "change_type": "add",
+            "content_sha256": "c",
+            "diff": "+export default defineConfig({});",
+            "content": "z",
+            "expectation_changed": false
+        }
+    ])
+    .to_string();
+    data.generated_tests = vec![GeneratedTestRow {
+        id: "gen-e2e".into(),
+        session_id: "sess-1".into(),
+        workspace_id: "ws-1".into(),
+        target: "angular_e2e".into(),
+        ai_call_id: Some("call-e2e".into()),
+        selection_json: r#"{"base_url":"https://staging.example.com","flows":[{"name":"Sipariş listesi","description":"Liste görünür"}]}"#.into(),
+        files_json: e2e_files,
+        state: "approved_written".into(),
+        approval_id: Some("ap-e2e".into()),
+        snapshot_id: Some("snap-e2e".into()),
+        run_id: Some("run-e2e".into()),
+        guard_result: "ok".into(),
+        test_expectation_changed: false,
+        expectation_change_files_json: "[]".into(),
+        created_at: "2026-12-24T09:59:00.000Z".into(),
+        written_at: Some("2026-12-24T10:00:00.000Z".into()),
+    }];
+    data.approvals = vec![ApprovalRow {
+        id: "ap-e2e".into(),
+        session_id: Some("sess-1".into()),
+        kind: "test_write".into(),
+        subject_type: "generated_test".into(),
+        subject_id: "gen-e2e".into(),
+        status: "executed".into(),
+        payload_json: "{}".into(),
+        payload_hash: "hash".into(),
+        confirmations_json: None,
+        client_request_id: None,
+        requested_at: "2026-12-24T09:59:30.000Z".into(),
+        decided_at: Some("2026-12-24T10:00:00.000Z".into()),
+        decided_by: Some("yerel kullanıcı".into()),
+        executed_at: Some("2026-12-24T10:00:00.000Z".into()),
+        invalidated_reason: None,
+        result_json: Some(
+            serde_json::json!({
+                "generated_test_id": "gen-e2e",
+                "snapshot_id": "snap-e2e",
+                "test_run_id": "run-e2e"
+            })
+            .to_string(),
+        ),
+    }];
+    let ai_call = |id: &str, target_kind: &str| AiCallRow {
+        id: id.into(),
+        session_id: Some("sess-1".into()),
+        workspace_id: Some("ws-1".into()),
+        provider: "openai".into(),
+        model: "gpt-4o-mini".into(),
+        base_url: None,
+        purpose: "generate_tests".into(),
+        linked_entity_type: Some("test_generation".into()),
+        linked_entity_id: Some("ws-1".into()),
+        context_manifest_json: serde_json::json!({
+            "request_kind": "generate_tests",
+            "items": [{ "key": "target_kind", "content": target_kind }]
+        })
+        .to_string(),
+        context_hash: "h".into(),
+        context_bytes: 10,
+        status: "succeeded".into(),
+        decided_at: Some("2026-12-24T09:59:40.000Z".into()),
+        decided_by: Some("yerel kullanıcı".into()),
+        started_at: Some("2026-12-24T09:59:40.000Z".into()),
+        finished_at: Some("2026-12-24T09:59:45.000Z".into()),
+        http_status: Some(200),
+        error_code: None,
+        error_message: None,
+        prompt_tokens: Some(10),
+        completion_tokens: Some(20),
+        response_sha256: None,
+        client_request_id: None,
+        created_at: "2026-12-24T09:59:30.000Z".into(),
+    };
+    data.ai_calls = vec![
+        ai_call("call-e2e", "angular_e2e"),
+        ai_call("call-dotnet", "dotnet"),
+    ];
+
+    let content = build_content(&data, "2026-12-24T10:05:00.000Z").unwrap();
+    assert!(content.summary.included_sections.contains(&"test_results".to_string()));
+    let section = content
+        .sections
+        .iter()
+        .find(|s| s.key == "test_results")
+        .expect("test_results section present");
+
+    // Runs table: the playwright framework label and the generated trigger run.
+    let runs = section
+        .tables
+        .iter()
+        .find(|t| t.title == "Test çalıştırmaları")
+        .expect("runs table");
+    assert_eq!(runs.rows[0][1], "Angular e2e (Playwright)");
+    assert_eq!(runs.rows[0][2], "playwright.config.ts");
+    assert_eq!(runs.rows[0][3], "tamamlandı");
+    assert_eq!(&runs.rows[0][4..8], &["1", "2", "1", "4"]);
+
+    // Failed tests table gains steps/screenshot/output columns only when present.
+    let failed = section
+        .tables
+        .iter()
+        .find(|t| t.title == "Başarısız testler")
+        .expect("failed tests table");
+    assert_eq!(
+        failed.columns,
+        vec![
+            "Çalıştırma",
+            "Test",
+            "Hata mesajı",
+            "Konum",
+            "Kalan adımlar",
+            "Ekran görüntüsü",
+            "Çıktı"
+        ]
+    );
+    let first = &failed.rows[0];
+    assert_eq!(first[0], "run-e2e");
+    assert_eq!(first[1], "Sipariş detayı");
+    assert!(first[2].contains("Kanıt: ilk denemede kaldı"));
+    assert_eq!(first[3], "e2e/siparis-detayi.spec.ts:14");
+    assert_eq!(first[4], "formu doldur → gönder");
+    assert_eq!(first[5], "shots/0123456789abcdef.png");
+    assert!(first[6].starts_with("stderr: "));
+    assert!(!first[6].contains(RAW_AWS), "output excerpt is masked");
+    let second = &failed.rows[1];
+    assert_eq!(second[1], "Sepete ekle");
+    assert_eq!(&second[4..7], &["—", "—", "—"], "absent e2e evidence renders as a dash");
+
+    // Skipped note and generated e2e files table.
+    let skipped = section
+        .items
+        .iter()
+        .find(|i| i.title == "Atlanan testler")
+        .expect("skipped note");
+    assert!(skipped.fields.iter().any(|f| f.value == "Atlanan testler geçti sayılmaz."));
+    assert!(skipped.body.as_deref().unwrap_or("").contains("Satır atlama"));
+    let generated = section
+        .tables
+        .iter()
+        .find(|t| t.title == "Üretilen test dosyaları")
+        .expect("generated files table");
+    assert_eq!(&generated.rows[0][..2], &["gen-e2e", "Angular e2e"]);
+    assert!(generated.rows[0][2].contains("e2e/siparis-listesi.spec.ts (+add)"));
+    assert!(generated.rows[0][2].contains("playwright.config.ts (+add)"));
+    assert_eq!(generated.rows[0][3], "run-e2e");
+    assert_eq!(
+        generated.rows[0][4],
+        "tamamlandı (geçti 1, kaldı 2, atlandı 1, toplam 4)"
+    );
+    assert_eq!(generated.rows[0][5], "yok");
+
+    // Approvals section: the e2e AI purpose and test-write labels, .NET label unchanged.
+    let approvals = content
+        .sections
+        .iter()
+        .find(|s| s.key == "approvals_changes")
+        .expect("approvals section present");
+    let ai_table = approvals
+        .tables
+        .iter()
+        .find(|t| t.title.starts_with("AI "))
+        .expect("ai calls table");
+    let purposes: Vec<&str> = ai_table.rows.iter().map(|r| r[0].as_str()).collect();
+    assert_eq!(purposes, vec!["Test üretimi (Angular e2e)", "Test üretimi (.NET)"]);
+    let approval_table = approvals
+        .tables
+        .iter()
+        .find(|t| t.title == "Onaylar")
+        .expect("approvals table");
+    assert_eq!(approval_table.rows[0][1], "Test dosyası yazma");
+    assert_eq!(approval_table.rows[0][2], "gen-e2e (generated_test)");
+
+    // Determinism, masking and the rendered HTML/Markdown carry the same model.
+    assert!(!format!("{content:?}").contains(RAW_AWS), "raw secret never reaches any section");
+    let again = build_content(&data, "2026-12-24T10:05:00.000Z").unwrap();
+    assert_eq!(content, again);
+    let html = render_html(&content);
+    let md = render_markdown(&content);
+    for doc in [&html, &md] {
+        for needle in [
+            "Angular e2e (Playwright)",
+            "Kalan adımlar",
+            "Ekran görüntüsü",
+            "formu doldur → gönder",
+            "shots/0123456789abcdef.png",
+            "Test üretimi (Angular e2e)",
+            "Test üretimi (.NET)",
+            "Angular e2e",
+        ] {
+            assert!(doc.contains(needle), "rendered report missing {needle}");
+        }
+        assert!(!doc.contains(RAW_AWS), "raw secret leaked into rendered report");
+    }
+}

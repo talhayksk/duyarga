@@ -1,7 +1,8 @@
-//! Duyarga testkit — running the user's existing .NET and Angular tests
-//! (#13/#15, architecture §6.4): file-based test discovery, `dotnet test` with
-//! TRX parsing, the Angular unit-test Node sidecar client (JSON-RPC 2.0 over
-//! NDJSON) and the single `passed | failed | skipped` result model.
+//! Duyarga testkit — running the user's existing tests and the Angular e2e
+//! sidecar contract (#13/#15/#17, architecture §6.4): file-based test discovery,
+//! `dotnet test` with TRX parsing, the Node sidecar client (JSON-RPC 2.0 over
+//! NDJSON for Angular unit + Playwright e2e runs) and the single
+//! `passed | failed | skipped` result model.
 //!
 //! Dependency boundary: `contract` only. Child processes are started only in
 //! this crate (`dotnet.rs`, `sidecar.rs`) and in `crates/ai` (enforced by the

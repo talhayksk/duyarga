@@ -22,6 +22,8 @@ import {
   TEST_WRITE_CANCEL,
   TEST_WRITE_CONFIRMATION_HINT,
   TEST_WRITE_DIFF_HEADING,
+  TEST_WRITE_E2E_BASE_URL_LABEL,
+  TEST_WRITE_E2E_PROJECT_LABEL,
   TEST_WRITE_ENV_URL_LABEL,
   TEST_WRITE_EYEBROW,
   TEST_WRITE_EXPECTATION_CHECKBOX,
@@ -74,6 +76,7 @@ export function TestWriteDialog({
   const blockedByConfirm = needsConfirm && !confirmed;
   const guardNote = needsConfirm ? null : testWriteGuardNote(payload);
   const diffFiles = testWriteFilesToFixFiles(payload.files);
+  const e2e = payload.target === 'angular_e2e';
   const expectationFiles =
     payload.expectationChangeFiles.length > 0
       ? payload.expectationChangeFiles
@@ -118,12 +121,14 @@ export function TestWriteDialog({
 
       {payload.testProject ? (
         <p className={styles.small} data-testid="test-write-project">
-          {TEST_WRITE_TEST_PROJECT_LABEL}: <code className={styles.inlineCode}>{payload.testProject}</code>
+          {e2e ? TEST_WRITE_E2E_PROJECT_LABEL : TEST_WRITE_TEST_PROJECT_LABEL}:{' '}
+          <code className={styles.inlineCode}>{payload.testProject}</code>
         </p>
       ) : null}
       {payload.testEnvUrl ? (
         <p className={styles.small} data-testid="test-write-env-url">
-          {TEST_WRITE_ENV_URL_LABEL}: <code className={styles.inlineCode}>{payload.testEnvUrl}</code>
+          {e2e ? TEST_WRITE_E2E_BASE_URL_LABEL : TEST_WRITE_ENV_URL_LABEL}:{' '}
+          <code className={styles.inlineCode}>{payload.testEnvUrl}</code>
         </p>
       ) : null}
 

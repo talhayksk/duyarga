@@ -7,7 +7,7 @@
  * blocks removal/skip proposals; expectation changes require a separate
  * checkbox and are reported as a separate item; "skipped" is never verified.
  */
-import type { TestGenerateSelection, TestHttpMethod } from '../ipc/contract';
+import type { TestFlowSelection, TestGenerateSelection, TestHttpMethod } from '../ipc/contract';
 import type { FixProposalView, TestWriteFileView, TestWritePayloadView } from '../ipc/adapters';
 import type { TestResultView, TestRunView } from './tests';
 
@@ -21,7 +21,8 @@ export const TEST_GEN_NO_PROJECT_NOTE =
   'Test üretimi için desteklenen bir .NET test projesi gerekir.';
 export const TEST_GEN_AI_INVITE =
   'Test üretimi AI anahtarı gerektirir. Var olan testleri AI olmadan çalıştırmaya devam edebilirsiniz.';
-export const TEST_GEN_ANGULAR_SOON_NOTE = 'Angular e2e test üretimi yakında eklenecek.';
+export const TEST_GEN_ANGULAR_NO_PROJECT_NOTE =
+  'Test üretimi için desteklenen bir Angular projesi gerekir.';
 export const TEST_GEN_TITLE = 'Test üret — .NET';
 export const TEST_GEN_EYEBROW = 'Test üretme';
 export const TEST_GEN_INTRO =
@@ -68,6 +69,40 @@ export const TEST_GEN_METHODS = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD'
 export type TestGenMethod = (typeof TEST_GEN_METHODS)[number];
 
 /* ------------------------------------------------------------------ */
+/* E-31 Angular e2e fixed copy (#17, UX F6b)                           */
+/* ------------------------------------------------------------------ */
+
+export const TEST_GEN_E2E_TITLE = 'Test üret — Angular e2e';
+export const TEST_GEN_E2E_INTRO =
+  'Başlangıç adresini ve test edilecek kullanıcı akışlarını girin; AI her akış için çalıştırılabilir Playwright e2e testi üretir. Üretilen dosyalar yazılmadan önce gösterilir ve onay istenir.';
+export const TEST_GEN_E2E_URL_HEADING = 'Başlangıç adresi';
+export const TEST_GEN_E2E_URL_LABEL = 'Başlangıç adresi (URL)';
+export const TEST_GEN_E2E_URL_PLACEHOLDER = 'http://localhost:4200';
+export const TEST_GEN_E2E_URL_NOTE =
+  'Üretilen testler bu adreste çalışır; testler yalnız bu başlangıç adresini kullanır.';
+export const TEST_GEN_E2E_URL_REQUIRED_ERROR = 'Başlangıç adresi gerekli (ör. http://localhost:4200).';
+export const TEST_GEN_E2E_URL_INVALID_ERROR =
+  'Başlangıç adresi tam bir http(s) URL olmalı (ör. http://localhost:4200).';
+export const TEST_GEN_E2E_FLOWS_HEADING = 'Test edilecek kullanıcı akışları';
+export const TEST_GEN_E2E_FLOWS_HINT =
+  'Her akış için bir Playwright e2e testi üretilir. Örn. "Giriş yapıp sipariş listesini açar — kullanıcı giriş yapar, Siparişler menüsüne gider, liste yüklenir".';
+export const TEST_GEN_E2E_FLOW_NAME_LABEL = 'Akış adı';
+export const TEST_GEN_E2E_FLOW_NAME_PLACEHOLDER = 'Giriş yapıp sipariş listesini açar';
+export const TEST_GEN_E2E_FLOW_DESC_LABEL = 'Adımların serbest metni';
+export const TEST_GEN_E2E_FLOW_DESC_PLACEHOLDER =
+  'Kullanıcı giriş yapar, Siparişler menüsüne gider, liste yüklenir';
+export const TEST_GEN_E2E_ADD_FLOW = 'Akış ekle';
+export const TEST_GEN_E2E_REMOVE_FLOW = 'Akışı kaldır';
+export const TEST_GEN_E2E_EMPTY_FLOWS_ERROR = 'En az bir kullanıcı akışı ekleyin.';
+export const TEST_GEN_E2E_FLOW_NAME_ERROR = 'Akış adı boş olamaz (en fazla 80 karakter).';
+export const TEST_GEN_E2E_FLOW_DESC_ERROR =
+  'Adımların serbest metni boş olamaz (en fazla 2000 karakter).';
+export const TEST_GEN_E2E_NAME_MAX = 80;
+export const TEST_GEN_E2E_DESC_MAX = 2000;
+/** `tests.generate.prepare` target for Angular e2e generation (#17). */
+export const TEST_GEN_TARGET_ANGULAR_E2E = 'angular_e2e' as const;
+
+/* ------------------------------------------------------------------ */
 /* E-32 fixed copy                                                     */
 /* ------------------------------------------------------------------ */
 
@@ -97,7 +132,7 @@ export const TEST_WRITE_DIFF_HEADING = 'Dosya içerikleri ve diff';
 
 export const TEST_FIX_BUTTON = 'Kök nedeni açıkla ve düzeltme öner';
 export const TEST_FIX_ANGULAR_NOTE =
-  'AI ile açıklama ve düzeltme bu sürümde .NET testleri için kullanılabilir.';
+  'AI ile açıklama ve düzeltme şu an yalnız .NET testleri için kullanılabilir.';
 export const TEST_FIX_PREPARING = 'Hazırlanıyor…';
 export const TEST_FIX_WAITING = 'Öneri hazırlanıyor…';
 export const TEST_FIX_ERROR_TITLE = 'Öneri üretilemedi';
@@ -280,6 +315,92 @@ export function validateTestGenForm(input: TestGenFormInput): {
 }
 
 /* ------------------------------------------------------------------ */
+/* E-31 Angular e2e form model + validation (#17, UX F6b)              */
+/* ------------------------------------------------------------------ */
+
+export interface TestGenE2eFlowInput {
+  name: string;
+  description: string;
+}
+
+export interface TestGenE2eFormInput {
+  baseUrl: string;
+  flows: TestGenE2eFlowInput[];
+}
+
+export interface TestGenE2eFlowErrors {
+  name?: string;
+  description?: string;
+}
+
+export interface TestGenE2eFormErrors {
+  baseUrl?: string;
+  flows?: Record<number, TestGenE2eFlowErrors>;
+  selection?: string;
+}
+
+export function emptyTestGenE2eForm(): TestGenE2eFormInput {
+  return {
+    baseUrl: '',
+    flows: [{ name: '', description: '' }],
+  };
+}
+
+/**
+ * Validates the E-31 Angular e2e generation form (UX F6b):
+ *  - base URL is required and must be an absolute http(s) URL;
+ *  - at least one flow (empty untouched rows are ignored);
+ *  - each touched flow needs a non-empty name (<= 80 chars) and a non-empty
+ *    description (<= 2000 chars).
+ */
+export function validateTestGenE2eForm(input: TestGenE2eFormInput): {
+  errors: TestGenE2eFormErrors;
+  selection: TestGenerateSelection | null;
+} {
+  const errors: TestGenE2eFormErrors = {};
+  const baseUrl = input.baseUrl.trim();
+  if (baseUrl === '') {
+    errors.baseUrl = TEST_GEN_E2E_URL_REQUIRED_ERROR;
+  } else if (!isHttpUrl(baseUrl)) {
+    errors.baseUrl = TEST_GEN_E2E_URL_INVALID_ERROR;
+  }
+
+  const flows: TestFlowSelection[] = [];
+  const flowErrors: Record<number, TestGenE2eFlowErrors> = {};
+  input.flows.forEach((row, index) => {
+    const name = row.name.trim();
+    const description = row.description.trim();
+    if (name === '' && description === '') return;
+    const rowErrors: TestGenE2eFlowErrors = {};
+    if (name === '' || name.length > TEST_GEN_E2E_NAME_MAX) {
+      rowErrors.name = TEST_GEN_E2E_FLOW_NAME_ERROR;
+    }
+    if (description === '' || description.length > TEST_GEN_E2E_DESC_MAX) {
+      rowErrors.description = TEST_GEN_E2E_FLOW_DESC_ERROR;
+    }
+    if (rowErrors.name || rowErrors.description) {
+      flowErrors[index] = rowErrors;
+      return;
+    }
+    flows.push({ name, description });
+  });
+  if (Object.keys(flowErrors).length > 0) errors.flows = flowErrors;
+
+  if (flows.length === 0 && Object.keys(flowErrors).length === 0) {
+    errors.selection = TEST_GEN_E2E_EMPTY_FLOWS_ERROR;
+  }
+
+  const hasErrors =
+    errors.baseUrl !== undefined || errors.flows !== undefined || errors.selection !== undefined;
+  if (hasErrors) return { errors, selection: null };
+
+  return {
+    errors,
+    selection: { base_url: baseUrl, flows },
+  };
+}
+
+/* ------------------------------------------------------------------ */
 /* E-32 helpers                                                        */
 /* ------------------------------------------------------------------ */
 
@@ -345,6 +466,9 @@ export const TEST_WRITE_CONFIRMATION_HINT = 'Devam etmek için gerekli onay kutu
 export const TEST_WRITE_EXPECTATION_FILES_LABEL = 'Beklentisi değişen test dosyaları';
 export const TEST_WRITE_TEST_PROJECT_LABEL = 'Test projesi';
 export const TEST_WRITE_ENV_URL_LABEL = 'Test ortamı adresi';
+/** #17: E-32 field labels for the Angular e2e target. */
+export const TEST_WRITE_E2E_PROJECT_LABEL = 'E2E yapılandırması';
+export const TEST_WRITE_E2E_BASE_URL_LABEL = 'Başlangıç adresi';
 export const TEST_WRITE_REVERSIBILITY_FALLBACK =
   'Geri alınabilir: yazmadan önce geri dönüş noktası (snapshot) oluşturulur.';
 

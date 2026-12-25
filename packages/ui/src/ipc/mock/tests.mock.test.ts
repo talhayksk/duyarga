@@ -57,6 +57,8 @@ describe('mock test runner (#13/#15)', () => {
   it('tests.discover reports .NET + Angular projects, .NET only, and none for unsupported projects', async () => {
     const siparis = await ready();
     const both = await discover(siparis);
+    // #17: Angular e2e (Playwright) is reported as a project next to .NET and Angular unit;
+    // `supported_frameworks` stays the BE fixed first set (dotnet, angular).
     expect(both.supported_frameworks).toEqual(['dotnet', 'angular']);
     expect(both.workspace_kind).toBe('dotnet_angular');
     expect(both.projects).toEqual([
@@ -74,10 +76,27 @@ describe('mock test runner (#13/#15)', () => {
         runner: 'vitest',
         supported: true,
       },
+      {
+        framework: 'angular_e2e',
+        name: 'e2e',
+        path: 'playwright.config.ts',
+        runner: 'playwright',
+        supported: true,
+      },
     ]);
     const angularOnly = await discover(siparis, 'angular');
     expect(angularOnly.supported_frameworks).toEqual(['angular']);
     expect(angularOnly.projects.map((p) => p.name)).toEqual(['Siparis.Web']);
+    const e2eOnly = await discover(siparis, 'angular_e2e');
+    expect(e2eOnly.projects).toEqual([
+      {
+        framework: 'angular_e2e',
+        name: 'e2e',
+        path: 'playwright.config.ts',
+        runner: 'playwright',
+        supported: true,
+      },
+    ]);
 
     const kutuphane = await ready(MOCK_PATHS.cleanApi);
     const dotnetOnly = await discover(kutuphane);
@@ -309,6 +328,7 @@ describe('mock test runner (#13/#15)', () => {
     const mock = await ready();
     mock.setTestsScenario({ angular: 'karma' });
     const discovery = await discover(mock);
+    // #17: Karma only blocks the Angular unit runner; the e2e project stays available.
     expect(discovery.supported_frameworks).toEqual(['dotnet']);
     const angular = discovery.projects.find((p) => p.framework === 'angular')!;
     expect(angular.supported).toBe(false);

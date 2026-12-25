@@ -16,11 +16,12 @@ name: string,
  */
 path: string, 
 /**
- * Detected runner/framework (`xunit`, `nunit`, `mstest`, `vitest`, `karma`, `other`).
+ * Detected runner/framework (`xunit`, `nunit`, `mstest`, `vitest`, `karma`, `playwright`, `other`).
  */
 runner?: TestRunner, supported: boolean, 
 /**
  * Stable reason code when `supported` is false: `KARMA_UNSUPPORTED`, `UNSUPPORTED_RUNNER`,
- * `NO_TEST_TARGET`, `NOT_DOTNET`, `NO_TEST_PROJECTS`.
+ * `NO_TEST_TARGET`, `NOT_DOTNET`, `NO_TEST_PROJECTS`; for `angular_e2e`: `NO_PLAYWRIGHT`,
+ * `NO_E2E_CONFIG`, `NO_E2E_TESTS`, `NOT_ANGULAR`.
  */
 reason?: string, };

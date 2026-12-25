@@ -304,7 +304,12 @@ describe('E-30 Testler — completed results (E-30 dolu)', () => {
       'runs/test-run/shots/siparis-listesi.png',
     );
     expect(screen.getByTestId('test-screenshot-note').closest('div')).toHaveTextContent(
-      'Ekran görüntüsü dosyası çalıştırma klasöründe saklanır',
+      'Hata anı ekran görüntüsü çalıştırma klasöründe saklanır.',
+    );
+    // #17: the screenshot is shown as an image loaded through tests.screenshot.
+    expect(await screen.findByTestId('test-screenshot-image')).toHaveAttribute(
+      'alt',
+      'Hata anı ekran görüntüsü: liste yüklenirken yükleme göstergesi görünür',
     );
   });
 

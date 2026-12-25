@@ -167,6 +167,17 @@ const MESSAGES: Record<string, string> = {
     'Dosya onaydan önce değişti; yeni dosyalar için yeniden öneri isteyin.',
   TEST_GENERATION_BAD_RESPONSE:
     'Test üretilemedi: AI yanıtı çalıştırılabilir test dosyası içermiyor. Yeniden deneyin.',
+  /* --- round 9 (#17 Angular e2e generation/run + failure screenshot) codes --- */
+  PLAYWRIGHT_UNAVAILABLE:
+    'Test koşucusu çalıştırılamadı: Playwright bulunamadı. E2E testleri bu cihazda çalıştırılamaz.',
+  TEST_SCREENSHOT_NOT_FOUND: 'Bu test için ekran görüntüsü bulunamadı.',
+  TEST_SCREENSHOT_TOO_LARGE: 'Ekran görüntüsü çok büyük (en fazla 5 MB); bu görünümde gösterilemedi.',
+  NO_PLAYWRIGHT: 'Playwright bulunamadı — e2e testleri bu cihazda çalıştırılamaz.',
+  NO_E2E_CONFIG: 'E2E yapılandırması bulunamadı.',
+  NO_E2E_TESTS: 'Bu projede e2e testi bulunamadı.',
+  NOT_ANGULAR_E2E: 'Bu proje bir Angular projesi değil; Angular e2e testleri çalıştırılamadı.',
+  PLAYWRIGHT_MISSING:
+    'Test koşucusu çalıştırılamadı: Playwright bulunamadı. E2E testleri bu cihazda çalıştırılamaz.',
   /* test_runs.error_code reason codes (testkit) kept here for run-state copy */
   NO_TEST_PROJECTS: 'Bu projede test projesi bulunamadı. Desteklenen ilk set: .NET/C# + Angular/TypeScript.',
   TARGET_REQUIRED: 'Birden fazla test projesi var; hangisinin çalıştırılacağı belirtilmedi.',

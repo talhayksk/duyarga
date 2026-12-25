@@ -113,7 +113,7 @@ fn tests_discover_is_file_based_and_lists_supported_set_and_projects() {
     assert_eq!(discovery["supported_frameworks"], json!(["dotnet", "angular"]));
     assert_eq!(discovery["workspace_kind"], "dotnet_angular");
     let projects = discovery["projects"].as_array().unwrap();
-    assert_eq!(projects.len(), 2);
+    assert_eq!(projects.len(), 3, "dotnet + angular + angular_e2e entry: {projects:?}");
     let dotnet = projects.iter().find(|p| p["framework"] == "dotnet").unwrap();
     assert_eq!(dotnet["name"], "Order.Tests");
     assert_eq!(dotnet["path"], "tests/Order.Tests/Order.Tests.csproj");
@@ -125,6 +125,34 @@ fn tests_discover_is_file_based_and_lists_supported_set_and_projects() {
     assert_eq!(angular["path"], "angular.json");
     assert_eq!(angular["runner"], "vitest");
     assert_eq!(angular["supported"], true);
+    // #17: the e2e entry reports the Playwright runner and the sidecar's
+    // file-based discovery reason (the fake sidecar defaults to NO_PLAYWRIGHT).
+    let e2e = projects.iter().find(|p| p["framework"] == "angular_e2e").unwrap();
+    assert_eq!(e2e["name"], "e2e");
+    assert_eq!(e2e["path"], "playwright.config.ts");
+    assert_eq!(e2e["runner"], "playwright");
+    assert_eq!(e2e["supported"], false);
+    assert_eq!(e2e["reason"], "NO_PLAYWRIGHT");
+    assert!(env.sidecar.e2e_discovery_calls() >= 1);
+
+    // Scripted supported discovery reports the config path.
+    env.sidecar.set_e2e_discovery(duyarga_testkit::sidecar::E2eDiscovery {
+        supported: true,
+        config_path: Some("playwright.config.ts".into()),
+        reason: None,
+    });
+    let supported = ok(env.engine.call("tests.discover", json!({ "framework": "angular_e2e" })));
+    let supported_projects = supported["projects"].as_array().unwrap();
+    assert_eq!(supported_projects.len(), 1);
+    assert_eq!(supported_projects[0]["framework"], "angular_e2e");
+    assert_eq!(supported_projects[0]["supported"], true);
+    assert_eq!(supported_projects[0]["path"], "playwright.config.ts");
+    assert_eq!(supported_projects[0]["runner"], "playwright");
+    env.sidecar.set_e2e_discovery(duyarga_testkit::sidecar::E2eDiscovery {
+        supported: false,
+        config_path: None,
+        reason: Some("NO_PLAYWRIGHT".into()),
+    });
 
     // Filter by framework returns only that framework's projects.
     let only_angular = ok(env.engine.call("tests.discover", json!({ "framework": "angular" })));

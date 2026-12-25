@@ -1298,7 +1298,8 @@ fn round_six_active_testing_contract() {
 fn round_seven_tests_contract() {
     // Vocabularies: single result model; skipped is its own outcome.
     let frameworks: Vec<&str> = TestFramework::ALL.iter().map(|f| f.as_str()).collect();
-    assert_eq!(frameworks, vec!["dotnet", "angular"]);
+    // Round 9 (#17) adds `angular_e2e` and the Playwright runner.
+    assert_eq!(frameworks, vec!["dotnet", "angular", "angular_e2e"]);
     let outcomes: Vec<&str> = TestOutcome::ALL.iter().map(|o| o.as_str()).collect();
     assert_eq!(outcomes, vec!["passed", "failed", "skipped"]);
     let statuses: Vec<&str> = TestRunStatus::ALL.iter().map(|s| s.as_str()).collect();
@@ -1316,7 +1317,7 @@ fn round_seven_tests_contract() {
         ]
     );
     let runners: Vec<&str> = TestRunner::ALL.iter().map(|r| r.as_str()).collect();
-    assert_eq!(runners, vec!["xunit", "nunit", "mstest", "vitest", "karma", "other"]);
+    assert_eq!(runners, vec!["xunit", "nunit", "mstest", "vitest", "karma", "playwright", "other"]);
     for outcome in TestOutcome::ALL {
         assert_eq!(serde_json::to_value(outcome).unwrap(), json!(outcome.as_str()));
         assert_eq!(outcome.as_str().parse::<TestOutcome>().unwrap(), *outcome);
@@ -1842,4 +1843,143 @@ fn round_eight_generated_tests_and_test_fix_contract() {
     assert_eq!(wire["rerun_note"], Value::Null);
     let back: FixDetail = serde_json::from_value(wire).unwrap();
     assert_eq!(back, detail);
+}
+
+#[test]
+fn round_nine_angular_e2e_contract() {
+    // New error codes and their stable wire strings.
+    let cases = [
+        (ErrorCode::PlaywrightUnavailable, "PLAYWRIGHT_UNAVAILABLE"),
+        (ErrorCode::TestScreenshotNotFound, "TEST_SCREENSHOT_NOT_FOUND"),
+        (ErrorCode::TestScreenshotTooLarge, "TEST_SCREENSHOT_TOO_LARGE"),
+    ];
+    for (code, wire) in cases {
+        assert_eq!(serde_json::to_value(code).unwrap(), json!(wire));
+        assert_eq!(code.code_str(), wire);
+        let parsed: ErrorCode = serde_json::from_value(json!(wire)).unwrap();
+        assert_eq!(parsed, code);
+    }
+
+    // Vocabularies: angular_e2e framework and Playwright runner.
+    assert_eq!(
+        TestFramework::ALL.iter().map(|f| f.as_str()).collect::<Vec<_>>(),
+        vec!["dotnet", "angular", "angular_e2e"]
+    );
+    assert_eq!("angular_e2e".parse::<TestFramework>().unwrap(), TestFramework::AngularE2e);
+    assert_eq!(TestFramework::AngularE2e.as_str(), "angular_e2e");
+    assert_eq!(
+        TestRunner::ALL.iter().map(|r| r.as_str()).collect::<Vec<_>>(),
+        vec!["xunit", "nunit", "mstest", "vitest", "karma", "playwright", "other"]
+    );
+    assert_eq!(serde_json::to_value(TestRunner::Playwright).unwrap(), json!("playwright"));
+    assert_eq!(serde_json::to_value(TestFramework::AngularE2e).unwrap(), json!("angular_e2e"));
+
+    // Flow selection + additive selection fields.
+    let flow: TestFlowSelection = serde_json::from_value(json!({
+        "name": "Sipariş listesi",
+        "description": "Giriş yapmış kullanıcı sipariş listesini görür"
+    }))
+    .unwrap();
+    assert_eq!(flow.name, "Sipariş listesi");
+    assert!(serde_json::from_value::<TestFlowSelection>(json!({ "name": "x", "description": "y", "extra": 1 })).is_err());
+
+    let selection: TestGenerateSelection = serde_json::from_value(json!({
+        "base_url": "https://staging.example.com",
+        "flows": [
+            { "name": "Sipariş listesi", "description": "Sipariş listesi açılır" },
+            { "name": "Sipariş detayı", "description": "Siparişe tıklanır ve detay görülür" }
+        ]
+    }))
+    .unwrap();
+    assert_eq!(selection.base_url.as_deref(), Some("https://staging.example.com"));
+    assert_eq!(selection.flows.as_ref().unwrap().len(), 2);
+    assert_eq!(selection.endpoints, None);
+    assert_eq!(selection.modules, None);
+    let wire = serde_json::to_value(&selection).unwrap();
+    let back: TestGenerateSelection = serde_json::from_value(wire).unwrap();
+    assert_eq!(back, selection);
+    // .NET selection shape is unchanged and new optional fields stay absent when not sent.
+    let dotnet: TestGenerateSelection = serde_json::from_value(json!({
+        "modules": [{ "name": "SiparisService" }]
+    }))
+    .unwrap();
+    assert_eq!(dotnet.base_url, None);
+    assert_eq!(dotnet.flows, None);
+    let wire = serde_json::to_value(&dotnet).unwrap();
+    assert!(wire["base_url"].is_null());
+    assert!(wire["flows"].is_null());
+
+    let params: TestsGeneratePrepareParams = serde_json::from_value(json!({
+        "target": "angular_e2e",
+        "selection": { "base_url": "https://staging.example.com", "flows": [{ "name": "A", "description": "B" }] }
+    }))
+    .unwrap();
+    assert_eq!(params.target, TestGenerationTarget::AngularE2e);
+
+    // tests.screenshot params/result.
+    let shot_params: TestsScreenshotParams =
+        serde_json::from_value(json!({ "test_result_id": "res-1" })).unwrap();
+    assert_eq!(shot_params.test_result_id, "res-1");
+    assert!(serde_json::from_value::<TestsScreenshotParams>(json!({ "test_result_id": "r", "x": 1 })).is_err());
+    let shot = TestScreenshotResult {
+        test_result_id: "res-1".into(),
+        mime: "image/png".into(),
+        data_url: format!("data:image/png;base64,{}", "AAAA"),
+        bytes: 3,
+    };
+    let wire = serde_json::to_value(&shot).unwrap();
+    assert_eq!(wire["mime"], "image/png");
+    assert_eq!(wire["bytes"], 3);
+    assert!(wire["data_url"].as_str().unwrap().starts_with("data:image/png;base64,"));
+    let back: TestScreenshotResult = serde_json::from_value(wire).unwrap();
+    assert_eq!(back, shot);
+
+    // TestRun carries angular_e2e; TestResultItem keeps the e2e evidence fields.
+    let run = TestRun {
+        id: "run-e2e".into(),
+        session_id: "sess-1".into(),
+        workspace_id: "ws-1".into(),
+        framework: TestFramework::AngularE2e,
+        target: Some("playwright.config.ts".into()),
+        filter: None,
+        trigger: Some("generated_tests".into()),
+        status: TestRunStatus::Completed,
+        totals_passed: 1,
+        totals_failed: 1,
+        totals_skipped: 1,
+        totals_total: 3,
+        started_at: "2026-12-24T09:00:00.000Z".into(),
+        finished_at: Some("2026-12-24T09:00:05.000Z".into()),
+        duration_ms: Some(5000),
+        error_code: None,
+        error_message: None,
+    };
+    let wire = serde_json::to_value(&run).unwrap();
+    assert_eq!(wire["framework"], "angular_e2e");
+    let back: TestRun = serde_json::from_value(wire).unwrap();
+    assert_eq!(back, run);
+    let result = TestResultItem {
+        id: "res-e2e".into(),
+        run_id: "run-e2e".into(),
+        test_key: "e2e/orders.spec.ts > Sipariş listesi".into(),
+        name: "Sipariş listesi".into(),
+        framework: TestFramework::AngularE2e,
+        status: TestOutcome::Failed,
+        duration_ms: Some(1200),
+        failure_message: Some("expect(locator).toBeVisible() failed".into()),
+        location_file: Some("e2e/orders.spec.ts".into()),
+        location_line: Some(12),
+        stack_trace: Some("Error: ...".into()),
+        remaining_steps: Some(vec!["formu doldur".into(), "gönder".into()]),
+        screenshot_path: Some("shots/0123456789abcdef.png".into()),
+        output_excerpt: Some("stdout tail".into()),
+        is_generated: Some(true),
+    };
+    let wire = serde_json::to_value(&result).unwrap();
+    assert_eq!(wire["framework"], "angular_e2e");
+    assert_eq!(wire["remaining_steps"], json!(["formu doldur", "gönder"]));
+    assert_eq!(wire["screenshot_path"], "shots/0123456789abcdef.png");
+    assert_eq!(wire["output_excerpt"], "stdout tail");
+    let back: TestResultItem = serde_json::from_value(wire).unwrap();
+    assert_eq!(back, result);
 }

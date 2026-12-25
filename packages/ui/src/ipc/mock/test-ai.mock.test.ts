@@ -98,12 +98,13 @@ describe('#14 tests.generate.* — validation and context consent', () => {
         selection: { endpoints: [{ method: 'POST', path: '/api/siparisler' }], test_env_url: 'ftp://host' },
       }),
     ).rejects.toMatchObject({ code: 'INVALID_PARAMS', details: { field: 'selection.test_env_url' } });
+    // #17: angular_e2e is supported now and validates its own selection (base_url + flows).
     await expect(
       call(mock, 'tests.generate.prepare', {
         target: 'angular_e2e',
         selection: { modules: [{ name: 'SiparisService' }] },
       }),
-    ).rejects.toMatchObject({ code: 'TEST_FRAMEWORK_UNSUPPORTED' });
+    ).rejects.toMatchObject({ code: 'INVALID_PARAMS', details: { field: 'selection.base_url' } });
     expect(mock.getState().aiCalls).toHaveLength(0);
   });
 

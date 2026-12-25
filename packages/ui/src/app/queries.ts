@@ -22,11 +22,13 @@ import {
   toTestDiscoveryView,
   toTestHistoryView,
   toTestRunDetailView,
+  toTestScreenshotView,
   type KbUpdateOutcome,
   type KbUpdateRunView,
   type ReportContentView,
   type ShellData,
   type TestRunDetailView,
+  type TestScreenshotView,
 } from '../ipc/adapters';
 import type { TestDiscoveryView, TestRunView } from '../domain/tests';
 import type {
@@ -350,5 +352,26 @@ export function useTestRunDetail(runId: string | null): UseQueryResult<TestRunDe
     queryFn: async () =>
       toTestRunDetailView(await client.request('tests.get', { run_id: runId ?? '' })),
     enabled: runId !== null && runId !== '',
+  });
+}
+
+/**
+ * `tests.screenshot` (#17) — failure-moment screenshot of one test result as a
+ * data URL (E-33). Disabled until a result with a screenshot path is open;
+ * a missing/unreadable screenshot surfaces as an error state.
+ */
+export function useTestScreenshot(
+  testResultId: string | null,
+): UseQueryResult<TestScreenshotView | null> {
+  const { client } = useIpc();
+  return useQuery({
+    queryKey: ['test-screenshot', testResultId],
+    queryFn: async () =>
+      toTestScreenshotView(
+        await client.request('tests.screenshot', { test_result_id: testResultId ?? '' }),
+      ),
+    enabled: testResultId !== null && testResultId !== '',
+    retry: false,
+    staleTime: Infinity,
   });
 }

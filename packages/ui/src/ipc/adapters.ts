@@ -31,6 +31,7 @@ import type {
   Origin,
   Severity,
   TestEndpointSelection,
+  TestFlowSelection,
   TestFramework,
   TestGenerationTarget,
   TestGenerateSelection,
@@ -103,7 +104,9 @@ import {
   TESTS_RUN_FAILED_GENERIC,
   TESTS_UNSUPPORTED_RUNNER,
   TESTS_UNSUPPORTED_PROJECT,
-  TEST_FRAMEWORKS,
+  TESTS_E2E_UNSUPPORTED,
+  TEST_FRAMEWORK_ORDER,
+  isImageDataUrl,
   sortTestResults,
   testCancelledMessage,
   testCrashedMessage,
@@ -2360,7 +2363,7 @@ export function readActiveRunId(result: unknown): string | null {
 /* ------------------------------------------------------------------ */
 
 function isTestFramework(value: unknown): value is TestFramework {
-  return value === 'dotnet' || value === 'angular';
+  return value === 'dotnet' || value === 'angular' || value === 'angular_e2e';
 }
 
 export function readTestFramework(value: unknown): TestFramework | null {
@@ -2431,6 +2434,7 @@ function toTestProjectView(
     name: name || path,
     path,
     framework,
+    runner: readString(r.runner),
     testCount,
     supported: readBool(r.supported) ?? true,
     reasonCode: readString(r.reason_code) ?? readString(r.reason),
@@ -2459,7 +2463,7 @@ export function toTestDiscoveryView(raw: unknown): TestDiscoveryView {
     }
   }
   return {
-    supportedFrameworks: TEST_FRAMEWORKS.filter((framework) => supportedSet.has(framework)),
+    supportedFrameworks: TEST_FRAMEWORK_ORDER.filter((framework) => supportedSet.has(framework)),
     projects,
   };
 }
@@ -2619,9 +2623,16 @@ export function testRunStateMessage(run: TestRunView): string | null {
         ? run.errorMessage
         : TESTS_BUILD_FAILED_GENERIC;
     case 'runner_missing':
-      return errorMessage({ code: run.errorCode ?? 'RUNNER_MISSING' });
+      return errorMessage({
+        code:
+          run.errorCode ?? (run.framework === 'angular_e2e' ? 'PLAYWRIGHT_UNAVAILABLE' : 'RUNNER_MISSING'),
+      });
     case 'unsupported':
-      return run.errorCode ? errorMessage({ code: run.errorCode }) : TESTS_UNSUPPORTED_RUNNER;
+      return run.errorCode
+        ? errorMessage({ code: run.errorCode })
+        : run.framework === 'angular_e2e'
+          ? TESTS_E2E_UNSUPPORTED
+          : TESTS_UNSUPPORTED_RUNNER;
     case 'crashed':
       return testCrashedMessage(run.completed);
     case 'cancelled':
@@ -2807,11 +2818,26 @@ function toSelectionView(raw: unknown): TestGenerateSelection {
     : [];
   const project = readString(r.project);
   const testEnvUrl = readString(r.test_env_url) ?? readString(r.testEnvUrl);
+  const baseUrl = readString(r.base_url) ?? readString(r.baseUrl);
+  const flows = Array.isArray(r.flows)
+    ? r.flows
+        .map((item) => {
+          if (typeof item !== 'object' || item === null) return null;
+          const f = item as Record<string, unknown>;
+          const name = readString(f.name);
+          const description = readString(f.description);
+          if (!name || !description) return null;
+          return { name, description };
+        })
+        .filter((item): item is TestFlowSelection => item !== null)
+    : [];
   return {
     ...(endpoints.length > 0 ? { endpoints } : {}),
     ...(modules.length > 0 ? { modules } : {}),
     ...(project ? { project } : {}),
     ...(testEnvUrl ? { test_env_url: testEnvUrl } : {}),
+    ...(baseUrl ? { base_url: baseUrl } : {}),
+    ...(flows.length > 0 ? { flows } : {}),
   };
 }
 
@@ -2922,11 +2948,43 @@ export function testWriteFilesToFixFiles(files: readonly TestWriteFileView[]): F
   }));
 }
 
-/** #14: context-aware error copy for the test-generation flow (explains guard/selection errors). */
+/** #17: `tests.screenshot` result -> view model (only image data URLs are rendered). */
+export interface TestScreenshotView {
+  resultId: string;
+  mime: string;
+  dataUrl: string;
+  bytes: number;
+}
+
+export function toTestScreenshotView(raw: unknown): TestScreenshotView | null {
+  if (typeof raw !== 'object' || raw === null) return null;
+  const r = raw as Record<string, unknown>;
+  const dataUrl = readString(r.data_url) ?? readString(r.dataUrl);
+  if (dataUrl === null || !isImageDataUrl(dataUrl)) return null;
+  const mime = readString(r.mime) ?? 'image/png';
+  const match = /^data:(image\/[a-z0-9.+-]+);base64,/i.exec(dataUrl);
+  return {
+    resultId: readString(r.test_result_id) ?? readString(r.result_id) ?? '',
+    mime: match ? match[1]! : mime,
+    dataUrl,
+    bytes: readNumberOrNull(r.bytes) ?? 0,
+  };
+}
+
+/** #14/#17: context-aware error copy for the test-generation flow (explains guard/selection errors). */
 export function testGenerationErrorMessage(error: unknown): string {
   const like = toErrorLike(error);
   if (like.code === 'FIX_GUARD_BLOCKED') {
     return 'Bu öneri testi siliyor/atlıyor; Duyarga testleri onayınız olmadan silemez veya atlayamaz — öneri uygulanamaz.';
+  }
+  if (like.code === 'TEST_FRAMEWORK_UNSUPPORTED') {
+    const details =
+      typeof like.details === 'object' && like.details !== null
+        ? (like.details as Record<string, unknown>)
+        : {};
+    if (details.target === 'angular_e2e' || details.framework === 'angular_e2e') {
+      return 'Bu proje bir Angular projesi değil veya Angular test projesi bulunamadı. Desteklenen ilk set: .NET/C# + Angular/TypeScript.';
+    }
   }
   if (like.code === 'INVALID_PARAMS') {
     const details =
@@ -2934,6 +2992,12 @@ export function testGenerationErrorMessage(error: unknown): string {
         ? (like.details as Record<string, unknown>)
         : {};
     const field = readString(details.field);
+    if (field === 'selection.base_url') {
+      return 'Başlangıç adresi geçersiz veya eksik. Adres tam bir http(s) URL olmalı (ör. http://localhost:4200).';
+    }
+    if (field === 'selection.flows' || field === 'selection.flow') {
+      return 'Kullanıcı akışları geçersiz veya eksik. En az bir akış gerekli; akış adı en fazla 80, adımlar en fazla 2000 karakter olmalı.';
+    }
     if (field === 'selection' || field?.startsWith('selection.')) {
       return 'Seçim geçersiz veya eksik. Uç nokta yolu / ile başlamalı; API testleri için test ortamı adresi gerekli.';
     }

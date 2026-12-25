@@ -32,8 +32,8 @@ use duyarga_testkit::dotnet::{
 };
 use duyarga_testkit::model::{CancelToken, RunTotals, TestResultData};
 use duyarga_testkit::sidecar::{
-    RunnerClient, RunnerEvent, RunUnitOutcome, RunUnitRequest, SidecarHello, SidecarStatus,
-    UnitDiscovery,
+    E2eDiscovery, RunE2eRequest, RunnerClient, RunnerEvent, RunUnitOutcome, RunUnitRequest, SidecarHello,
+    SidecarStatus, UnitDiscovery,
 };
 use duyarga_testkit::{TestkitError, TestkitErrorKind};
 use serde_json::{json, Value};
@@ -1051,6 +1051,10 @@ pub struct FakeSidecar {
     cancelled: Mutex<Vec<String>>,
     hello: Mutex<Option<SidecarHello>>,
     discovery: Mutex<Option<UnitDiscovery>>,
+    e2e_replies: Mutex<VecDeque<FakeSidecarReply>>,
+    e2e_requests: Mutex<Vec<RunE2eRequest>>,
+    e2e_discovery: Mutex<Option<E2eDiscovery>>,
+    e2e_discoveries: AtomicU32,
 }
 
 impl FakeSidecar {
@@ -1072,6 +1076,20 @@ impl FakeSidecar {
     pub fn set_discovery(&self, discovery: UnitDiscovery) {
         *self.discovery.lock().unwrap() = Some(discovery);
     }
+    /// Queues one `runner.runE2e` reply (#17).
+    pub fn push_e2e(&self, reply: FakeSidecarReply) {
+        self.e2e_replies.lock().unwrap().push_back(reply);
+    }
+    pub fn e2e_requests(&self) -> Vec<RunE2eRequest> {
+        self.e2e_requests.lock().unwrap().clone()
+    }
+    /// Scripts `runner.discoverE2e` (#17). The default is NO_PLAYWRIGHT.
+    pub fn set_e2e_discovery(&self, discovery: E2eDiscovery) {
+        *self.e2e_discovery.lock().unwrap() = Some(discovery);
+    }
+    pub fn e2e_discovery_calls(&self) -> u32 {
+        self.e2e_discoveries.load(Ordering::SeqCst)
+    }
 }
 
 impl RunnerClient for FakeSidecar {
@@ -1079,7 +1097,9 @@ impl RunnerClient for FakeSidecar {
         Ok(self.hello.lock().unwrap().clone().unwrap_or(SidecarHello {
             protocol: 1,
             runner_version: "0.1.0".into(),
+            playwright_version: None,
             node_version: "v22.0.0".into(),
+            browsers: vec![],
         }))
     }
 
@@ -1149,4 +1169,64 @@ impl RunnerClient for FakeSidecar {
     }
 
     fn shutdown(&self) {}
+
+    fn discover_e2e(&self, _workspace: &Path) -> Result<E2eDiscovery, TestkitError> {
+        self.e2e_discoveries.fetch_add(1, Ordering::SeqCst);
+        Ok(self.e2e_discovery.lock().unwrap().clone().unwrap_or(E2eDiscovery {
+            supported: false,
+            config_path: None,
+            reason: Some("NO_PLAYWRIGHT".into()),
+        }))
+    }
+
+    fn run_e2e(
+        &self,
+        request: &RunE2eRequest,
+        cancel: &CancelToken,
+        on_event: &mut dyn FnMut(RunnerEvent),
+    ) -> Result<RunUnitOutcome, TestkitError> {
+        self.e2e_requests.lock().unwrap().push(request.clone());
+        let reply = self.e2e_replies.lock().unwrap().pop_front();
+        let run_id = request.run_id.clone();
+        match reply {
+            None => Ok(completed_sidecar(Vec::new())),
+            Some(FakeSidecarReply::Outcome(outcome)) => Ok(outcome),
+            Some(FakeSidecarReply::Error(err)) => Err(err),
+            Some(FakeSidecarReply::ProgressThenOutcome { progress, outcome }) => {
+                for (passed, failed, skipped, completed, total) in progress {
+                    on_event(RunnerEvent::Progress {
+                        run_id: run_id.clone(),
+                        passed,
+                        failed,
+                        skipped,
+                        completed,
+                        total,
+                    });
+                }
+                Ok(outcome)
+            }
+            Some(FakeSidecarReply::BlockUntilCancelled) => {
+                on_event(RunnerEvent::Progress {
+                    run_id: run_id.clone(),
+                    passed: 0,
+                    failed: 0,
+                    skipped: 0,
+                    completed: 0,
+                    total: 0,
+                });
+                let deadline = Instant::now() + Duration::from_secs(10);
+                while !cancel.is_cancelled() && Instant::now() < deadline {
+                    std::thread::sleep(Duration::from_millis(2));
+                }
+                Ok(RunUnitOutcome {
+                    status: SidecarStatus::Cancelled,
+                    build_ok: true,
+                    totals: RunTotals::default(),
+                    results: Vec::new(),
+                    error_code: None,
+                    error_message: None,
+                })
+            }
+        }
+    }
 }

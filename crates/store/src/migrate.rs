@@ -81,9 +81,15 @@ pub const MIGRATIONS: &[Migration] = &[
         sql: include_str!("../migrations/0009_generated_tests_and_fixes.sql"),
         foreign_keys_off: true,
     },
+    Migration {
+        version: 10,
+        name: "e2e_runs",
+        sql: include_str!("../migrations/0010_e2e_runs.sql"),
+        foreign_keys_off: true,
+    },
 ];
 
-pub const LATEST_SCHEMA_VERSION: u32 = 9;
+pub const LATEST_SCHEMA_VERSION: u32 = 10;
 pub const BACKUP_KEEP: usize = 2;
 
 pub fn latest_version(migrations: &[Migration]) -> u32 {

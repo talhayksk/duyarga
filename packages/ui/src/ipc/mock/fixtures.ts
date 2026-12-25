@@ -24,6 +24,7 @@ import type {
   RulePackStatus,
   GeneratedTestFile,
   SkippedFile,
+  TestFlowSelection,
   TestGenerateSelection,
   UnsupportedGroup,
   Workspace,
@@ -169,6 +170,227 @@ export const ANGULAR_TEST_PLAN: readonly MockTestPlanItem[] = [
     duration_ms: 0,
   },
 ];
+
+/* ------------------------------------------------------------------ */
+/* Round 9 (#17): Angular e2e plan, generated tests and screenshot     */
+/* ------------------------------------------------------------------ */
+
+/** Playwright config the Angular e2e generation writes when the project has none. */
+export const E2E_CONFIG_FILE = 'playwright.config.ts';
+
+/**
+ * 1×1 transparent PNG served by the mock `tests.screenshot` as a data URL
+ * (70 decoded bytes) — a valid image so E-33 can render it in tests/preview.
+ */
+export const MOCK_SCREENSHOT_DATA_URL =
+  'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
+export const MOCK_SCREENSHOT_MIME = 'image/png';
+export const MOCK_SCREENSHOT_BYTES = 70;
+
+/**
+ * Angular e2e sample plan (Playwright, `Siparis.Web`): 2 passed, 1 failed,
+ * 1 skipped. The failed test carries remaining steps, a screenshot path and
+ * an output excerpt (E-33 e2e detail, #17).
+ */
+export const E2E_TEST_PLAN: readonly MockTestPlanItem[] = [
+  {
+    test_key: 'e2e/siparis-listesi.spec.ts > Giriş yapıp sipariş listesini açar',
+    name: 'Giriş yapıp sipariş listesini açar',
+    outcome: 'failed',
+    duration_ms: 1520,
+    failure_message:
+      "expect(locator).toBeVisible() failed\nLocator: getByRole('heading', { name: 'Sipariş listesi' })\nExpected: visible\nReceived: <element(s) not found>\nTimeout: 15000ms",
+    location_file: 'e2e/siparis-listesi.spec.ts',
+    location_line: 14,
+    stack_trace:
+      "Error: expect(locator).toBeVisible() failed\n" +
+      '    at e2e/siparis-listesi.spec.ts:14:22\n' +
+      '    at Test.step (node_modules/@playwright/test/lib/test.js:12:9)',
+    remaining_steps: [
+      'Adım 2/4 kaldı: Siparişler menüsüne gider',
+      'Adım 3/4: Liste yüklenir',
+      'Adım 4/4: Satırlar görünür',
+    ],
+    screenshot_path: 'runs/test-run/shots/e2e-siparis-listesi.png',
+    output_excerpt:
+      'Sayfa: http://localhost:4200/siparisler\nDOM: <app-siparis-list><p class="empty">Kayıt yok</p></app-siparis-list>',
+  },
+  {
+    test_key: 'e2e/siparis-formu.spec.ts > Sipariş formu doğrulama hatasını gösterir',
+    name: 'Sipariş formu doğrulama hatasını gösterir',
+    outcome: 'passed',
+    duration_ms: 860,
+  },
+  {
+    test_key: 'e2e/yetkisiz-erisim.spec.ts > Yetkisiz kullanıcı girişe yönlendirilir',
+    name: 'Yetkisiz kullanıcı girişe yönlendirilir',
+    outcome: 'passed',
+    duration_ms: 640,
+  },
+  {
+    test_key: 'e2e/rapor-indirme.spec.ts > Rapor indirme akışı',
+    name: 'Rapor indirme akışı',
+    outcome: 'skipped',
+    duration_ms: 0,
+  },
+];
+
+/** ASCII, URL-safe file slug for an e2e spec (`e2e/<slug>.spec.ts`). */
+export function e2eFlowSlug(name: string): string {
+  const map: Record<string, string> = {
+    ç: 'c', Ç: 'c', ğ: 'g', Ğ: 'g', ı: 'i', İ: 'i', ö: 'o', Ö: 'o',
+    ş: 's', Ş: 's', ü: 'u', Ü: 'u',
+  };
+  const ascii = name
+    .split('')
+    .map((char) => map[char] ?? char)
+    .join('')
+    .toLowerCase();
+  const slug = ascii
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 40)
+    .replace(/-+$/g, '');
+  return slug === '' ? 'akis' : slug;
+}
+
+/** Splits a free-text flow description into step phrases (comma/semicolon/newline). */
+export function splitFlowSteps(description: string): string[] {
+  const steps = description
+    .split(/[,;\n]|->|→/)
+    .map((part) => part.trim())
+    .filter((part) => part !== '');
+  return steps.length > 0 ? steps : [description.trim()];
+}
+
+function tsString(value: string): string {
+  return `'${value.replace(/\\/g, '\\\\').replace(/'/g, "\\'")}'`;
+}
+
+/**
+ * Deterministic generated Angular e2e files (#17): one new
+ * `e2e/<slug>.spec.ts` per selected flow (Playwright `test.step` calls from
+ * the free-text steps) plus a new `playwright.config.ts` with the user's base
+ * URL, JSON reporter, `trace: 'retain-on-failure'` and a Chromium project.
+ */
+export function buildGeneratedE2eTestFiles(selection: TestGenerateSelection): GeneratedTestFile[] {
+  const flows: TestFlowSelection[] = selection.flows ?? [];
+  const baseUrl = selection.base_url ?? 'http://localhost:4200';
+  const files: GeneratedTestFile[] = [];
+  const usedSlugs = new Set<string>();
+  for (const flow of flows) {
+    let slug = e2eFlowSlug(flow.name);
+    let suffix = 2;
+    while (usedSlugs.has(slug)) {
+      slug = `${e2eFlowSlug(flow.name)}-${suffix}`;
+      suffix += 1;
+    }
+    usedSlugs.add(slug);
+    const steps = splitFlowSteps(flow.description);
+    const lines: string[] = [
+      "import { test, expect } from '@playwright/test';",
+      '',
+      `test.describe(${tsString(flow.name)}, () => {`,
+      `  test(${tsString(flow.name)}, async ({ page }) => {`,
+      "    await test.step('Başlangıç adresi açılır', async () => {",
+      "      await page.goto('/');",
+      `      await expect(page).toHaveTitle(/${flow.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}/i);`,
+      '    });',
+    ];
+    steps.forEach((step, index) => {
+      lines.push(
+        `    await test.step(${tsString(step)}, async () => {`,
+        `      // Adım ${index + 1}/${steps.length}: ${step}`,
+        '      await page.waitForLoadState(\'networkidle\');',
+        '    });',
+      );
+    });
+    lines.push('  });', '});', '');
+    files.push(newGeneratedFile(`e2e/${slug}.spec.ts`, lines));
+  }
+  const configLines = [
+    "import { defineConfig, devices } from '@playwright/test';",
+    '',
+    'export default defineConfig({',
+    "  testDir: './e2e',",
+    '  fullyParallel: false,',
+    "  reporter: [['json', { outputFile: 'runs/e2e-report.json' }]],",
+    '  use: {',
+    `    baseURL: ${tsString(baseUrl)},`,
+    "    trace: 'retain-on-failure',",
+    "    screenshot: 'only-on-failure',",
+    '  },',
+    '  projects: [{ name: \'chromium\', use: { ...devices[\'Desktop Chrome\'] } }],',
+    '});',
+  ];
+  files.push(newGeneratedFile(E2E_CONFIG_FILE, configLines));
+  return files;
+}
+
+/**
+ * Deterministic generated e2e run plan: one test per selected flow; every
+ * flow passes except the last one, which fails mid-flow with the remaining
+ * steps, a failure-moment screenshot path and an output excerpt (so E-33
+ * shows the full e2e failure detail after a generated run).
+ */
+export function buildGeneratedE2eRunPlan(
+  selection: TestGenerateSelection,
+  runId: string,
+): MockTestPlanItem[] {
+  const flows: TestFlowSelection[] = selection.flows ?? [];
+  const baseUrl = selection.base_url ?? 'http://localhost:4200';
+  const plan: MockTestPlanItem[] = [];
+  const usedSlugs = new Set<string>();
+  flows.forEach((flow, index) => {
+    let slug = e2eFlowSlug(flow.name);
+    let suffix = 2;
+    while (usedSlugs.has(slug)) {
+      slug = `${e2eFlowSlug(flow.name)}-${suffix}`;
+      suffix += 1;
+    }
+    usedSlugs.add(slug);
+    const testKey = `e2e/${slug}.spec.ts > ${flow.name}`;
+    const isLast = index === flows.length - 1;
+    if (!isLast) {
+      plan.push({
+        test_key: testKey,
+        name: flow.name,
+        outcome: 'passed',
+        duration_ms: 820 + index * 60,
+      });
+      return;
+    }
+    const steps = splitFlowSteps(flow.description);
+    const failedIndex = steps.length > 1 ? 1 : 0;
+    const failedStep = steps[failedIndex] ?? flow.description;
+    const remaining = steps.slice(failedIndex).map((step, offset) => {
+      const number = failedIndex + offset + 1;
+      return offset === 0
+        ? `Adım ${number}/${steps.length} kaldı: ${step}`
+        : `Adım ${number}/${steps.length}: ${step}`;
+    });
+    const line = 8 + failedIndex * 4;
+    plan.push({
+      test_key: testKey,
+      name: flow.name,
+      outcome: 'failed',
+      duration_ms: 1320,
+      failure_message:
+        `expect(locator).toBeVisible() failed\nAdım: ${failedStep}\nExpected: visible\nTimeout: 15000ms`,
+      location_file: `e2e/${slug}.spec.ts`,
+      location_line: line,
+      stack_trace:
+        `Error: expect(locator).toBeVisible() failed\n` +
+        `    at e2e/${slug}.spec.ts:${line}:22\n` +
+        '    at Test.step (node_modules/@playwright/test/lib/test.js:12:9)',
+      remaining_steps: remaining,
+      screenshot_path: `runs/${runId}/shots/${slug}.png`,
+      output_excerpt:
+        `Sayfa: ${baseUrl}/\nAkış: ${flow.name}\nAdım: ${failedStep}\nDOM: <app-root><p class="empty">Kayıt yok</p></app-root>`,
+    });
+  });
+  return plan;
+}
 
 /** Discovered test projects per mock workspace name. */
 export const MOCK_TEST_PROJECTS: Record<

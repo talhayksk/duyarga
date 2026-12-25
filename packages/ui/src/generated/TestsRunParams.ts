@@ -4,15 +4,20 @@ import type { TestFramework } from "./TestFramework";
 /**
  * `tests.run` params. Runs the user's existing tests without an approval: no
  * workspace file is changed (only `<appdata>/runs/<run_id>` scratch output is written).
+ * `angular_e2e` (#17) runs the workspace's Playwright e2e tests (`runner.runE2e`);
+ * `target` is ignored there (the discovered Playwright config is used) and
+ * `filter` is passed to Playwright as `--grep`.
  */
 export type TestsRunParams = { framework: TestFramework, 
 /**
  * .NET: workspace-relative `.csproj`/`.sln` path. Angular: `angular.json` project name.
+ * `angular_e2e`: omitted (the discovered `playwright.config.*` is the target).
  * Omitted: the single test project/solution of the workspace.
  */
 target?: string, 
 /**
  * Optional test filter (1..=200 chars): .NET `FullyQualifiedName~<filter>`; Angular
- * full-name/test-key substring applied to the parsed results.
+ * full-name/test-key substring applied to the parsed results; `angular_e2e`
+ * Playwright `--grep` pattern.
  */
 filter?: string, };

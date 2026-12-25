@@ -139,7 +139,7 @@ fn finding(
 #[test]
 fn open_configures_pragmas_and_records_migrations() {
     let (db, _dir) = open_db("pragmas");
-    assert_eq!(db.schema_version(), 9);
+    assert_eq!(db.schema_version(), 10);
     let conn = db.conn();
     let journal: String = conn
         .query_row("PRAGMA journal_mode", [], |r| r.get(0))
@@ -172,6 +172,7 @@ fn open_configures_pragmas_and_records_migrations() {
             (7, "active_testing".to_string(), NOW.to_string()),
             (8, "test_runs".to_string(), NOW.to_string()),
             (9, "generated_tests_and_fixes".to_string(), NOW.to_string()),
+            (10, "e2e_runs".to_string(), NOW.to_string()),
         ]
     );
 }
@@ -459,7 +460,7 @@ fn reopening_an_up_to_date_database_is_a_noop() {
         settings::set(&db.conn(), "telemetry_enabled", &serde_json::json!(false), NOW).unwrap();
     }
     let db = Database::open(&path, NOW2).unwrap();
-    assert_eq!(db.schema_version(), 9);
+    assert_eq!(db.schema_version(), 10);
     assert!(!dir.join("backups").exists(), "no backup when nothing is pending");
     let value = settings::get(&db.conn(), "telemetry_enabled").unwrap();
     assert_eq!(value, Some(serde_json::json!(false)));
@@ -476,7 +477,7 @@ fn pending_migration_takes_a_backup_first_and_prunes_old_ones() {
     }
     // Same database opened by the newer build -> pending migrations + backup.
     let db = Database::open(&path, NOW2).unwrap();
-    assert_eq!(db.schema_version(), 9);
+    assert_eq!(db.schema_version(), 10);
     let backups: Vec<PathBuf> = std::fs::read_dir(dir.join("backups"))
         .unwrap()
         .map(|e| e.unwrap().path())
@@ -1259,7 +1260,7 @@ fn migration_0006_preserves_ai_rows_fk_links_and_extends_the_provider_check() {
     // Upgrade to the latest schema: migration 0006 rebuilds both tables with foreign keys off
     // (and later migrations apply on top).
     let db = Database::open(&path, NOW2).unwrap();
-    assert_eq!(db.schema_version(), 9);
+    assert_eq!(db.schema_version(), 10);
     assert!(dir.join("backups").exists(), "pre-5 backup was taken");
     let mut backup_names: Vec<String> = std::fs::read_dir(dir.join("backups"))
         .unwrap()
@@ -1454,7 +1455,7 @@ fn migration_0007_adds_active_testing_tables_and_rebuilds_approvals_without_null
 
     // Upgrade to the latest schema: migration 0007 rebuilds `approvals` with foreign keys off.
     let db = Database::open(&path, NOW2).unwrap();
-    assert_eq!(db.schema_version(), 9);
+    assert_eq!(db.schema_version(), 10);
     let conn = db.conn();
     let fk: i64 = conn.query_row("PRAGMA foreign_keys", [], |r| r.get(0)).unwrap();
     assert_eq!(fk, 1, "foreign keys are re-enabled after the migration");
@@ -1625,9 +1626,9 @@ fn migration_0008_adds_test_runs_and_results_with_constraints_and_recovery() {
     }
 
     // Upgrade to the latest schema: migration 0008 applies on the schema-7 DB
-    // (and 0009 applies on top; the 0008 tables/constraints stay as asserted).
+    // (and 0009/0010 apply on top; the 0008 tables/constraints stay as asserted).
     let db = Database::open(&path, NOW2).unwrap();
-    assert_eq!(db.schema_version(), 9);
+    assert_eq!(db.schema_version(), 10);
     let conn = db.conn();
 
     // A run row starts as running with zero totals.
@@ -1656,7 +1657,7 @@ fn migration_0008_adds_test_runs_and_results_with_constraints_and_recovery() {
     assert!(conn
         .execute(
             "INSERT INTO test_runs (id, session_id, workspace_id, framework, status, started_at, created_at)
-             VALUES ('bad-fw', 'sess-8', 'ws-8', 'angular_e2e', 'running', ?1, ?1)",
+             VALUES ('bad-fw', 'sess-8', 'ws-8', 'java', 'running', ?1, ?1)",
             rusqlite::params![NOW],
         )
         .is_err());
@@ -2015,9 +2016,10 @@ fn migration_0009_adds_generated_tests_and_test_fix_columns_preserving_rows() {
         .unwrap();
     }
 
-    // Upgrade to schema 9 (migration 0009 rebuilds ai_calls/approvals with FKs off).
+    // Upgrade to schema 10 (migration 0009 rebuilds ai_calls/approvals with FKs off;
+    // 0010 extends the test framework CHECKs).
     let db = Database::open(&path, NOW2).unwrap();
-    assert_eq!(db.schema_version(), 9);
+    assert_eq!(db.schema_version(), 10);
     let conn = db.conn();
     let fk: i64 = conn.query_row("PRAGMA foreign_keys", [], |r| r.get(0)).unwrap();
     assert_eq!(fk, 1, "foreign keys are re-enabled after the migration");
@@ -2189,4 +2191,196 @@ fn migration_0009_adds_generated_tests_and_test_fix_columns_preserving_rows() {
         conn.execute("DELETE FROM workspaces WHERE id = 'ws-9'", []).is_err(),
         "workspace stays RESTRICT while any session references it"
     );
+}
+
+#[test]
+fn migration_0010_extends_test_framework_checks_and_preserves_runs_results_and_links() {
+    use duyarga_store::repos::{generated as generated_repo, tests as tests_repo};
+
+    let dir = temp_dir("round9-migration-0010");
+    let path = dir.join("duyarga.db");
+
+    // Build a schema-9 database (migrations 1..=9) with a completed run, its
+    // results (including the e2e evidence columns), a written generated test
+    // and a test fix whose rerun points at the run.
+    {
+        let db = Database::open_with_migrations(&path, &MIGRATIONS[..9], NOW).unwrap();
+        assert_eq!(db.schema_version(), 9);
+        let conn = db.conn();
+        insert_workspace(&conn, "ws-10", "C:/work/r10");
+        insert_session(&conn, "sess-10", "ws-10");
+        conn.execute(
+            "INSERT INTO test_runs (id, session_id, workspace_id, framework, target, filter, \"trigger\", status,
+                                    totals_passed, totals_failed, totals_skipped, totals_total,
+                                    started_at, finished_at, duration_ms, created_at)
+             VALUES ('run-10', 'sess-10', 'ws-10', 'angular', 'orders', 'siparis', 'manual', 'completed',
+                     1, 1, 1, 3, ?1, ?1, 42, ?1)",
+            rusqlite::params![NOW],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO test_results (id, run_id, test_key, name, framework, status, duration_ms,
+                                       failure_message, location_file, location_line, stack_trace,
+                                       remaining_steps_json, screenshot_path, output_excerpt, created_at,
+                                       is_generated)
+             VALUES ('res-10-pass', 'run-10', 'src/a.spec.ts > A passes', 'A passes', 'angular', 'passed', 5,
+                     NULL, NULL, NULL, NULL, NULL, NULL, NULL, ?1, 1)",
+            rusqlite::params![NOW],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO test_results (id, run_id, test_key, name, framework, status, duration_ms,
+                                       failure_message, location_file, location_line, stack_trace,
+                                       remaining_steps_json, screenshot_path, output_excerpt, created_at,
+                                       is_generated)
+             VALUES ('res-10-fail', 'run-10', 'src/a.spec.ts > A fails', 'A fails', 'angular', 'failed', 7,
+                     'boom', 'src/a.spec.ts', 12, 'Error: boom', '[\"step one\"]', 'shots/a.png', 'tail', ?1, 1)",
+            rusqlite::params![NOW],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO generated_tests (id, session_id, workspace_id, target, selection_json, files_json,
+                                          state, guard_result, test_expectation_changed,
+                                          expectation_change_files_json, run_id, created_at, written_at)
+             VALUES ('gen-10', 'sess-10', 'ws-10', 'angular_e2e', '{}', '[]', 'approved_written', 'ok', 0,
+                     '[]', 'run-10', ?1, ?1)",
+            rusqlite::params![NOW],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO fixes (id, session_id, finding_id, test_result_id, origin, state, base_manifest_json,
+                                files_json, diff_json, summary_added, summary_removed, guard_result,
+                                touches_tests, test_expectation_changed, rerun_run_id, rerun_outcome,
+                                created_at)
+             VALUES ('fix-10', 'sess-10', NULL, 'res-10-fail', 'ai_test_fix', 'applied', '[]', '[]', '{}',
+                     0, 0, 'ok', 0, 0, 'run-10', 'failed', ?1)",
+            rusqlite::params![NOW],
+        )
+        .unwrap();
+    }
+
+    // Upgrade to schema 10 (migration 0010 rebuilds both test tables with the
+    // `angular_e2e` framework value and FKs off + foreign_key_check).
+    let db = Database::open(&path, NOW2).unwrap();
+    assert_eq!(db.schema_version(), 10);
+    let conn = db.conn();
+    let fk: i64 = conn.query_row("PRAGMA foreign_keys", [], |r| r.get(0)).unwrap();
+    assert_eq!(fk, 1, "foreign keys are re-enabled after the migration");
+    let fk_violations: i64 = conn
+        .query_row("SELECT COUNT(*) FROM pragma_foreign_key_check", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(fk_violations, 0, "foreign_key_check is clean after 0010");
+
+    // Existing rows and every column survived byte-for-byte.
+    let run = tests_repo::get_run(&conn, "run-10").unwrap().expect("run preserved");
+    assert_eq!(run.framework, "angular");
+    assert_eq!(run.target.as_deref(), Some("orders"));
+    assert_eq!(run.filter.as_deref(), Some("siparis"));
+    assert_eq!(run.trigger, "manual");
+    assert_eq!(run.status, "completed");
+    assert_eq!((run.totals_passed, run.totals_failed, run.totals_skipped, run.totals_total), (1, 1, 1, 3));
+    assert_eq!(run.duration_ms, Some(42));
+    let results = tests_repo::results_for_run(&conn, "run-10").unwrap();
+    assert_eq!(results.len(), 2);
+    let failed = results.iter().find(|r| r.id == "res-10-fail").unwrap();
+    assert_eq!(failed.framework, "angular");
+    assert_eq!(failed.status, "failed");
+    assert_eq!(failed.failure_message.as_deref(), Some("boom"));
+    assert_eq!(failed.location_file.as_deref(), Some("src/a.spec.ts"));
+    assert_eq!(failed.location_line, Some(12));
+    assert_eq!(failed.stack_trace.as_deref(), Some("Error: boom"));
+    assert_eq!(failed.remaining_steps_json.as_deref(), Some("[\"step one\"]"));
+    assert_eq!(failed.screenshot_path.as_deref(), Some("shots/a.png"));
+    assert_eq!(failed.output_excerpt.as_deref(), Some("tail"));
+    assert!(failed.is_generated);
+    let passed = results.iter().find(|r| r.id == "res-10-pass").unwrap();
+    assert_eq!(passed.status, "passed");
+    assert_eq!(passed.duration_ms, Some(5));
+    assert!(passed.is_generated);
+    let gen = generated_repo::get(&conn, "gen-10").unwrap().unwrap();
+    assert_eq!(gen.run_id.as_deref(), Some("run-10"), "generated_tests.run_id was not nulled");
+    let fix_run: Option<String> = conn
+        .query_row("SELECT rerun_run_id FROM fixes WHERE id = 'fix-10'", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(fix_run.as_deref(), Some("run-10"), "fixes.rerun_run_id was not nulled");
+
+    // FK definitions in other tables still point at `test_runs` (the rebuilt name).
+    let fk_tables = |table: &str| -> Vec<(String, String)> {
+        let mut stmt = conn
+            .prepare(&format!("PRAGMA foreign_key_list({table})"))
+            .unwrap();
+        let rows = stmt
+            .query_map([], |r| Ok((r.get::<_, String>(3)?, r.get::<_, String>(2)?)))
+            .unwrap()
+            .map(|r| r.unwrap())
+            .collect::<Vec<_>>();
+        rows
+    };
+    assert!(fk_tables("test_results").contains(&("run_id".into(), "test_runs".into())));
+    assert!(fk_tables("generated_tests").contains(&("run_id".into(), "test_runs".into())));
+    assert!(fk_tables("fixes").contains(&("rerun_run_id".into(), "test_runs".into())));
+
+    // Extended CHECK vocabularies: angular_e2e is accepted for runs and results.
+    conn.execute(
+        "INSERT INTO test_runs (id, session_id, workspace_id, framework, target, \"trigger\", status,
+                                started_at, created_at)
+         VALUES ('run-10-e2e', 'sess-10', 'ws-10', 'angular_e2e', 'playwright.config.ts', 'generated_tests',
+                 'running', ?1, ?1)",
+        rusqlite::params![NOW],
+    )
+    .expect("test_runs.framework accepts angular_e2e");
+    conn.execute(
+        "INSERT INTO test_results (id, run_id, test_key, name, framework, status, remaining_steps_json,
+                                   screenshot_path, output_excerpt, created_at, is_generated)
+         VALUES ('res-10-e2e', 'run-10-e2e', 'e2e/a.spec.ts > A', 'A', 'angular_e2e', 'failed',
+                 '[\"adim bir\"]', 'shots/res-10-e2e.png', 'out', ?1, 1)",
+        rusqlite::params![NOW],
+    )
+    .expect("test_results.framework accepts angular_e2e");
+    assert!(conn
+        .execute(
+            "INSERT INTO test_runs (id, session_id, workspace_id, framework, status, started_at, created_at)
+             VALUES ('bad-fw', 'sess-10', 'ws-10', 'dotnet-e2e', 'running', ?1, ?1)",
+            rusqlite::params![NOW],
+        )
+        .is_err());
+    assert!(conn
+        .execute(
+            "INSERT INTO test_results (id, run_id, test_key, name, framework, status, created_at)
+             VALUES ('bad-fw', 'run-10-e2e', 'k', 'n', 'playwright', 'passed', ?1)",
+            rusqlite::params![NOW],
+        )
+        .is_err());
+    assert!(conn
+        .execute(
+            "INSERT INTO test_results (id, run_id, test_key, name, framework, status, remaining_steps_json, created_at)
+             VALUES ('bad-json', 'run-10-e2e', 'k', 'n', 'angular_e2e', 'failed', 'not-json', ?1)",
+            rusqlite::params![NOW],
+        )
+        .is_err());
+    assert!(conn
+        .execute(
+            "INSERT INTO test_results (id, run_id, test_key, name, framework, status, created_at)
+             VALUES ('dup-key', 'run-10', 'src/a.spec.ts > A fails', 'dup', 'angular', 'failed', ?1)",
+            rusqlite::params![NOW],
+        )
+        .is_err(), "UNIQUE(run_id, test_key) still enforced after the rebuild");
+
+    // Deleting the run cascades results and nulls the soft links (FKs work).
+    conn.execute("DELETE FROM test_runs WHERE id = 'run-10'", []).unwrap();
+    assert_eq!(tests_repo::results_for_run(&conn, "run-10").unwrap().len(), 0, "results cascade");
+    let gen = generated_repo::get(&conn, "gen-10").unwrap().unwrap();
+    assert_eq!(gen.run_id, None, "generated_tests.run_id is set NULL when the run is deleted");
+    let fix_run: Option<String> = conn
+        .query_row("SELECT rerun_run_id FROM fixes WHERE id = 'fix-10'", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(fix_run, None, "fixes.rerun_run_id is set NULL when the run is deleted");
+    // The e2e run and its result stay for the session cascade test.
+    assert_eq!(tests_repo::results_for_run(&conn, "run-10-e2e").unwrap().len(), 1);
+    conn.execute("DELETE FROM sessions WHERE id = 'sess-10'", []).unwrap();
+    let runs_left: i64 = conn.query_row("SELECT COUNT(*) FROM test_runs", [], |r| r.get(0)).unwrap();
+    let results_left: i64 = conn.query_row("SELECT COUNT(*) FROM test_results", [], |r| r.get(0)).unwrap();
+    assert_eq!(runs_left, 0);
+    assert_eq!(results_left, 0);
+    assert!(conn.execute("DELETE FROM workspaces WHERE id = 'ws-10'", []).is_ok());
 }

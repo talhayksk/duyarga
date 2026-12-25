@@ -104,7 +104,14 @@ export function TestFixOutcomeDialog({
         : effectiveOutcome === 'unverified'
           ? 'stopped'
           : 'done';
-  const resultState: StepState = isResult ? 'current' : 'pending';
+  // BUG-R8-01: once the outcome is shown the final step has settled - it must
+  // not keep the in-progress "sürüyor" label ("tamamlandı", or "tamamlanamadı"
+  // when the rerun could not complete and nothing was verified).
+  const resultState: StepState = isResult
+    ? reverted || effectiveOutcome !== 'unverified'
+      ? 'done'
+      : 'stopped'
+    : 'pending';
 
   const steps: Array<{ label: string; state: StepState }> = [
     { label: TEST_FIX_APPLY_STEP, state: applyState },

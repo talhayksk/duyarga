@@ -16,6 +16,8 @@ import {
   TEST_DETAIL_NOT_FOUND,
   TEST_DETAIL_PASSED_NOTE,
   TEST_DETAIL_RUN_NOT_FOUND,
+  TEST_DETAIL_SCREENSHOT_ERROR,
+  TEST_DETAIL_SCREENSHOT_LOADING,
   TEST_DETAIL_SKIPPED_NOTE,
   TEST_DETAIL_STACK_HIDE,
   TEST_DETAIL_STACK_LABEL,
@@ -161,7 +163,7 @@ describe('E-33 Başarısız test ayrıntısı (.NET)', () => {
 });
 
 describe('E-33 Başarısız test ayrıntısı (Angular + edge states)', () => {
-  it('shows remaining steps, output excerpt and the saved screenshot path as text', async () => {
+  it('shows remaining steps, output excerpt and the failure screenshot image loaded via tests.screenshot', async () => {
     const mock = createMock();
     await seedReady(mock, { completedScan: true });
     const run = await completeRun(mock, 'angular');
@@ -186,10 +188,72 @@ describe('E-33 Başarısız test ayrıntısı (Angular + edge states)', () => {
       'runs/test-run/shots/siparis-listesi.png',
     );
     expect(screen.getByTestId('test-screenshot-note').closest('div')).toHaveTextContent(
-      'Ekran görüntüsü dosyası çalıştırma klasöründe saklanır; bu görünümde dosya yolu gösterilir.',
+      'Hata anı ekran görüntüsü çalıştırma klasöründe saklanır.',
     );
-    // No <img> embedding in the content: the screenshot is shown as a saved file reference only.
-    expect(within(screen.getByRole('main')).queryByRole('img')).not.toBeInTheDocument();
+    // #17: the failure-moment screenshot is rendered as an image inside a captioned figure.
+    const figure = await screen.findByTestId('test-screenshot-figure');
+    expect(figure.tagName).toBe('FIGURE');
+    expect(within(figure).getByText('Hata anı ekran görüntüsü')).toBeInTheDocument();
+    const image = await within(figure).findByTestId('test-screenshot-image');
+    expect(image.tagName).toBe('IMG');
+    expect(image).toHaveAttribute(
+      'alt',
+      'Hata anı ekran görüntüsü: liste yüklenirken yükleme göstergesi görünür',
+    );
+    expect(image.getAttribute('src')).toMatch(/^data:image\/png;base64,/);
+  });
+
+  it('shows a role=status loading line while the screenshot is fetched, then the image', async () => {
+    const mock = createMock();
+    await seedReady(mock, { completedScan: true });
+    const run = await completeRun(mock, 'angular');
+    const release = mock.hold('tests.screenshot');
+    renderApp(mock, detailRoute(run.id, ANGULAR_FAILED_KEY));
+
+    await screen.findByRole('heading', {
+      level: 2,
+      name: 'liste yüklenirken yükleme göstergesi görünür',
+    });
+    const loading = await screen.findByTestId('test-screenshot-loading');
+    expect(loading).toHaveAttribute('role', 'status');
+    expect(loading).toHaveTextContent(TEST_DETAIL_SCREENSHOT_LOADING);
+    expect(screen.queryByTestId('test-screenshot-image')).not.toBeInTheDocument();
+    // The saved path stays visible even before the image resolves.
+    expect(screen.getByTestId('test-screenshot-path')).toHaveTextContent(
+      'runs/test-run/shots/siparis-listesi.png',
+    );
+
+    release();
+    const image = await screen.findByTestId('test-screenshot-image');
+    expect(image).toHaveAttribute('src', expect.stringMatching(/^data:image\/png;base64,/));
+    expect(screen.queryByTestId('test-screenshot-loading')).not.toBeInTheDocument();
+  });
+
+  it('shows an honest role=alert error for an unreadable screenshot and keeps the path text', async () => {
+    const mock = createMock();
+    await seedReady(mock, { completedScan: true });
+    const run = await completeRun(mock, 'angular');
+    mock.failNext('tests.screenshot', {
+      code: 'TEST_SCREENSHOT_NOT_FOUND',
+      message: 'The screenshot is missing.',
+    });
+    renderApp(mock, detailRoute(run.id, ANGULAR_FAILED_KEY));
+
+    await screen.findByRole('heading', {
+      level: 2,
+      name: 'liste yüklenirken yükleme göstergesi görünür',
+    });
+    const alert = await screen.findByTestId('test-screenshot-error');
+    expect(alert).toHaveAttribute('role', 'alert');
+    expect(alert).toHaveTextContent(TEST_DETAIL_SCREENSHOT_ERROR);
+    expect(screen.queryByTestId('test-screenshot-image')).not.toBeInTheDocument();
+    // The human-readable saved path line and the raw path remain as the fallback.
+    expect(screen.getByTestId('test-screenshot-note')).toHaveTextContent(
+      'Ekran görüntüsü kaydedildi: siparis-listesi.png',
+    );
+    expect(screen.getByTestId('test-screenshot-path')).toHaveTextContent(
+      'runs/test-run/shots/siparis-listesi.png',
+    );
   });
 
   it('without a test key it opens the first failed test of the run', async () => {

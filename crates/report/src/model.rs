@@ -185,6 +185,30 @@ fn approval_status_label(status: &str) -> &str {
     }
 }
 
+/// Purpose label of one AI call; an `angular_e2e` generated-test call (#17)
+/// is labelled separately while .NET generation keeps its `.NET` label. The
+/// target is read from the manifest's `target_kind` item (old manifests
+/// without one are `.NET`).
+fn ai_purpose_label_for(call: &AiCallRow) -> String {
+    if call.purpose == "generate_tests" {
+        let target_kind = serde_json::from_str::<Value>(&call.context_manifest_json)
+            .ok()
+            .and_then(|manifest| {
+                manifest
+                    .get("items")?
+                    .as_array()?
+                    .iter()
+                    .find(|item| item.get("key").and_then(|k| k.as_str()) == Some("target_kind"))
+                    .and_then(|item| item.get("content").and_then(|c| c.as_str()))
+                    .map(|content| content.trim().to_string())
+            });
+        if target_kind.as_deref() == Some("angular_e2e") {
+            return "Test üretimi (Angular e2e)".to_string();
+        }
+    }
+    ai_purpose_label(&call.purpose).to_string()
+}
+
 fn approval_kind_label(kind: &str) -> &str {
     match kind {
         "fix_apply" => "Düzeltmeyi uygula",
@@ -750,7 +774,7 @@ fn approvals_section(data: &SessionReportData) -> Option<ReportSection> {
         .iter()
         .map(|c: &AiCallRow| {
             vec![
-                ai_purpose_label(&c.purpose).to_string(),
+                ai_purpose_label_for(c),
                 clean(&c.provider),
                 clean(&c.model),
                 ai_status_label(&c.status).to_string(),
@@ -1128,6 +1152,7 @@ fn test_framework_label(framework: &str) -> &str {
     match framework {
         "dotnet" => ".NET/C#",
         "angular" => "Angular/TypeScript",
+        "angular_e2e" => "Angular e2e (Playwright)",
         other => other,
     }
 }
@@ -1353,10 +1378,22 @@ fn test_results_section(data: &SessionReportData) -> Option<ReportSection> {
     ) {
         tables.push(t);
     }
-    let failed_rows: Vec<Vec<String>> = data
+    let failed_results: Vec<&TestResultRow> = data
         .test_results
         .iter()
         .filter(|r| r.status == "failed")
+        .collect();
+    let show_steps = failed_results
+        .iter()
+        .any(|r| r.remaining_steps_json.as_deref().is_some_and(|raw| !raw.trim().is_empty() && raw.trim() != "[]"));
+    let show_shot = failed_results
+        .iter()
+        .any(|r| r.screenshot_path.as_deref().is_some_and(|s| !s.trim().is_empty()));
+    let show_output = failed_results
+        .iter()
+        .any(|r| r.output_excerpt.as_deref().is_some_and(|s| !s.trim().is_empty()));
+    let failed_rows: Vec<Vec<String>> = failed_results
+        .iter()
         .map(|r| {
             let location = match (&r.location_file, r.location_line) {
                 (Some(file), Some(line)) => format!("{}:{line}", clean(file)),
@@ -1367,17 +1404,54 @@ fn test_results_section(data: &SessionReportData) -> Option<ReportSection> {
                 Some(message) => truncate_report_text(&clean(message), 400),
                 None => "—".to_string(),
             };
-            vec![
+            let mut row = vec![
                 clean(&r.run_id),
                 clean(&r.name),
                 message,
                 location,
-            ]
+            ];
+            if show_steps {
+                let steps = r
+                    .remaining_steps_json
+                    .as_deref()
+                    .and_then(|raw| serde_json::from_str::<Vec<String>>(raw).ok())
+                    .map(|list| list.join(" → "))
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or_else(|| "—".to_string());
+                row.push(if steps == "—" {
+                    steps
+                } else {
+                    truncate_report_text(&clean(&steps), 400)
+                });
+            }
+            if show_shot {
+                row.push(match r.screenshot_path.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                    Some(path) => truncate_report_text(&clean(path), 300),
+                    None => "—".to_string(),
+                });
+            }
+            if show_output {
+                row.push(match r.output_excerpt.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                    Some(output) => truncate_report_text(&clean(output), 300),
+                    None => "—".to_string(),
+                });
+            }
+            row
         })
         .collect();
+    let mut failed_headers: Vec<&str> = vec!["Çalıştırma", "Test", "Hata mesajı", "Konum"];
+    if show_steps {
+        failed_headers.push("Kalan adımlar");
+    }
+    if show_shot {
+        failed_headers.push("Ekran görüntüsü");
+    }
+    if show_output {
+        failed_headers.push("Çıktı");
+    }
     if let Some(t) = table(
         "Başarısız testler",
-        &["Çalıştırma", "Test", "Hata mesajı", "Konum"],
+        &failed_headers,
         failed_rows,
     ) {
         tables.push(t);

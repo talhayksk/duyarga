@@ -122,6 +122,7 @@ import type {
   SettingsSetResult,
   TestDiscoveryResult,
   TestFixPrepareAiResult,
+  TestFlowSelection,
   TestFramework,
   TestGeneratePrepareResult,
   TestGeneratePrepareWriteResult,
@@ -148,6 +149,8 @@ import type {
   TestsGeneratePrepareWriteParams,
   TestsUpdatedEvent,
   TestResultItem,
+  TestScreenshotResult,
+  TestsScreenshotParams,
   TestWriteApprovalPayload,
   TestWriteFile,
   GeneratedTest,
@@ -202,12 +205,17 @@ import {
   CLI_AGENT_ORDER,
   DEFAULT_SETTINGS,
   DOTNET_TEST_PLAN,
+  E2E_CONFIG_FILE,
+  E2E_TEST_PLAN,
   FIRST_SCAN_ID,
   FIRST_SESSION_ID,
   MOCK_CLI_AGENTS,
   MOCK_LOCAL_CANDIDATES,
   MOCK_LOCAL_OLLAMA,
   MOCK_PATHS,
+  MOCK_SCREENSHOT_BYTES,
+  MOCK_SCREENSHOT_DATA_URL,
+  MOCK_SCREENSHOT_MIME,
   MOCK_TEST_PROJECTS,
   SAMPLE_FINDING_DETAILS,
   SCAN_DURATION_MS,
@@ -219,6 +227,8 @@ import {
   buildAiContextManifest,
   buildApprovalPayload,
   buildFixProposal,
+  buildGeneratedE2eRunPlan,
+  buildGeneratedE2eTestFiles,
   buildGeneratedRunPlan,
   buildGeneratedTestFiles,
   buildScanSummary,
@@ -315,7 +325,8 @@ interface MockAiCall {
   decided_at: string | null;
   /** Trimmed instruction for `mode:'own_proposal'` (#09); null for `solve`. */
   instruction: string | null;
-  /** #14: generation selection carried by a `generate_tests` call. */
+  /** #14/#17: generation target + selection carried by a `generate_tests` call. */
+  target: TestGenerationTarget;
   selection: TestGenerateSelection | null;
   /** #14: generated test produced when the call is approved. */
   generated_test_id: string | null;
@@ -437,6 +448,24 @@ export type MockTestsScenario =
   | 'build_failed'
   | 'unsupported'
   | 'crashed';
+
+/**
+ * Round 9 (#17): deterministic Angular e2e outcomes.
+ *  - ok: plan runs to `completed` (2 passed, 1 failed, 1 skipped)
+ *  - no_playwright: discovery reports the e2e project unsupported (`NO_PLAYWRIGHT`)
+ *  - no_config: discovery reports the e2e project unsupported (`NO_E2E_CONFIG`)
+ *  - runner_missing: run ends `runner_missing` (`PLAYWRIGHT_UNAVAILABLE`)
+ *  - crashed: runner dies after two tests
+ *  - empty: no e2e tests found (0 totals)
+ */
+export type MockE2eScenario =
+  | 'ok'
+  | 'no_playwright'
+  | 'no_config'
+  | 'no_tests'
+  | 'runner_missing'
+  | 'crashed'
+  | 'empty';
 
 type MockTestResultItem = TestResultItem;
 
@@ -586,7 +615,8 @@ export class MockTransport {
 
   /* Round 7 (#13/#15) state: existing test runs + per-framework scenario overrides. */
   private testRuns: MockTestRunRecord[] = [];
-  private testsScenario: Record<TestFramework, MockTestsScenario> = { dotnet: 'ok', angular: 'ok' };
+  private testsScenario: { dotnet: MockTestsScenario; angular: MockTestsScenario; e2e: MockE2eScenario } =
+    { dotnet: 'ok', angular: 'ok', e2e: 'ok' };
   private runningTestRunId: string | null = null;
   private testsTimer: ReturnType<typeof setInterval> | null = null;
   private testRunSeq = 0;
@@ -1026,9 +1056,14 @@ export class MockTransport {
    * Overrides the deterministic outcome of the next test runs per framework
    * (tests / preview error demos). `karma` changes Angular discovery too.
    */
-  setTestsScenario(config: { dotnet?: MockTestsScenario; angular?: MockTestsScenario }): void {
+  setTestsScenario(config: {
+    dotnet?: MockTestsScenario;
+    angular?: MockTestsScenario;
+    e2e?: MockE2eScenario;
+  }): void {
     if (config.dotnet) this.testsScenario.dotnet = config.dotnet;
     if (config.angular) this.testsScenario.angular = config.angular;
+    if (config.e2e) this.testsScenario.e2e = config.e2e;
   }
 
   /* ------------- Round 8 test / preview controls (#14/#16) ------------- */
@@ -1073,7 +1108,11 @@ export class MockTransport {
       this.finishTestRun(
         record,
         'runner_missing',
-        run.framework === 'dotnet' ? 'DOTNET_SDK_NOT_FOUND' : 'NODE_NOT_FOUND',
+        run.framework === 'dotnet'
+          ? 'DOTNET_SDK_NOT_FOUND'
+          : run.framework === 'angular_e2e'
+            ? 'PLAYWRIGHT_UNAVAILABLE'
+            : 'NODE_NOT_FOUND',
       );
       return;
     }
@@ -1418,6 +1457,8 @@ export class MockTransport {
         return this.listTestResults(params as unknown as TestsResultsParams);
       case 'tests.history':
         return this.listTestRuns(params as unknown as TestsHistoryParams);
+      case 'tests.screenshot':
+        return this.screenshotTestResult(params as unknown as TestsScreenshotParams);
       case 'tests.generate.prepare':
         return this.testsGeneratePrepare(params as unknown as TestsGeneratePrepareParams);
       case 'tests.generate.prepareWrite':
@@ -2494,6 +2535,7 @@ export class MockTransport {
       created_at: this.nowIso(),
       decided_at: null,
       instruction,
+      target: 'dotnet',
       selection: null,
       generated_test_id: null,
       test_result_id: null,
@@ -2651,6 +2693,10 @@ export class MockTransport {
     if (!key) throw mockError('AI_KEY_MISSING', 'No AI key is connected.', {});
     const ws = this.activeWorkspace();
     if (!ws) throw mockError('NO_ACTIVE_WORKSPACE', 'No active workspace is selected.');
+    // #17: Angular e2e generation has its own selection (base_url + flows).
+    if (p.target === 'angular_e2e') {
+      return this.testsGeneratePrepareE2e(p, ws, key);
+    }
     if (ws.kind === 'unsupported' || ws.kind === 'angular') {
       throw mockError('TEST_FRAMEWORK_UNSUPPORTED', 'No .NET/C# project was found in this workspace.', {
         target: 'dotnet',
@@ -2663,12 +2709,6 @@ export class MockTransport {
       throw mockError('TEST_FRAMEWORK_UNSUPPORTED', 'No runnable .NET/C# test project was found in this workspace.', {
         target: 'dotnet',
         reason: 'no_test_projects',
-      });
-    }
-    if (p.target !== 'dotnet') {
-      throw mockError('TEST_FRAMEWORK_UNSUPPORTED', 'Only the dotnet test generation target is supported in this build.', {
-        target: p.target,
-        reason: 'not_supported_in_this_round',
       });
     }
     const selection = p.selection;
@@ -2826,6 +2866,161 @@ export class MockTransport {
       created_at: this.nowIso(),
       decided_at: null,
       instruction: null,
+      target: 'dotnet',
+      selection: normalizedSelection,
+      generated_test_id: null,
+      test_result_id: null,
+    };
+    this.aiCalls.push(call);
+    const providerLabel = this.aiCallProviderLabel(key);
+    return {
+      ai_call_id: call.ai_call_id,
+      provider: key.kind === 'byok' ? (key.provider as TestGeneratePrepareResult['provider']) : null,
+      connection_kind: key.kind,
+      provider_label: providerLabel,
+      display_name: providerLabel,
+      model: call.model,
+      context_hash: call.context_hash,
+      context_bytes: call.context_bytes,
+      status: call.status,
+      items: clone(items),
+      not_sent: [...notSent],
+    };
+  }
+
+  /**
+   * #17 `tests.generate.prepare` for `angular_e2e`: validates the base URL and
+   * the user flows, creates a `generate_tests` AI call whose E-13 manifest
+   * lists the flows, the base URL and the Angular project.
+   */
+  private testsGeneratePrepareE2e(
+    p: TestsGeneratePrepareParams,
+    ws: Workspace,
+    key: MockAiKey,
+  ): TestGeneratePrepareResult {
+    if (ws.kind === 'unsupported' || ws.kind === 'dotnet') {
+      throw mockError('TEST_FRAMEWORK_UNSUPPORTED', 'No Angular/TypeScript project was found in this workspace.', {
+        target: 'angular_e2e',
+        reason: 'not_detected',
+      });
+    }
+    const config = this.testsConfigForWorkspace(ws);
+    const project = config.angular;
+    if (!project) {
+      throw mockError('TEST_FRAMEWORK_UNSUPPORTED', 'No Angular project was found in this workspace.', {
+        target: 'angular_e2e',
+        reason: 'no_angular_project',
+      });
+    }
+    const selection = p.selection;
+    if (typeof selection !== 'object' || selection === null) {
+      throw mockError('INVALID_PARAMS', 'selection is required', { field: 'selection' });
+    }
+    const baseUrlRaw = typeof selection.base_url === 'string' ? selection.base_url.trim() : '';
+    if (baseUrlRaw === '') {
+      throw mockError('INVALID_PARAMS', 'base_url is required for Angular e2e generation.', {
+        field: 'selection.base_url',
+        reason: 'required',
+      });
+    }
+    let parsed: URL | null = null;
+    try {
+      parsed = new URL(baseUrlRaw);
+    } catch {
+      parsed = null;
+    }
+    if (!parsed || (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') || parsed.host === '') {
+      throw mockError('INVALID_PARAMS', 'base_url must be an absolute http(s) URL.', {
+        field: 'selection.base_url',
+        reason: 'invalid_url',
+      });
+    }
+    const rawFlows = Array.isArray(selection.flows) ? selection.flows : [];
+    if (rawFlows.length === 0) {
+      throw mockError('INVALID_PARAMS', 'At least one user flow is required.', {
+        field: 'selection.flows',
+        reason: 'required',
+      });
+    }
+    if (rawFlows.length > 20) {
+      throw mockError('INVALID_PARAMS', 'At most 20 user flows can be selected.', {
+        field: 'selection.flows',
+        reason: 'too_many',
+      });
+    }
+    const flows: TestFlowSelection[] = [];
+    for (let index = 0; index < rawFlows.length; index += 1) {
+      const raw = rawFlows[index] as unknown;
+      if (typeof raw !== 'object' || raw === null) {
+        throw mockError('INVALID_PARAMS', 'flow must be an object', {
+          field: 'selection.flows',
+          index,
+        });
+      }
+      const record = raw as Record<string, unknown>;
+      const name = typeof record.name === 'string' ? record.name.trim() : '';
+      if (name === '' || name.length > 80) {
+        throw mockError('INVALID_PARAMS', 'flow name is required (1..=80 chars).', {
+          field: 'selection.flows',
+          index,
+          reason: 'name',
+        });
+      }
+      const description = typeof record.description === 'string' ? record.description.trim() : '';
+      if (description === '' || description.length > 2000) {
+        throw mockError('INVALID_PARAMS', 'flow description is required (1..=2000 chars).', {
+          field: 'selection.flows',
+          index,
+          reason: 'description',
+        });
+      }
+      flows.push({ name, description });
+    }
+    const normalizedSelection: TestGenerateSelection = { base_url: baseUrlRaw, flows };
+    const previewLines = flows.map((flow) => `${flow.name} — ${flow.description}`);
+    const previews: Array<Omit<AiContextItem, 'sha256' | 'bytes' | 'truncated'>> = [
+      {
+        key: 'selection',
+        label: `Seçim: ${flows.length} kullanıcı akışı`,
+        kind: 'selection',
+        preview: previewLines.join('\n'),
+      },
+      {
+        key: 'base_url',
+        label: `Başlangıç adresi: ${baseUrlRaw}`,
+        kind: 'test_env',
+        preview: `${baseUrlRaw}\nÜretilen e2e testleri bu başlangıç adresinde çalışır.`,
+      },
+      {
+        key: 'project',
+        label: `E2E projesi: ${project.name} (${project.path})`,
+        kind: 'project',
+        preview: `Proje: ${project.name}\nÇerçeve: Angular/TypeScript — Playwright e2e\nHedef: ${project.path}`,
+      },
+    ];
+    const items = this.mountedContextItems(previews);
+    const notSent = [
+      'projenin geri kalanı',
+      'seçilmeyen dosyalar',
+      'kaynak kod dosyaları (test/proje dosyaları dışında)',
+      'uygulama verileri ve oturum bilgileri',
+    ];
+    const call: MockAiCall = {
+      ai_call_id: `ai-call-${++this.aiCallSeq}`,
+      finding_id: null,
+      purpose: 'generate_tests',
+      provider: key.provider,
+      model: key.model,
+      status: 'awaiting_approval',
+      fix_id: null,
+      context_hash: mockSha256(previews.map((item) => item.preview).join('\n')),
+      context_bytes: items.reduce((sum, item) => sum + item.bytes, 0),
+      items,
+      not_sent: notSent,
+      created_at: this.nowIso(),
+      decided_at: null,
+      instruction: null,
+      target: 'angular_e2e',
       selection: normalizedSelection,
       generated_test_id: null,
       test_result_id: null,
@@ -2899,7 +3094,10 @@ export class MockTransport {
       });
     }
     const ws = this.activeWorkspace();
-    const config = ws ? this.testsConfigForWorkspace(ws) : { dotnet: null, angular: null };
+    const config = ws
+      ? this.testsConfigForWorkspace(ws)
+      : { dotnet: null, angular: null, angularE2e: null };
+    const e2e = generated.target === 'angular_e2e';
     const files: TestWriteFile[] = generated.files.map((file) => ({
       path: file.path,
       change_type: file.change_type,
@@ -2913,7 +3111,9 @@ export class MockTransport {
     const requires = generated.testExpectationChanged ? ['test_expectation_change'] : [];
     const statements = [
       `${newCount} yeni dosya yazılacak; ${modifyCount} mevcut dosya değiştirilecek.`,
-      'Onaylarsan testler projedeki mevcut .NET test kurulumunda çalıştırılacak.',
+      e2e
+        ? 'Onaylarsan testler projede Playwright ile çalıştırılacak.'
+        : 'Onaylarsan testler projedeki mevcut .NET test kurulumunda çalıştırılacak.',
     ];
     if (generated.testExpectationChanged) {
       statements.push(
@@ -2925,9 +3125,12 @@ export class MockTransport {
       generated_test_id: id,
       target: generated.target,
       session_id: generated.sessionId,
-      test_env_url: generated.selection.test_env_url ?? null,
-      test_project:
-        config.dotnet?.path ?? generated.selection.project ?? 'tests/Siparis.Api.Tests/Siparis.Api.Tests.csproj',
+      test_env_url: e2e
+        ? (generated.selection.base_url ?? null)
+        : (generated.selection.test_env_url ?? null),
+      test_project: e2e
+        ? E2E_CONFIG_FILE
+        : (config.dotnet?.path ?? generated.selection.project ?? 'tests/Siparis.Api.Tests/Siparis.Api.Tests.csproj'),
       files,
       run_after_approval: true,
       test_expectation_changed: generated.testExpectationChanged,
@@ -2968,13 +3171,17 @@ export class MockTransport {
     const sessionId = this.ensureActiveSession(ws);
     this.generatedTestSeq += 1;
     const id = `generated-test-${this.generatedTestSeq}`;
+    const target: TestGenerationTarget = call.target === 'angular_e2e' ? 'angular_e2e' : 'dotnet';
     const generated: MockGeneratedTest = {
       id,
       sessionId,
       workspaceId: ws.id,
-      target: 'dotnet',
+      target,
       selection: clone(selection),
-      files: buildGeneratedTestFiles(selection),
+      files:
+        target === 'angular_e2e'
+          ? buildGeneratedE2eTestFiles(selection)
+          : buildGeneratedTestFiles(selection),
       state: 'proposed',
       approvalId: null,
       snapshotId: null,
@@ -3072,6 +3279,7 @@ export class MockTransport {
       created_at: this.nowIso(),
       decided_at: null,
       instruction: null,
+      target: 'dotnet',
       selection: null,
       generated_test_id: null,
       test_result_id: testResultId,
@@ -3572,7 +3780,12 @@ export class MockTransport {
     // Start the generated test run (live through evt.tests.*, results marked is_generated).
     const config = this.testsConfigForWorkspace(ws);
     const sessionId = generated.sessionId || this.ensureActiveSession(ws);
-    const plan = buildGeneratedRunPlan(generated.selection);
+    const e2e = generated.target === 'angular_e2e';
+    this.testRunSeq += 1;
+    const runId = `test-run-${this.testRunSeq}`;
+    const plan = e2e
+      ? buildGeneratedE2eRunPlan(generated.selection, runId)
+      : buildGeneratedRunPlan(generated.selection);
     const effectivePlan: MockTestPlanItem[] =
       plan.length > 0
         ? plan
@@ -3584,14 +3797,16 @@ export class MockTransport {
               duration_ms: 12,
             },
           ];
-    this.testRunSeq += 1;
-    const runId = `test-run-${this.testRunSeq}`;
     const run: TestRun = {
       id: runId,
       session_id: sessionId,
       workspace_id: ws.id,
-      framework: 'dotnet',
-      ...(config.dotnet ? { target: config.dotnet.path } : {}),
+      framework: e2e ? 'angular_e2e' : 'dotnet',
+      ...(e2e
+        ? { target: E2E_CONFIG_FILE }
+        : config.dotnet
+          ? { target: config.dotnet.path }
+          : {}),
       trigger: 'generated_tests',
       status: 'running',
       totals_passed: 0,
@@ -4490,6 +4705,13 @@ export class MockTransport {
             ),
           );
         }
+        // #17: e2e failures carry the remaining steps and the screenshot reference.
+        if (item.remaining_steps && item.remaining_steps.length > 0) {
+          failureFields.push(field('Kalan adımlar', item.remaining_steps.join(' ')));
+        }
+        if (item.screenshot_path) {
+          failureFields.push(field('Ekran görüntüsü', item.screenshot_path));
+        }
         testSectionItems.push({ title: `Başarısız test: ${item.name}`, fields: failureFields });
       }
     }
@@ -4501,22 +4723,37 @@ export class MockTransport {
       const runText = run
         ? `${testRunStatusLabel(run.status)} (geçti ${run.totals_passed}, kaldı ${run.totals_failed}, atlandı ${run.totals_skipped}, toplam ${run.totals_total})`
         : '—';
+      const e2e = generated.target === 'angular_e2e';
+      const generatedFields: ReportField[] = [
+        field('Üretim', generated.id),
+        field('Hedef', e2e ? 'Angular e2e (Playwright)' : '.NET/C#'),
+        field(
+          'Dosyalar',
+          generated.files
+            .map((file) => `${file.path} (${file.is_new ? 'yeni' : 'değişecek'})`)
+            .join(', '),
+        ),
+      ];
+      if (e2e) {
+        if (generated.selection.base_url) {
+          generatedFields.push(field('Başlangıç adresi', generated.selection.base_url));
+        }
+        const flows = generated.selection.flows ?? [];
+        if (flows.length > 0) {
+          generatedFields.push(
+            field('Akışlar', flows.map((flow) => `${flow.name} — ${flow.description}`).join(' | ')),
+          );
+        }
+      }
+      generatedFields.push(
+        field('Koşu', generated.runId ?? '—'),
+        field('Sonuç', runText),
+        field('Beklenti değişikliği', generated.testExpectationChanged ? 'var' : 'yok'),
+        field('Yazılma', generated.writtenAt ? formatDateTime(generated.writtenAt) : '—'),
+      );
       testSectionItems.push({
         title: `Üretilen test dosyaları: ${generated.id}`,
-        fields: [
-          field('Üretim', generated.id),
-          field('Hedef', '.NET/C#'),
-          field(
-            'Dosyalar',
-            generated.files
-              .map((file) => `${file.path} (${file.is_new ? 'yeni' : 'değişecek'})`)
-              .join(', '),
-          ),
-          field('Koşu', generated.runId ?? '—'),
-          field('Sonuç', runText),
-          field('Beklenti değişikliği', generated.testExpectationChanged ? 'var' : 'yok'),
-          field('Yazılma', generated.writtenAt ? formatDateTime(generated.writtenAt) : '—'),
-        ],
+        fields: generatedFields,
       });
     }
     // #16: failed-test fixes (root cause, rerun outcome, expectation change, revert).
@@ -5462,11 +5699,13 @@ export class MockTransport {
   private testsConfigForWorkspace(ws: Workspace): {
     dotnet: TestProjectInfo | null;
     angular: TestProjectInfo | null;
+    angularE2e: TestProjectInfo | null;
   } {
-    if (ws.kind === 'unsupported') return { dotnet: null, angular: null };
+    if (ws.kind === 'unsupported') return { dotnet: null, angular: null, angularE2e: null };
     const spec = MOCK_TEST_PROJECTS[ws.name] ?? null;
     let dotnet: TestProjectInfo | null = null;
     let angular: TestProjectInfo | null = null;
+    let angularE2e: TestProjectInfo | null = null;
     if (spec?.dotnet && ws.kind !== 'angular') {
       dotnet = {
         framework: 'dotnet',
@@ -5496,8 +5735,49 @@ export class MockTransport {
           supported: true,
         };
       }
+      // #17: Angular e2e project info (Playwright). Matches the BE `tests.discover`
+      // entry: framework `angular_e2e`, name `e2e`, path = Playwright config
+      // (`playwright.config.ts`), runner `playwright`; reasons NO_PLAYWRIGHT /
+      // NO_E2E_CONFIG / NO_E2E_TESTS.
+      const e2eScenario = this.testsScenario.e2e;
+      if (e2eScenario === 'no_playwright') {
+        angularE2e = {
+          framework: 'angular_e2e',
+          name: 'e2e',
+          path: E2E_CONFIG_FILE,
+          runner: 'playwright',
+          supported: false,
+          reason: 'NO_PLAYWRIGHT',
+        };
+      } else if (e2eScenario === 'no_config') {
+        angularE2e = {
+          framework: 'angular_e2e',
+          name: 'e2e',
+          path: E2E_CONFIG_FILE,
+          runner: 'playwright',
+          supported: false,
+          reason: 'NO_E2E_CONFIG',
+        };
+      } else if (e2eScenario === 'no_tests') {
+        angularE2e = {
+          framework: 'angular_e2e',
+          name: 'e2e',
+          path: E2E_CONFIG_FILE,
+          runner: 'playwright',
+          supported: false,
+          reason: 'NO_E2E_TESTS',
+        };
+      } else {
+        angularE2e = {
+          framework: 'angular_e2e',
+          name: 'e2e',
+          path: E2E_CONFIG_FILE,
+          runner: 'playwright',
+          supported: true,
+        };
+      }
     }
-    return { dotnet, angular };
+    return { dotnet, angular, angularE2e };
   }
 
   private discoverTests(p: TestsDiscoverParams): TestDiscoveryResult {
@@ -5510,15 +5790,20 @@ export class MockTransport {
       return { supported_frameworks: [], workspace_kind: ws.kind, projects: [] };
     }
     const config = this.testsConfigForWorkspace(ws);
-    const requested = p.framework === 'dotnet' || p.framework === 'angular' ? p.framework : null;
+    const requested =
+      p.framework === 'dotnet' || p.framework === 'angular' || p.framework === 'angular_e2e'
+        ? p.framework
+        : null;
     const projects: TestProjectInfo[] = [];
     const supported: TestFramework[] = [];
-    for (const framework of ['dotnet', 'angular'] as const) {
+    for (const framework of ['dotnet', 'angular', 'angular_e2e'] as const) {
       if (requested !== null && requested !== framework) continue;
-      const project = config[framework];
+      const project = framework === 'angular_e2e' ? config.angularE2e : config[framework];
       if (!project) continue;
       projects.push(project);
-      if (project.supported !== false) supported.push(framework);
+      // BE `supported_frameworks` is the fixed first set (dotnet, angular):
+      // Angular e2e support is reported by its project entry, not this list.
+      if (framework !== 'angular_e2e' && project.supported !== false) supported.push(framework);
     }
     return { supported_frameworks: supported, workspace_kind: ws.kind, projects };
   }
@@ -5541,14 +5826,16 @@ export class MockTransport {
       throw mockError('NO_ACTIVE_WORKSPACE', 'No active workspace', {});
     }
     const framework = p.framework;
-    if (framework !== 'dotnet' && framework !== 'angular') {
-      throw mockError('INVALID_PARAMS', 'framework must be dotnet or angular', { field: 'framework' });
+    if (framework !== 'dotnet' && framework !== 'angular' && framework !== 'angular_e2e') {
+      throw mockError('INVALID_PARAMS', 'framework must be dotnet, angular or angular_e2e', {
+        field: 'framework',
+      });
     }
     if (ws.kind === 'unsupported') {
       throw mockError('TEST_FRAMEWORK_UNSUPPORTED', 'Project language is not supported for tests.', {});
     }
     const config = this.testsConfigForWorkspace(ws);
-    const project = config[framework];
+    const project = framework === 'angular_e2e' ? config.angularE2e : config[framework];
     if (!project) {
       throw mockError(
         'TEST_FRAMEWORK_UNSUPPORTED',
@@ -5560,11 +5847,29 @@ export class MockTransport {
       throw mockError('TEST_RUN_ALREADY_RUNNING', 'Another test run is already running.', {});
     }
     const sessionId = this.ensureActiveSession(ws);
-    const scenario = this.testsScenario[framework];
+    const e2eScenario = this.testsScenario.e2e;
+    const scenario: MockTestsScenario =
+      framework === 'angular_e2e'
+        ? e2eScenario === 'empty'
+          ? 'empty'
+          : e2eScenario === 'runner_missing'
+            ? 'runner_missing'
+            : e2eScenario === 'crashed'
+              ? 'crashed'
+              : 'ok'
+        : this.testsScenario[framework];
     const plan: MockTestPlanItem[] =
       scenario === 'empty' || scenario === 'karma'
         ? []
-        : clone(Array.from(framework === 'dotnet' ? DOTNET_TEST_PLAN : ANGULAR_TEST_PLAN));
+        : clone(
+            Array.from(
+              framework === 'dotnet'
+                ? DOTNET_TEST_PLAN
+                : framework === 'angular_e2e'
+                  ? E2E_TEST_PLAN
+                  : ANGULAR_TEST_PLAN,
+            ),
+          );
     this.testRunSeq += 1;
     const run: TestRun = {
       id: `test-run-${this.testRunSeq}`,
@@ -5596,9 +5901,13 @@ export class MockTransport {
     };
     this.testRuns.push(record);
     this.runningTestRunId = run.id;
-    // Karma (or a rejected builder) is refused by the runner before any test runs.
+    // Karma / missing Playwright / missing e2e config is refused before any test runs.
     if (project.supported === false) {
-      this.finishTestRun(record, 'unsupported', project.reason ?? 'KARMA_UNSUPPORTED');
+      this.finishTestRun(
+        record,
+        'unsupported',
+        project.reason ?? (framework === 'angular_e2e' ? 'NO_PLAYWRIGHT' : 'KARMA_UNSUPPORTED'),
+      );
       return { run: clone(record.run), results: [] };
     }
     if (this.autoTick) this.startTestsTimer();
@@ -5676,11 +5985,44 @@ export class MockTransport {
     return { items: page, next_cursor: next };
   }
 
+  /**
+   * #17 `tests.screenshot`: returns the failure-moment screenshot of one test
+   * result as a tiny valid PNG data URL. `TEST_SCREENSHOT_NOT_FOUND` when the
+   * result has no saved screenshot; `TEST_RESULT_NOT_FOUND` for unknown ids.
+   */
+  private screenshotTestResult(p: TestsScreenshotParams): TestScreenshotResult {
+    this.requireConsent();
+    const resultId = typeof p.test_result_id === 'string' ? p.test_result_id.trim() : '';
+    if (resultId === '') {
+      throw mockError('INVALID_PARAMS', 'test_result_id is required', { field: 'test_result_id' });
+    }
+    const located = this.findTestResult(resultId);
+    if (!located) {
+      throw mockError('TEST_RESULT_NOT_FOUND', `No test result with id ${resultId}`, {
+        test_result_id: resultId,
+      });
+    }
+    if (!located.result.screenshot_path) {
+      throw mockError('TEST_SCREENSHOT_NOT_FOUND', 'No screenshot was saved for this test result.', {
+        test_result_id: resultId,
+      });
+    }
+    return {
+      test_result_id: resultId,
+      mime: MOCK_SCREENSHOT_MIME,
+      data_url: MOCK_SCREENSHOT_DATA_URL,
+      bytes: MOCK_SCREENSHOT_BYTES,
+    };
+  }
+
   private listTestRuns(p: TestsHistoryParams): TestHistoryResult {
     this.requireConsent();
     const ws = this.activeWorkspace();
     if (!ws) return { items: [] };
-    const framework = p.framework === 'dotnet' || p.framework === 'angular' ? p.framework : null;
+    const framework =
+      p.framework === 'dotnet' || p.framework === 'angular' || p.framework === 'angular_e2e'
+        ? p.framework
+        : null;
     const limit =
       typeof p.limit === 'number' && Number.isFinite(p.limit)
         ? Math.min(100, Math.max(1, Math.trunc(p.limit)))

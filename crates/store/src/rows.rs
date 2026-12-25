@@ -1205,7 +1205,7 @@ pub struct TestRunRow {
     pub id: String,
     pub session_id: String,
     pub workspace_id: String,
-    /// `dotnet` | `angular`
+    /// `dotnet` | `angular` | `angular_e2e`
     pub framework: String,
     pub target: Option<String>,
     pub filter: Option<String>,

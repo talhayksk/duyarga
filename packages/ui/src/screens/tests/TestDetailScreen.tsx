@@ -1,14 +1,15 @@
 /**
- * E-33 — Başarısız test ayrıntısı (UX F6d / E-33, backlog #13/#15, AI'sız).
+ * E-33 — Başarısız test ayrıntısı (UX F6d / E-33, backlog #13/#15/#17).
  *
  * Deep-linkable view (`/tests/runs/:runId?test=<test_key>`). Shows the test
  * name, status (geçti / kaldı / atlandı) and duration; for failed tests the
  * failure message, location (file:line), collapsible stack trace, Angular
- * remaining steps, output excerpt and the saved screenshot path (text only —
- * no asset protocol / image embedding in this round). No AI action button:
- * without a key the "AI anahtarı bağla" invite links to Settings → AI; whether
- * or not a key is connected, explanation/fix is not implemented yet (#16) and
- * the honest "AI ile açıklama ve düzeltme yakında" note is shown.
+ * remaining steps (numbered list), output excerpt and the failure-moment
+ * screenshot (#17: image loaded via `tests.screenshot` as a data URL inside a
+ * titled figure with loading/error states; the saved path line stays). AI
+ * explanation/fix (#16) stays .NET-only: other frameworks show the honest
+ * "yalnız .NET testleri" note; without a key the "AI anahtarı bağla" invite
+ * links to Settings → AI.
  */
 import { useState, type ReactNode } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
@@ -77,6 +78,7 @@ import { ScreenTitle } from '../../components/ScreenTitle';
 import { AiContextDialog } from '../security/AiContextDialog';
 import { TestFixDialog } from './TestFixDialog';
 import { TestFixOutcomeDialog } from './TestFixOutcomeDialog';
+import { TestScreenshotFigure } from './TestScreenshotFigure';
 import { useTestAiFlow } from './useTestAiFlow';
 import styles from '../screens.module.css';
 
@@ -400,6 +402,7 @@ export function TestDetailScreen({ shell }: { shell: ShellData }) {
             {selected.screenshotPath ? (
               <div className={styles.testDetailBlock}>
                 <h3 className={styles.subTitle}>{TEST_DETAIL_SCREENSHOT_LABEL}</h3>
+                <TestScreenshotFigure resultId={selected.id} testName={selected.name} />
                 <p data-testid="test-screenshot-note">
                   {testScreenshotSavedLine(selected.screenshotPath)}
                 </p>

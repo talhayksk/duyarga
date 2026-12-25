@@ -10,7 +10,7 @@
 import { create } from 'zustand';
 import type { QueryClient } from '@tanstack/react-query';
 import type { IpcClient } from '../ipc/client';
-import type { TestGenerateSelection, TestRun } from '../ipc/contract';
+import type { TestGenerationTarget, TestGenerateSelection, TestRun } from '../ipc/contract';
 import {
   errorCode,
   errorMessage,
@@ -49,6 +49,8 @@ export type TestGenContextPhase = 'approval' | 'waiting' | 'error';
 
 export interface TestGenState {
   step: TestGenStep;
+  /** Generation target of the open flow (`dotnet` E-31 or `angular_e2e` E-31 Angular, #17). */
+  target: TestGenerationTarget;
   selection: TestGenerateSelection | null;
   aiCall: AiCallView | null;
   contextPhase: TestGenContextPhase;
@@ -68,6 +70,7 @@ export interface TestGenState {
 
 export const INITIAL_TEST_GEN_STATE: TestGenState = {
   step: 'idle',
+  target: 'dotnet',
   selection: null,
   aiCall: null,
   contextPhase: 'approval',
@@ -106,14 +109,18 @@ async function invalidateTestQueries(queryClient: QueryClient): Promise<void> {
   await Promise.all([
     queryClient.invalidateQueries({ queryKey: ['tests-history'] }),
     queryClient.invalidateQueries({ queryKey: ['test-run'] }),
+    queryClient.invalidateQueries({ queryKey: ['tests-discovery'] }),
     queryClient.invalidateQueries({ queryKey: ['report-preview'] }),
   ]);
 }
 
-/** E-30 [Test üret] (AI connected): opens the E-31 form. */
-export function openTestGenForm(): void {
+/**
+ * E-30 [Test üret] (AI connected): opens the E-31 form for the target
+ * (`dotnet` .NET form or `angular_e2e` Angular e2e form, #17).
+ */
+export function openTestGenForm(target: TestGenerationTarget = 'dotnet'): void {
   resetTestGenStore();
-  patch({ step: 'form' });
+  patch({ step: 'form', target });
 }
 
 export function closeTestGenForm(): void {
@@ -121,13 +128,16 @@ export function closeTestGenForm(): void {
 }
 
 function payloadFromGenerated(generated: GeneratedTestView): TestWritePayloadView {
+  const e2e = generated.target === 'angular_e2e';
   return {
     kind: 'test_write',
     generatedTestId: generated.id,
     target: generated.target,
     sessionId: generated.sessionId,
-    testEnvUrl: generated.selection.test_env_url ?? null,
-    testProject: generated.selection.project ?? '',
+    testEnvUrl:
+      generated.selection.test_env_url ?? generated.selection.base_url ?? null,
+    testProject:
+      generated.selection.project ?? (e2e ? 'playwright.config.ts' : ''),
     files: generated.files,
     runAfterApproval: true,
     testExpectationChanged: generated.testExpectationChanged,
@@ -138,17 +148,18 @@ function payloadFromGenerated(generated: GeneratedTestView): TestWritePayloadVie
   };
 }
 
-/** E-31 [Test üret]: `tests.generate.prepare({target:'dotnet', selection})` → E-13. */
+/** E-31 [Test üret]: `tests.generate.prepare({target, selection})` → E-13 (dotnet or angular_e2e, #17). */
 export async function submitTestGen(
   client: IpcClient,
   queryClient: QueryClient,
   selection: TestGenerateSelection,
+  target: TestGenerationTarget = 'dotnet',
 ): Promise<void> {
   resetTestGenStore();
   const generation = genGeneration;
-  patch({ step: 'preparing', selection });
+  patch({ step: 'preparing', target, selection });
   try {
-    const raw = await client.request('tests.generate.prepare', { target: 'dotnet', selection });
+    const raw = await client.request('tests.generate.prepare', { target, selection });
     const call = toAiCallView(raw);
     if (generation !== genGeneration) {
       if (call) {
@@ -367,15 +378,16 @@ async function refreshAfterContextChange(
   });
 }
 
-/** E-32 [Onayla, yaz ve çalıştır]: `approvals.decide approve` → generated run id. */
+/** E-32 [Onayla, yaz ve çalıştır]: `approvals.decide approve` → generated run id (+ its target). */
 export async function approveTestWrite(
   client: IpcClient,
   queryClient: QueryClient,
   confirmations?: Record<string, boolean>,
-): Promise<{ runId: string | null }> {
+): Promise<{ runId: string | null; target: TestGenerationTarget }> {
   const state = useTestGenStore.getState();
   const approvalId = state.approvalId;
-  if (!approvalId || state.step !== 'approval' || state.writing) return { runId: null };
+  const target = state.target;
+  if (!approvalId || state.step !== 'approval' || state.writing) return { runId: null, target };
   patch({ writing: true, writeError: null });
   try {
     const result = await client.request('approvals.decide', {
@@ -396,7 +408,7 @@ export async function approveTestWrite(
       }
     }
     resetTestGenStore();
-    return { runId };
+    return { runId, target };
   } catch (error) {
     const code = errorCode(error);
     if (code === 'TARGET_FILE_CHANGED') {
@@ -405,7 +417,7 @@ export async function approveTestWrite(
         approvalId: null,
         targetChangedMessage: TEST_WRITE_TARGET_CHANGED,
       });
-      return { runId: null };
+      return { runId: null, target };
     }
     if (code === 'APPROVAL_CONTEXT_CHANGED') {
       patch({ writing: false });
@@ -413,15 +425,15 @@ export async function approveTestWrite(
       if (generatedTestId) {
         await refreshAfterContextChange(client, queryClient, generatedTestId);
       }
-      return { runId: null };
+      return { runId: null, target };
     }
     if (code === 'APPROVAL_ALREADY_DECIDED') {
       resetTestGenStore();
       await invalidateTestQueries(queryClient);
-      return { runId: null };
+      return { runId: null, target };
     }
     patch({ writing: false, writeError: errorMessage(error) });
-    return { runId: null };
+    return { runId: null, target };
   }
 }
 
@@ -448,12 +460,12 @@ export async function requestNewGeneration(
   client: IpcClient,
   queryClient: QueryClient,
 ): Promise<void> {
-  const selection = useTestGenStore.getState().selection;
+  const { selection, target } = useTestGenStore.getState();
   if (!selection) {
     resetTestGenStore();
     return;
   }
-  await submitTestGen(client, queryClient, selection);
+  await submitTestGen(client, queryClient, selection, target);
 }
 
 /** `evt.ai.updated` for the generation call: proposal ready or failed. */
