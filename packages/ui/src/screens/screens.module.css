@@ -2666,3 +2666,355 @@
     padding-left: var(--space-4);
   }
 }
+
+/* ---------- #21/#22/#23 Git/CI (E-35..E-40) ---------- */
+.gitHeader {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--space-3);
+  min-width: 0;
+}
+
+.gitAutoSelect {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  max-width: 34rem;
+  min-width: 0;
+}
+
+.gitSectionHead {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.gitBranchRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1) var(--space-2);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.gitChip {
+  display: inline-flex;
+  align-items: center;
+  min-height: 1.75rem;
+  padding: 0 var(--space-2);
+  border: 1px solid var(--color-border);
+  border-radius: 999px;
+  background: var(--color-paper);
+  font-size: var(--text-xs);
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.gitChipWarn {
+  border-width: 2px;
+  border-color: var(--color-ink);
+}
+
+.gitProtectedTag {
+  border-style: dashed;
+  border-width: 2px;
+}
+
+.gitTag {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 var(--space-2);
+  border: 1px solid var(--color-hairline);
+  border-radius: var(--radius-sm, 4px);
+  background: var(--color-white);
+  font-size: var(--text-xs);
+  white-space: nowrap;
+}
+
+.gitFileList {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  min-width: 0;
+}
+
+.gitFileRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1) var(--space-2);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.gitFileRow .inlineCode {
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  max-width: 100%;
+}
+
+.gitMessage {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  min-width: 0;
+}
+
+.gitParamList {
+  margin: 0;
+  display: grid;
+  gap: var(--space-1);
+  min-width: 0;
+}
+
+.gitParamRow {
+  display: grid;
+  grid-template-columns: minmax(8rem, max-content) 1fr;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.gitParamRow dt {
+  font-weight: 600;
+  color: var(--color-text-secondary);
+  font-size: var(--text-sm);
+}
+
+.gitParamRow dd {
+  margin: 0;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.gitDisclaimer {
+  border-left: 4px solid var(--color-ink);
+  padding: var(--space-2) var(--space-3);
+  background: var(--color-white);
+  border-radius: var(--radius-sm, 4px);
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.gitSteps {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  min-width: 0;
+}
+
+.gitStep {
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  padding: var(--space-3);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  min-width: 0;
+  background: var(--color-white);
+}
+
+.gitStepHead {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1) var(--space-2);
+  min-width: 0;
+}
+
+.gitStepTitle {
+  font-weight: 600;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  min-width: 0;
+}
+
+.gitStepActions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+.gitErrorText {
+  color: var(--color-ink);
+  font-weight: 600;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.gitTextarea {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.gitMonoInput {
+  font-family: var(--font-mono, 'JetBrains Mono', Consolas, 'Courier New', monospace);
+}
+
+.gitDeviceCodeRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.gitDeviceCodeInput {
+  flex: 1 1 12rem;
+  min-width: 0;
+  max-width: 100%;
+  font-family: var(--font-mono, 'JetBrains Mono', Consolas, 'Courier New', monospace);
+  font-size: var(--text-lg, 1.125rem);
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  min-height: var(--target-min);
+  text-align: center;
+}
+
+.gitExternalLink {
+  display: inline-flex;
+  align-items: center;
+  min-height: var(--target-min);
+  color: var(--color-ink);
+  font-weight: 600;
+  text-decoration: underline;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  max-width: 100%;
+}
+
+.gitExternalLink:focus-visible {
+  outline: 2px solid var(--color-amber-700, #b45309);
+  outline-offset: 2px;
+}
+
+.gitCiDetails {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.gitCheckList {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  min-width: 0;
+}
+
+.gitCheckRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1) var(--space-2);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.gitPrList {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.gitPrRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  border: 1px solid var(--color-hairline);
+  border-radius: var(--radius-md);
+  padding: var(--space-2) var(--space-3);
+  min-width: 0;
+}
+
+.gitPrMain {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  min-width: 0;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.gitFieldset {
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  padding: var(--space-2) var(--space-3);
+  margin: 0;
+  min-width: 0;
+}
+
+.gitCheckLabel {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  min-width: 0;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+@media (max-width: 479px) {
+  .gitHeader {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .gitAutoSelect {
+    max-width: 100%;
+  }
+
+  .gitParamRow {
+    grid-template-columns: 1fr;
+    gap: 0;
+  }
+
+  .gitSectionHead,
+  .gitBranchRow,
+  .gitFileRow,
+  .gitParamRow dd,
+  .gitStep,
+  .gitStepHead,
+  .gitStepTitle,
+  .gitPrRow,
+  .gitPrMain,
+  .gitDisclaimer,
+  .gitDeviceCodeRow,
+  .gitDeviceCodeInput,
+  .gitCheckRow {
+    max-width: 100%;
+    min-width: 0;
+    overflow-wrap: anywhere;
+    word-break: break-word;
+  }
+
+  .gitStepActions > *,
+  .gitDeviceCodeRow > * {
+    flex: 0 0 auto;
+    max-width: 100%;
+  }
+
+  .gitDeviceCodeInput {
+    width: 100%;
+  }
+}

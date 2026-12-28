@@ -93,9 +93,15 @@ pub const MIGRATIONS: &[Migration] = &[
         sql: include_str!("../migrations/0011_packages_updates.sql"),
         foreign_keys_off: true,
     },
+    Migration {
+        version: 12,
+        name: "git_ci_autoplan",
+        sql: include_str!("../migrations/0012_git_ci_autoplan.sql"),
+        foreign_keys_off: true,
+    },
 ];
 
-pub const LATEST_SCHEMA_VERSION: u32 = 11;
+pub const LATEST_SCHEMA_VERSION: u32 = 12;
 pub const BACKUP_KEEP: usize = 2;
 
 pub fn latest_version(migrations: &[Migration]) -> u32 {

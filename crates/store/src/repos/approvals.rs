@@ -290,3 +290,47 @@ pub fn mark_failed(
     )?;
     Ok(changed == 1)
 }
+
+/// `pending -> invalidated` for every pending approval of a subject (e.g. an
+/// auto-plan step whose params changed or whose plan was closed/rejected).
+pub fn invalidate_pending_for_subject(
+    conn: &Connection,
+    subject_type: &str,
+    subject_id: &str,
+    now: &str,
+    reason: &str,
+) -> Result<u64, StoreError> {
+    let changed = conn.execute(
+        "UPDATE approvals SET status = 'invalidated', decided_at = ?3, invalidated_reason = ?4
+         WHERE subject_type = ?1 AND subject_id = ?2 AND status = 'pending'",
+        params![subject_type, subject_id, now, reason],
+    )?;
+    Ok(changed as u64)
+}
+
+/// Stores the executed result JSON on an already decided approval (git actions
+/// write the action DTO after the action row exists, #21/#22).
+pub fn set_result_json(conn: &Connection, id: &str, result_json: &str) -> Result<u64, StoreError> {
+    let changed = conn.execute(
+        "UPDATE approvals SET result_json = ?2 WHERE id = ?1",
+        params![id, result_json],
+    )?;
+    Ok(changed as u64)
+}
+
+/// `pending -> failed` / `approved -> failed` (a blocked git action consumes
+/// the pending approval as failed with the block reason, #21/#22).
+pub fn mark_failed_from_pending(
+    conn: &Connection,
+    id: &str,
+    now: &str,
+    reason: &str,
+    result_json: &str,
+) -> Result<bool, StoreError> {
+    let changed = conn.execute(
+        "UPDATE approvals SET status = 'failed', executed_at = ?2, invalidated_reason = ?3, result_json = ?4
+         WHERE id = ?1 AND status IN ('pending','approved')",
+        params![id, now, reason, result_json],
+    )?;
+    Ok(changed == 1)
+}

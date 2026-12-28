@@ -18,6 +18,9 @@ import type {
   FileCounts,
   FindingDetail,
   FixDetail,
+  GitChange,
+  GitDiffSummary,
+  GitRemote,
   KbStatus,
   LocalEndpointInfo,
   ModulesAvailability,
@@ -2767,4 +2770,169 @@ export function buildPackageFixProposal(args: {
     fileBefore: SIPAIRS_SERVICE_UPDATE_BEFORE,
     fileAfter: SIPAIRS_SERVICE_UPDATE_AFTER,
   };
+}
+
+/* ------------------------------------------------------------------ */
+/* Round 11 (#21/#22/#23): git / GitHub / CI fixtures                   */
+/* ------------------------------------------------------------------ */
+
+/**
+ * Deterministic workspace git states for the mock (#21).
+ *  - github_changes (default): GitHub remote, feature branch, 3 modified files
+ *  - on_main: GitHub remote on the protected default branch (`main`)
+ *  - clean: GitHub remote, feature branch, no uncommitted changes
+ *  - no_repo: folder is not a git repository
+ *  - other_remote: GitLab remote (v1.0 supports GitHub only)
+ *  - no_remote: repository without any remote
+ */
+export type MockGitPreset =
+  | 'github_changes'
+  | 'on_main'
+  | 'clean'
+  | 'no_repo'
+  | 'other_remote'
+  | 'no_remote';
+
+export interface MockGitWorkspaceState {
+  isRepo: boolean;
+  remote: GitRemote;
+  branch: string | null;
+  defaultBranch: string | null;
+  isProtected: boolean;
+  changes: GitChange[];
+  diffSummary: GitDiffSummary | null;
+  suggestedMessage: string | null;
+  lastCommitSha: string | null;
+  lastCommitSubject: string | null;
+  pushed: boolean;
+  pushedCommitSha: string | null;
+  committedFiles: string[];
+}
+
+export const MOCK_GIT_REMOTE_GITHUB: GitRemote = {
+  name: 'origin',
+  url_sanitized: 'https://github.com/anadolulojistik/siparis-yonetimi.git',
+  kind: 'github',
+  owner: 'anadolulojistik',
+  repo: 'siparis-yonetimi',
+  host: 'github.com',
+};
+
+export const MOCK_GIT_REMOTE_GITLAB: GitRemote = {
+  name: 'origin',
+  url_sanitized: 'https://gitlab.com/anadolulojistik/siparis-yonetimi.git',
+  kind: 'other',
+  owner: 'anadolulojistik',
+  repo: 'siparis-yonetimi',
+  host: 'gitlab.com',
+};
+
+export const MOCK_GIT_BRANCH = 'duzeltme/CWE-502-order-import';
+export const MOCK_GIT_DEFAULT_BRANCH = 'main';
+export const MOCK_GIT_SUGGESTED_BRANCH = 'duzeltme/cwe-502-siparis-json-ice-aktarma';
+export const MOCK_GIT_SUGGESTED_MESSAGE =
+  "fix(guvenlik): BinaryFormatter deserialization'ı kaldır (CWE-502)";
+export const MOCK_GIT_FILES = [
+  'src/Siparis.Api/Services/OrderImportService.cs',
+  'src/Siparis.Api/Siparis.Api.csproj',
+  'src/Siparis.Web/package.json',
+] as const;
+export const MOCK_GIT_EVIDENCE_SUMMARY = '6 bulgu, 2 doğrulandı, 1 açık';
+export const MOCK_PR_BODY = 'Bu PR, onaylı güvenlik düzeltmesini içerir.';
+
+export const MOCK_GIT_CHANGES: GitChange[] = [
+  { path: MOCK_GIT_FILES[0], status: 'modified', added: 12, removed: 4 },
+  { path: MOCK_GIT_FILES[1], status: 'modified', added: 1, removed: 1 },
+  { path: MOCK_GIT_FILES[2], status: 'modified', added: 1, removed: 1 },
+];
+
+export const MOCK_GIT_DIFF_SUMMARY: GitDiffSummary = {
+  files_changed: 3,
+  added: 14,
+  removed: 6,
+};
+
+export function mockGitChangesSummary(changes: readonly GitChange[]): GitDiffSummary {
+  let added = 0;
+  let removed = 0;
+  for (const change of changes) {
+    added += change.added ?? 0;
+    removed += change.removed ?? 0;
+  }
+  return { files_changed: changes.length, added, removed };
+}
+
+export function buildMockGitState(preset: MockGitPreset): MockGitWorkspaceState {
+  const base: MockGitWorkspaceState = {
+    isRepo: true,
+    remote: { kind: 'none' },
+    branch: null,
+    defaultBranch: null,
+    isProtected: false,
+    changes: [],
+    diffSummary: null,
+    suggestedMessage: null,
+    lastCommitSha: null,
+    lastCommitSubject: null,
+    pushed: false,
+    pushedCommitSha: null,
+    committedFiles: [],
+  };
+  switch (preset) {
+    case 'no_repo':
+      return { ...base, isRepo: false };
+    case 'other_remote':
+      return {
+        ...base,
+        remote: { ...MOCK_GIT_REMOTE_GITLAB },
+        branch: MOCK_GIT_DEFAULT_BRANCH,
+        defaultBranch: MOCK_GIT_DEFAULT_BRANCH,
+        isProtected: true,
+        changes: [{ path: MOCK_GIT_FILES[0], status: 'modified', added: 3, removed: 1 }],
+        diffSummary: { files_changed: 1, added: 3, removed: 1 },
+        suggestedMessage: MOCK_GIT_SUGGESTED_MESSAGE,
+      };
+    case 'no_remote':
+      return {
+        ...base,
+        branch: MOCK_GIT_BRANCH,
+        changes: [
+          { path: MOCK_GIT_FILES[0], status: 'modified', added: 12, removed: 4 },
+          { path: MOCK_GIT_FILES[1], status: 'modified', added: 1, removed: 1 },
+        ],
+        diffSummary: { files_changed: 2, added: 13, removed: 5 },
+        suggestedMessage: MOCK_GIT_SUGGESTED_MESSAGE,
+      };
+    case 'clean':
+      return {
+        ...base,
+        remote: { ...MOCK_GIT_REMOTE_GITHUB },
+        branch: MOCK_GIT_BRANCH,
+        defaultBranch: MOCK_GIT_DEFAULT_BRANCH,
+        changes: [],
+        diffSummary: { files_changed: 0, added: 0, removed: 0 },
+      };
+    case 'on_main':
+      return {
+        ...base,
+        remote: { ...MOCK_GIT_REMOTE_GITHUB },
+        branch: MOCK_GIT_DEFAULT_BRANCH,
+        defaultBranch: MOCK_GIT_DEFAULT_BRANCH,
+        isProtected: true,
+        changes: MOCK_GIT_CHANGES.map((change) => ({ ...change })),
+        diffSummary: { ...MOCK_GIT_DIFF_SUMMARY },
+        suggestedMessage: MOCK_GIT_SUGGESTED_MESSAGE,
+      };
+    case 'github_changes':
+    default:
+      return {
+        ...base,
+        remote: { ...MOCK_GIT_REMOTE_GITHUB },
+        branch: MOCK_GIT_BRANCH,
+        defaultBranch: MOCK_GIT_DEFAULT_BRANCH,
+        changes: MOCK_GIT_CHANGES.map((change) => ({ ...change })),
+        diffSummary: { ...MOCK_GIT_DIFF_SUMMARY },
+        suggestedMessage: MOCK_GIT_SUGGESTED_MESSAGE,
+      };
+  }
 }

@@ -1786,3 +1786,265 @@ pub struct NewUpdateRow<'a> {
     pub items_json: &'a str,
     pub created_at: &'a str,
 }
+
+// ---------------------------------------------------------------------------
+// git_actions / pr_records / ci_polls / auto_plans / auto_plan_steps (#21/#22/#23)
+// ---------------------------------------------------------------------------
+
+pub const GIT_ACTION_COLUMNS: &str = "id, session_id, approval_id, kind, status, files_json, branch, remote, \
+remote_url, commit_sha, pr_number, pr_url, output_summary, error_code, error_message, started_at, finished_at";
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct GitActionRow {
+    pub id: String,
+    pub session_id: String,
+    pub approval_id: Option<String>,
+    pub kind: String,
+    pub status: String,
+    pub files_json: Option<String>,
+    pub branch: Option<String>,
+    pub remote: Option<String>,
+    pub remote_url: Option<String>,
+    pub commit_sha: Option<String>,
+    pub pr_number: Option<i64>,
+    pub pr_url: Option<String>,
+    pub output_summary: Option<String>,
+    pub error_code: Option<String>,
+    pub error_message: Option<String>,
+    pub started_at: String,
+    pub finished_at: Option<String>,
+}
+
+impl GitActionRow {
+    pub fn from_row(row: &Row<'_>) -> rusqlite::Result<Self> {
+        Ok(Self {
+            id: row.get("id")?,
+            session_id: row.get("session_id")?,
+            approval_id: row.get("approval_id")?,
+            kind: row.get("kind")?,
+            status: row.get("status")?,
+            files_json: row.get("files_json")?,
+            branch: row.get("branch")?,
+            remote: row.get("remote")?,
+            remote_url: row.get("remote_url")?,
+            commit_sha: row.get("commit_sha")?,
+            pr_number: row.get("pr_number")?,
+            pr_url: row.get("pr_url")?,
+            output_summary: row.get("output_summary")?,
+            error_code: row.get("error_code")?,
+            error_message: row.get("error_message")?,
+            started_at: row.get("started_at")?,
+            finished_at: row.get("finished_at")?,
+        })
+    }
+}
+
+pub struct NewGitActionRow<'a> {
+    pub id: &'a str,
+    pub session_id: &'a str,
+    pub approval_id: Option<&'a str>,
+    pub kind: &'a str,
+    pub status: &'a str,
+    pub files_json: Option<&'a str>,
+    pub branch: Option<&'a str>,
+    pub remote: Option<&'a str>,
+    pub remote_url: Option<&'a str>,
+    pub commit_sha: Option<&'a str>,
+    pub pr_number: Option<i64>,
+    pub pr_url: Option<&'a str>,
+    pub output_summary: Option<&'a str>,
+    pub error_code: Option<&'a str>,
+    pub error_message: Option<&'a str>,
+    pub started_at: &'a str,
+    pub finished_at: Option<&'a str>,
+}
+
+pub const PR_RECORD_COLUMNS: &str = "id, session_id, workspace_id, git_action_id, number, url, title, \
+head_branch, base_branch, repo_owner, repo_name, remote_name, head_sha, state, last_ci_status, last_ci_checked_at, last_ci_summary_json";
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct PrRecordRow {
+    pub id: String,
+    pub session_id: String,
+    pub workspace_id: String,
+    pub git_action_id: Option<String>,
+    pub number: i64,
+    pub url: String,
+    pub title: String,
+    pub head_branch: String,
+    pub base_branch: String,
+    pub repo_owner: Option<String>,
+    pub repo_name: Option<String>,
+    pub remote_name: Option<String>,
+    pub head_sha: Option<String>,
+    pub state: String,
+    pub last_ci_status: String,
+    pub last_ci_checked_at: Option<String>,
+    pub last_ci_summary_json: Option<String>,
+}
+
+impl PrRecordRow {
+    pub fn from_row(row: &Row<'_>) -> rusqlite::Result<Self> {
+        Ok(Self {
+            id: row.get("id")?,
+            session_id: row.get("session_id")?,
+            workspace_id: row.get("workspace_id")?,
+            git_action_id: row.get("git_action_id")?,
+            number: row.get("number")?,
+            url: row.get("url")?,
+            title: row.get("title")?,
+            head_branch: row.get("head_branch")?,
+            base_branch: row.get("base_branch")?,
+            repo_owner: row.get("repo_owner")?,
+            repo_name: row.get("repo_name")?,
+            remote_name: row.get("remote_name")?,
+            head_sha: row.get("head_sha")?,
+            state: row.get("state")?,
+            last_ci_status: row.get("last_ci_status")?,
+            last_ci_checked_at: row.get("last_ci_checked_at")?,
+            last_ci_summary_json: row.get("last_ci_summary_json")?,
+        })
+    }
+}
+
+pub struct NewPrRecordRow<'a> {
+    pub id: &'a str,
+    pub session_id: &'a str,
+    pub workspace_id: &'a str,
+    pub git_action_id: Option<&'a str>,
+    pub number: i64,
+    pub url: &'a str,
+    pub title: &'a str,
+    pub head_branch: &'a str,
+    pub base_branch: &'a str,
+    pub repo_owner: Option<&'a str>,
+    pub repo_name: Option<&'a str>,
+    pub remote_name: Option<&'a str>,
+    pub head_sha: Option<&'a str>,
+    pub state: &'a str,
+    pub last_ci_status: &'a str,
+}
+
+pub const CI_POLL_COLUMNS: &str = "id, pr_id, polled_at, overall, failed_step_name, failed_step_url, \
+failed_step_summary, checks_json, error";
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct CiPollRow {
+    pub id: String,
+    pub pr_id: String,
+    pub polled_at: String,
+    pub overall: String,
+    pub failed_step_name: Option<String>,
+    pub failed_step_url: Option<String>,
+    pub failed_step_summary: Option<String>,
+    pub checks_json: Option<String>,
+    pub error: Option<String>,
+}
+
+impl CiPollRow {
+    pub fn from_row(row: &Row<'_>) -> rusqlite::Result<Self> {
+        Ok(Self {
+            id: row.get("id")?,
+            pr_id: row.get("pr_id")?,
+            polled_at: row.get("polled_at")?,
+            overall: row.get("overall")?,
+            failed_step_name: row.get("failed_step_name")?,
+            failed_step_url: row.get("failed_step_url")?,
+            failed_step_summary: row.get("failed_step_summary")?,
+            checks_json: row.get("checks_json")?,
+            error: row.get("error")?,
+        })
+    }
+}
+
+pub struct NewCiPollRow<'a> {
+    pub id: &'a str,
+    pub pr_id: &'a str,
+    pub polled_at: &'a str,
+    pub overall: &'a str,
+    pub failed_step_name: Option<&'a str>,
+    pub failed_step_url: Option<&'a str>,
+    pub failed_step_summary: Option<&'a str>,
+    pub checks_json: Option<&'a str>,
+    pub error: Option<&'a str>,
+}
+
+pub const AUTO_PLAN_COLUMNS: &str = "id, session_id, state, base_head_sha, created_at, closed_at, close_reason";
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct AutoPlanRow {
+    pub id: String,
+    pub session_id: String,
+    pub state: String,
+    pub base_head_sha: String,
+    pub created_at: String,
+    pub closed_at: Option<String>,
+    pub close_reason: Option<String>,
+}
+
+impl AutoPlanRow {
+    pub fn from_row(row: &Row<'_>) -> rusqlite::Result<Self> {
+        Ok(Self {
+            id: row.get("id")?,
+            session_id: row.get("session_id")?,
+            state: row.get("state")?,
+            base_head_sha: row.get("base_head_sha")?,
+            created_at: row.get("created_at")?,
+            closed_at: row.get("closed_at")?,
+            close_reason: row.get("close_reason")?,
+        })
+    }
+}
+
+pub struct NewAutoPlanRow<'a> {
+    pub id: &'a str,
+    pub session_id: &'a str,
+    pub state: &'a str,
+    pub base_head_sha: &'a str,
+    pub created_at: &'a str,
+}
+
+pub const AUTO_PLAN_STEP_COLUMNS: &str = "id, plan_id, ord, kind, params_json, params_edited, state, \
+approval_id, git_action_id, error_message, result_summary";
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct AutoPlanStepRow {
+    pub id: String,
+    pub plan_id: String,
+    pub ord: i64,
+    pub kind: String,
+    pub params_json: String,
+    pub params_edited: bool,
+    pub state: String,
+    pub approval_id: Option<String>,
+    pub git_action_id: Option<String>,
+    pub error_message: Option<String>,
+    pub result_summary: Option<String>,
+}
+
+impl AutoPlanStepRow {
+    pub fn from_row(row: &Row<'_>) -> rusqlite::Result<Self> {
+        Ok(Self {
+            id: row.get("id")?,
+            plan_id: row.get("plan_id")?,
+            ord: row.get("ord")?,
+            kind: row.get("kind")?,
+            params_json: row.get("params_json")?,
+            params_edited: row.get::<_, i64>("params_edited")? != 0,
+            state: row.get("state")?,
+            approval_id: row.get("approval_id")?,
+            git_action_id: row.get("git_action_id")?,
+            error_message: row.get("error_message")?,
+            result_summary: row.get("result_summary")?,
+        })
+    }
+}
+
+pub struct NewAutoPlanStepRow<'a> {
+    pub id: &'a str,
+    pub plan_id: &'a str,
+    pub ord: i64,
+    pub kind: &'a str,
+    pub params_json: &'a str,
+    pub state: &'a str,
+}

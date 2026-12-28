@@ -41,7 +41,7 @@ const NAV_ITEMS = [
   { to: '/', label: 'Panel', end: true, enabled: true },
   { to: '/security', label: 'Güvenlik', end: false, enabled: true },
   { to: '/tests', label: 'Testler', end: false, enabled: true },
-  { to: '/git', label: 'Git/CI', end: false, enabled: false },
+  { to: '/git', label: 'Git/CI', end: false, enabled: true },
   { to: '/monitoring', label: 'İzleme', end: false, enabled: false },
   { to: '/reports', label: 'Kanıt Raporu', end: false, enabled: true },
   { to: '/settings/privacy', label: 'Ayarlar', end: false, enabled: true },

@@ -191,6 +191,36 @@ pub enum ErrorCode {
     UpdateRevertConflict,
     /// The AI update-fix analysis needs a verified-failed (`unverified`) update (#20).
     UpdateFixNotApplicable,
+    /// GitHub is not connected (no token in the secret store) (#21/#22/#23).
+    GithubNotConnected,
+    /// GitHub rejected the credential (HTTP 401/403) or the device flow failed.
+    GithubAuthFailed,
+    /// The GitHub App client id is not configured (`DUYARGA_GITHUB_CLIENT_ID`).
+    GithubAppNotConfigured,
+    /// GitHub could not be reached or answered with an unexpected status/body.
+    GithubApiError,
+    /// The target branch is the default branch or is protected (never pushed).
+    GithubProtectedBranch,
+    /// An open pull request already exists for the head branch.
+    GithubPrExists,
+    /// The workspace is not a git repository (toplevel mismatch or no `git`).
+    NotAGitRepo,
+    /// The branch name is empty or fails the safe branch-name rule.
+    GitBranchInvalid,
+    /// `git commit` failed (hooks ran; bounded output attached).
+    GitCommitFailed,
+    /// `git push` failed (bounded output attached).
+    GitPushFailed,
+    /// There is nothing to commit (no changed files / approved list is empty).
+    GitNothingToCommit,
+    /// A git action could not be prepared or executed for another reason.
+    GitActionFailed,
+    /// `autoPlan.generate` was called while `auto_select_enabled` is off.
+    AutoSelectDisabled,
+    /// No auto plan (or auto plan step) with the given id exists.
+    AutoPlanNotFound,
+    /// The action is not valid for the auto plan's or step's current state.
+    AutoPlanInvalidState,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
@@ -339,6 +369,21 @@ impl ErrorCode {
             UpdateInvalidState => "UPDATE_INVALID_STATE",
             UpdateRevertConflict => "UPDATE_REVERT_CONFLICT",
             UpdateFixNotApplicable => "UPDATE_FIX_NOT_APPLICABLE",
+            GithubNotConnected => "GITHUB_NOT_CONNECTED",
+            GithubAuthFailed => "GITHUB_AUTH_FAILED",
+            GithubAppNotConfigured => "GITHUB_APP_NOT_CONFIGURED",
+            GithubApiError => "GITHUB_API_ERROR",
+            GithubProtectedBranch => "GITHUB_PROTECTED_BRANCH",
+            GithubPrExists => "GITHUB_PR_EXISTS",
+            NotAGitRepo => "NOT_A_GIT_REPO",
+            GitBranchInvalid => "GIT_BRANCH_INVALID",
+            GitCommitFailed => "GIT_COMMIT_FAILED",
+            GitPushFailed => "GIT_PUSH_FAILED",
+            GitNothingToCommit => "GIT_NOTHING_TO_COMMIT",
+            GitActionFailed => "GIT_ACTION_FAILED",
+            AutoSelectDisabled => "AUTO_SELECT_DISABLED",
+            AutoPlanNotFound => "AUTO_PLAN_NOT_FOUND",
+            AutoPlanInvalidState => "AUTO_PLAN_INVALID_STATE",
         }
     }
 }

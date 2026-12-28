@@ -12,7 +12,7 @@ export const ACTIVE_STATEMENT_VERSION = 'duyarga-active-terms-v1';
 // Event names emitted by the core on the Tauri event channel `duyarga://event`
 // as { name, payload }; payload types are ScanProgressEvent / ScanUpdatedEvent / FindingsUpdatedEvent / KbUpdatedEvent /
 // AiUpdatedEvent / FixUpdatedEvent / ActiveProgressEvent / ActiveUpdatedEvent / TestsProgressEvent / TestsUpdatedEvent /
-// PackagesUpdatedEvent / PackagesProgressEvent.
+// PackagesUpdatedEvent / PackagesProgressEvent / GitUpdatedEvent / CiUpdatedEvent / AutoPlanUpdatedEvent.
 export const EVENT_NAMES = {
   scanProgress: 'evt.scan.progress',
   scanUpdated: 'evt.scan.updated',
@@ -26,12 +26,14 @@ export const EVENT_NAMES = {
   testsUpdated: 'evt.tests.updated',
   packagesUpdated: 'evt.packages.updated',
   packagesProgress: 'evt.packages.progress',
+  gitUpdated: 'evt.git.updated',
+  ciUpdated: 'evt.ci.updated',
+  autoPlanUpdated: 'evt.autoPlan.updated',
 } as const;
 
 // Tauri command + event channel names used by the desktop shell (crates/app).
 export const TAURI_IPC_COMMAND = 'ipc';
 export const TAURI_EVENT_CHANNEL = 'duyarga://event';
-
 export type { ActiveCheckClass } from './ActiveCheckClass';
 export type { ActiveEvidence } from './ActiveEvidence';
 export type { ActiveProgressEvent } from './ActiveProgressEvent';
@@ -50,8 +52,8 @@ export type { ActiveTarget } from './ActiveTarget';
 export type { ActiveUpdatedEvent } from './ActiveUpdatedEvent';
 export type { AiCallDecision } from './AiCallDecision';
 export type { AiConnectCliParams } from './AiConnectCliParams';
-export type { AiConnectLocalParams } from './AiConnectLocalParams';
 export type { AiConnectionKind } from './AiConnectionKind';
+export type { AiConnectLocalParams } from './AiConnectLocalParams';
 export type { AiContextItem } from './AiContextItem';
 export type { AiDecideParams } from './AiDecideParams';
 export type { AiDecideResult } from './AiDecideResult';
@@ -82,6 +84,23 @@ export type { Authorization } from './Authorization';
 export type { AuthorizationGetParams } from './AuthorizationGetParams';
 export type { AuthorizationGetResult } from './AuthorizationGetResult';
 export type { AuthorizationSaveParams } from './AuthorizationSaveParams';
+export type { AutoPlan } from './AutoPlan';
+export type { AutoPlanEditStepParams } from './AutoPlanEditStepParams';
+export type { AutoPlanGenerateParams } from './AutoPlanGenerateParams';
+export type { AutoPlanIdParams } from './AutoPlanIdParams';
+export type { AutoPlanPrepareStepResult } from './AutoPlanPrepareStepResult';
+export type { AutoPlanState } from './AutoPlanState';
+export type { AutoPlanStep } from './AutoPlanStep';
+export type { AutoPlanStepEditParams } from './AutoPlanStepEditParams';
+export type { AutoPlanStepIdParams } from './AutoPlanStepIdParams';
+export type { AutoPlanStepKind } from './AutoPlanStepKind';
+export type { AutoPlanStepParams } from './AutoPlanStepParams';
+export type { AutoPlanStepState } from './AutoPlanStepState';
+export type { AutoPlanUpdatedEvent } from './AutoPlanUpdatedEvent';
+export type { CiCheck } from './CiCheck';
+export type { CiStatus } from './CiStatus';
+export type { CiSummary } from './CiSummary';
+export type { CiUpdatedEvent } from './CiUpdatedEvent';
 export type { CliAgentId } from './CliAgentId';
 export type { CliAgentInfo } from './CliAgentInfo';
 export type { ComposeUserEditResult } from './ComposeUserEditResult';
@@ -94,6 +113,9 @@ export type { ConsentsListResult } from './ConsentsListResult';
 export type { DecisionRecord } from './DecisionRecord';
 export type { DependencyInfo } from './DependencyInfo';
 export type { DetectionNote } from './DetectionNote';
+export type { DeviceFlowPoll } from './DeviceFlowPoll';
+export type { DeviceFlowStart } from './DeviceFlowStart';
+export type { DeviceFlowState } from './DeviceFlowState';
 export type { DotnetDetection } from './DotnetDetection';
 export type { DSummary } from './DSummary';
 export type { ErrorCode } from './ErrorCode';
@@ -128,6 +150,32 @@ export type { FixUserEditBaseParams } from './FixUserEditBaseParams';
 export type { FixUserFileInput } from './FixUserFileInput';
 export type { GeneratedTest } from './GeneratedTest';
 export type { GeneratedTestFile } from './GeneratedTestFile';
+export type { GitAction } from './GitAction';
+export type { GitActionKind } from './GitActionKind';
+export type { GitActionStatus } from './GitActionStatus';
+export type { GitAuthMethod } from './GitAuthMethod';
+export type { GitAuthSetPatParams } from './GitAuthSetPatParams';
+export type { GitAuthStatus } from './GitAuthStatus';
+export type { GitBranchApprovalPayload } from './GitBranchApprovalPayload';
+export type { GitChange } from './GitChange';
+export type { GitChangeStatus } from './GitChangeStatus';
+export type { GitCommitApprovalPayload } from './GitCommitApprovalPayload';
+export type { GitDiffSummary } from './GitDiffSummary';
+export type { GitPrApprovalPayload } from './GitPrApprovalPayload';
+export type { GitPrepareBranchParams } from './GitPrepareBranchParams';
+export type { GitPrepareCommitParams } from './GitPrepareCommitParams';
+export type { GitPreparePrParams } from './GitPreparePrParams';
+export type { GitPreparePushParams } from './GitPreparePushParams';
+export type { GitPrepareResult } from './GitPrepareResult';
+export type { GitPrRefreshCiParams } from './GitPrRefreshCiParams';
+export type { GitPrsListParams } from './GitPrsListParams';
+export type { GitPrsListResult } from './GitPrsListResult';
+export type { GitPushApprovalPayload } from './GitPushApprovalPayload';
+export type { GitRemote } from './GitRemote';
+export type { GitRemoteKind } from './GitRemoteKind';
+export type { GitStatus } from './GitStatus';
+export type { GitStatusParams } from './GitStatusParams';
+export type { GitUpdatedEvent } from './GitUpdatedEvent';
 export type { InventoryGetResult } from './InventoryGetResult';
 export type { InventoryItem } from './InventoryItem';
 export type { InventoryLatestResult } from './InventoryLatestResult';
@@ -139,8 +187,8 @@ export type { KbHistoryResult } from './KbHistoryResult';
 export type { KbStatus } from './KbStatus';
 export type { KbUpdatedEvent } from './KbUpdatedEvent';
 export type { KbUpdateResult } from './KbUpdateResult';
-export type { Location } from './Location';
 export type { LocalEndpointInfo } from './LocalEndpointInfo';
+export type { Location } from './Location';
 export type { ModuleCard } from './ModuleCard';
 export type { ModulesAvailability } from './ModulesAvailability';
 export type { ModuleStatus } from './ModuleStatus';
@@ -169,6 +217,7 @@ export type { PackageUpdatePrepareResult } from './PackageUpdatePrepareResult';
 export type { PackageUpdateRequestItem } from './PackageUpdateRequestItem';
 export type { PackageUpdateStep } from './PackageUpdateStep';
 export type { PackageUpdateTestSummary } from './PackageUpdateTestSummary';
+export type { PullRequestRecord } from './PullRequestRecord';
 export type { ReportContent } from './ReportContent';
 export type { ReportExportResult } from './ReportExportResult';
 export type { ReportField } from './ReportField';
@@ -198,8 +247,8 @@ export type { ScanStep } from './ScanStep';
 export type { ScanSummary } from './ScanSummary';
 export type { ScanTrigger } from './ScanTrigger';
 export type { ScanUpdatedEvent } from './ScanUpdatedEvent';
-export type { SessionStatus } from './SessionStatus';
 export type { SdkGuidance } from './SdkGuidance';
+export type { SessionStatus } from './SessionStatus';
 export type { SettingsGetParams } from './SettingsGetParams';
 export type { SettingsGetResult } from './SettingsGetResult';
 export type { SettingsSetManyParams } from './SettingsSetManyParams';

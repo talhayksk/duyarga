@@ -17,6 +17,7 @@ import {
   errorMessage,
   fetchAllFindings,
   toFixProposalView,
+  toGitPrsView,
   toKbHistoryView,
   toKbUpdateOutcome,
   toPackageInventoryView,
@@ -27,6 +28,7 @@ import {
   toTestRunDetailView,
   toTestScreenshotView,
   type FixProposalView,
+  type GitPrView,
   type KbUpdateOutcome,
   type KbUpdateRunView,
   type PackageInventoryView,
@@ -41,11 +43,14 @@ import type {
   ActiveRunDetail,
   ActiveRunListResult,
   AuthorizationGetResult,
+  AutoPlan,
   Consent,
   ConsentsListResult,
   FindingDetail,
   FindingsCounts,
   FindingListItem,
+  GitAuthStatus,
+  GitStatus,
   KbStatus,
   ScanStartResult,
   ScanSummary,
@@ -441,5 +446,55 @@ export function usePackageUpdateFix(
       if (!fix) return PACKAGE_UPDATE_POLL_MS;
       return fix.state === 'applied' && fix.rescanOutcome === null ? PACKAGE_UPDATE_POLL_MS : false;
     },
+  });
+}
+
+/* ------------------------------------------------------------------ */
+/* Round 11 (#21/#22/#23): Git/CI + auto select plan                  */
+/* ------------------------------------------------------------------ */
+
+/** E-39 CI poll period while the plan's `ci_watch` step is running (#23). */
+export const AUTO_PLAN_CI_POLL_MS = 15_000;
+
+/** `git.status` — read-only git snapshot of the active workspace (E-35). */
+export function useGitStatus(workspaceId: string | null): UseQueryResult<GitStatus> {
+  const { client } = useIpc();
+  return useQuery({
+    queryKey: ['git-status', workspaceId],
+    queryFn: () => client.request('git.status', { workspace_id: workspaceId ?? '' }),
+    enabled: workspaceId !== null && workspaceId !== '',
+    // E-35: manual [Yenile], evt.git.updated invalidation and window focus refresh.
+    refetchOnWindowFocus: true,
+  });
+}
+
+/** `git.auth.status` — GitHub connection state (E-35 connect dialog). */
+export function useGitAuthStatus(): UseQueryResult<GitAuthStatus> {
+  const { client } = useIpc();
+  return useQuery({
+    queryKey: ['git-auth'],
+    queryFn: () => client.request('git.auth.status', {}),
+  });
+}
+
+/** `git.prs.list` — stored PR records with last known CI state (E-35 PR list, E-39). */
+export function useGitPrs(workspaceId: string | null): UseQueryResult<GitPrView[]> {
+  const { client } = useIpc();
+  return useQuery({
+    queryKey: ['git-prs', workspaceId],
+    queryFn: async () =>
+      toGitPrsView(await client.request('git.prs.list', { workspace_id: workspaceId ?? '' })),
+    enabled: workspaceId !== null && workspaceId !== '',
+    refetchOnWindowFocus: true,
+  });
+}
+
+/** `autoPlan.get` — one auto-select plan restored by id (E-40; reload recovery). */
+export function useAutoPlan(planId: string | null, enabled: boolean): UseQueryResult<AutoPlan> {
+  const { client } = useIpc();
+  return useQuery({
+    queryKey: ['auto-plan', planId],
+    queryFn: () => client.request('autoPlan.get', { plan_id: planId ?? '' }),
+    enabled: enabled && planId !== null && planId !== '',
   });
 }

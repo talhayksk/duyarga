@@ -1,7 +1,7 @@
 //! Core → UI events (architecture §5.2): `evt.<area>.<event>`.
 //! Events carry invalidation, not bulk data; the UI refetches queries.
 
-use crate::vocab::{ActiveRunStatus, ScanStatus, ScanStep, TestRunStatus};
+use crate::vocab::{ActiveRunStatus, CiStatus, ScanStatus, ScanStep, TestRunStatus};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use ts_rs::TS;
@@ -127,6 +127,28 @@ pub struct PackagesProgressEvent {
     pub inventory_id: String,
 }
 
+/// `evt.git.updated`: workspace git state / actions / pull requests changed (invalidation).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct GitUpdatedEvent {
+    pub workspace_id: String,
+}
+
+/// `evt.ci.updated`: the last known CI status of a pull request changed (#22).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct CiUpdatedEvent {
+    pub pr_id: String,
+    pub last_ci_status: CiStatus,
+}
+
+/// `evt.autoPlan.updated`: an auto-plan or one of its steps changed (#23).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct AutoPlanUpdatedEvent {
+    pub plan_id: String,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum Event {
     ScanProgress(ScanProgressEvent),
@@ -141,6 +163,9 @@ pub enum Event {
     TestsUpdated(TestsUpdatedEvent),
     PackagesUpdated(PackagesUpdatedEvent),
     PackagesProgress(PackagesProgressEvent),
+    GitUpdated(GitUpdatedEvent),
+    CiUpdated(CiUpdatedEvent),
+    AutoPlanUpdated(AutoPlanUpdatedEvent),
 }
 
 impl Event {
@@ -156,6 +181,9 @@ impl Event {
     pub const TESTS_UPDATED: &'static str = "evt.tests.updated";
     pub const PACKAGES_UPDATED: &'static str = "evt.packages.updated";
     pub const PACKAGES_PROGRESS: &'static str = "evt.packages.progress";
+    pub const GIT_UPDATED: &'static str = "evt.git.updated";
+    pub const CI_UPDATED: &'static str = "evt.ci.updated";
+    pub const AUTOPLAN_UPDATED: &'static str = "evt.autoPlan.updated";
 
     pub fn name(&self) -> &'static str {
         match self {
@@ -171,6 +199,9 @@ impl Event {
             Event::TestsUpdated(_) => Self::TESTS_UPDATED,
             Event::PackagesUpdated(_) => Self::PACKAGES_UPDATED,
             Event::PackagesProgress(_) => Self::PACKAGES_PROGRESS,
+            Event::GitUpdated(_) => Self::GIT_UPDATED,
+            Event::CiUpdated(_) => Self::CI_UPDATED,
+            Event::AutoPlanUpdated(_) => Self::AUTOPLAN_UPDATED,
         }
     }
 
@@ -188,6 +219,9 @@ impl Event {
             Event::TestsUpdated(e) => serde_json::to_value(e).unwrap_or(Value::Null),
             Event::PackagesUpdated(e) => serde_json::to_value(e).unwrap_or(Value::Null),
             Event::PackagesProgress(e) => serde_json::to_value(e).unwrap_or(Value::Null),
+            Event::GitUpdated(e) => serde_json::to_value(e).unwrap_or(Value::Null),
+            Event::CiUpdated(e) => serde_json::to_value(e).unwrap_or(Value::Null),
+            Event::AutoPlanUpdated(e) => serde_json::to_value(e).unwrap_or(Value::Null),
         }
     }
 

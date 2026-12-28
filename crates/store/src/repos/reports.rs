@@ -74,6 +74,14 @@ pub struct SessionReportData {
     pub generated_tests: Vec<GeneratedTestRow>,
     /// Package updates of the session (#19/#20), oldest first.
     pub updates: Vec<UpdateRow>,
+    /// Executed git actions of the session (#21/#22), oldest first.
+    pub git_actions: Vec<GitActionRow>,
+    /// Pull request records of the session (#22), oldest PR first.
+    pub pr_records: Vec<PrRecordRow>,
+    /// Auto plans of the session (#23), oldest first.
+    pub auto_plans: Vec<AutoPlanRow>,
+    /// Steps of those auto plans, plan order then step order.
+    pub auto_plan_steps: Vec<AutoPlanStepRow>,
 }
 
 fn query_rows<T>(
@@ -177,6 +185,10 @@ pub fn load_session_report(
         session_id,
         UpdateRow::from_row,
     )?;
+    let git_actions = crate::repos::git::list_git_actions_for_session(conn, session_id)?;
+    let pr_records = crate::repos::git::list_prs_for_session(conn, session_id)?;
+    let auto_plans = crate::repos::auto_plan::plans_for_session(conn, session_id)?;
+    let auto_plan_steps = crate::repos::auto_plan::steps_for_session(conn, session_id)?;
     Ok(Some(SessionReportData {
         session,
         workspace,
@@ -195,5 +207,9 @@ pub fn load_session_report(
         test_results,
         generated_tests,
         updates,
+        git_actions,
+        pr_records,
+        auto_plans,
+        auto_plan_steps,
     }))
 }

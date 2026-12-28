@@ -11,10 +11,11 @@
 use crate::finding::{DependencyInfo, FixGuidance, Location};
 use crate::vocab::{
     ActiveCheckClass, ActiveRunStatus, AiCallDecision, AiConnectionKind, AiProvider,
-    ApprovalDecision, CliAgentId, Confidence, ConsentKind, FindingDecisionOption, FindingStatus,
-    FixPrepareMode, ModuleStatus, Origin, ReportFormat, ScanKind, ScanStatus, ScanTrigger, Severity,
-    TestFramework, TestGenerationTarget, TestHttpMethod, TestOutcome, TestRunStatus, TestRunner,
-    WorkspaceKind,
+    ApprovalDecision, AutoPlanState, AutoPlanStepKind, AutoPlanStepState, CiStatus, CliAgentId,
+    Confidence, ConsentKind, DeviceFlowState, FindingDecisionOption, FindingStatus, FixPrepareMode,
+    GitActionKind, GitActionStatus, GitAuthMethod, GitChangeStatus, GitRemoteKind, ModuleStatus,
+    Origin, ReportFormat, ScanKind, ScanStatus, ScanTrigger, Severity, TestFramework,
+    TestGenerationTarget, TestHttpMethod, TestOutcome, TestRunStatus, TestRunner, WorkspaceKind,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -1199,6 +1200,34 @@ pub struct ApprovalsDecideResult {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub update_id: Option<String>,
+    /// Set when a `git_*` approval was decided and a git action row was executed (#21/#22/#23).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub git_action_id: Option<String>,
+    /// Set when a `git_pr_create` approval created (or refused) a PR record (#22).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub pr_id: Option<String>,
+    /// Commit SHA produced by an approved `git_commit` / `git_push` / `git_pr_create` (#21).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub commit_sha: Option<String>,
+    /// PR number created by an approved `git_pr_create` (#22).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub pr_number: Option<u32>,
+    /// PR URL created by an approved `git_pr_create` (#22).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub pr_url: Option<String>,
+    /// Auto plan affected when an `auto_plan_step` approval was decided (#23).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub plan_id: Option<String>,
+    /// Auto plan step affected when an `auto_plan_step` approval was decided (#23).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub step_id: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
@@ -2459,4 +2488,562 @@ pub struct UpdateFixPrepareAiResult {
     pub status: String,
     pub items: Vec<AiContextItem>,
     pub not_sent: Vec<String>,
+}
+
+// ---------------------------------------------------------------------------
+// git.* / autoPlan.* (#21 GitHub connection + changes + approved branch/commit/
+// push; #22 approved PR + CI watching; #23 deterministic "auto select" plan)
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+#[serde(deny_unknown_fields)]
+pub struct GitStatusParams {
+    pub workspace_id: String,
+}
+
+/// Detected git remote of the workspace (sanitized; never contains userinfo).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct GitRemote {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub url_sanitized: Option<String>,
+    pub kind: GitRemoteKind,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub owner: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub repo: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub host: Option<String>,
+}
+
+/// One changed file of the workspace (`git status --porcelain=v2` + numstat).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct GitChange {
+    pub path: String,
+    pub status: GitChangeStatus,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub added: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub removed: Option<u32>,
+}
+
+/// Aggregate of the working-tree changes (`git diff --numstat -z HEAD` + untracked files).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct GitDiffSummary {
+    pub files_changed: u32,
+    pub added: u32,
+    pub removed: u32,
+}
+
+/// Result of `git.status`: read-only snapshot of the workspace git state.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct GitStatus {
+    pub is_repo: bool,
+    pub workspace_id: String,
+    pub remote: GitRemote,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub branch: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub default_branch: Option<String>,
+    /// Local heuristic: true when the current branch is the remote default branch.
+    /// The authoritative protection check runs before an approved push.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub is_protected_branch: Option<bool>,
+    pub changes: Vec<GitChange>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub diff_summary: Option<GitDiffSummary>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub suggested_commit_message: Option<String>,
+    pub github_connected: bool,
+    pub auto_select_enabled: bool,
+    /// `not_a_git_repo` | `unsupported_remote_host` | `no_remote` | `github_not_connected`
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub blocked_reason: Option<String>,
+}
+
+/// Result of `git.auth.status` / `git.auth.setPat` / `git.auth.signOut`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct GitAuthStatus {
+    pub connected: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub method: Option<GitAuthMethod>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub login: Option<String>,
+    /// True when a GitHub App client id is configured (`DUYARGA_GITHUB_CLIENT_ID`).
+    pub app_configured: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+#[serde(deny_unknown_fields)]
+pub struct GitAuthSetPatParams {
+    pub token: String,
+}
+
+/// Result of `git.auth.startDeviceFlow` (E-31 user code + verification page).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct DeviceFlowStart {
+    pub user_code: String,
+    pub verification_uri: String,
+    pub expires_in: u32,
+    pub interval: u32,
+}
+
+/// Result of `git.auth.pollDeviceFlow` (one poll; honors `interval` and `slow_down`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct DeviceFlowPoll {
+    pub state: DeviceFlowState,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub login: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub error_code: Option<String>,
+}
+
+/// Parameters of `git.prepareBranch` / `git.prepareCommit` / `git.preparePush` /
+/// `git.preparePr`: the workspace defaults to the active one; the session
+/// defaults to the workspace's latest active session (or a new "Git oturumu").
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+#[serde(deny_unknown_fields)]
+pub struct GitPrepareBranchParams {
+    pub name: String,
+    #[serde(default)]
+    #[ts(optional)]
+    pub session_id: Option<String>,
+    #[serde(default)]
+    #[ts(optional)]
+    pub workspace_id: Option<String>,
+    #[serde(default)]
+    #[ts(optional)]
+    pub client_request_id: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+#[serde(deny_unknown_fields)]
+pub struct GitPrepareCommitParams {
+    pub files: Vec<String>,
+    pub message: String,
+    #[serde(default)]
+    #[ts(optional)]
+    pub session_id: Option<String>,
+    #[serde(default)]
+    #[ts(optional)]
+    pub workspace_id: Option<String>,
+    #[serde(default)]
+    #[ts(optional)]
+    pub client_request_id: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+#[serde(deny_unknown_fields)]
+pub struct GitPreparePushParams {
+    #[serde(default)]
+    #[ts(optional)]
+    pub session_id: Option<String>,
+    #[serde(default)]
+    #[ts(optional)]
+    pub workspace_id: Option<String>,
+    #[serde(default)]
+    #[ts(optional)]
+    pub client_request_id: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+#[serde(deny_unknown_fields)]
+pub struct GitPreparePrParams {
+    pub title: String,
+    pub body: String,
+    pub include_evidence: bool,
+    #[serde(default)]
+    #[ts(optional)]
+    pub session_id: Option<String>,
+    #[serde(default)]
+    #[ts(optional)]
+    pub workspace_id: Option<String>,
+    #[serde(default)]
+    #[ts(optional)]
+    pub client_request_id: Option<String>,
+}
+
+/// Approval payload of `git_branch_create` (E-36): everything the screen shows
+/// is inside the hashed payload.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct GitBranchApprovalPayload {
+    pub kind: String,
+    pub workspace_id: String,
+    pub workspace_name: String,
+    pub session_id: String,
+    pub name: String,
+    pub from_branch: String,
+    pub remote: GitRemote,
+    pub statements: Vec<String>,
+}
+
+/// Approval payload of `git_commit` (E-37): explicit file list, branch, message.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct GitCommitApprovalPayload {
+    pub kind: String,
+    pub workspace_id: String,
+    pub workspace_name: String,
+    pub session_id: String,
+    pub files: Vec<String>,
+    pub changes: Vec<GitChange>,
+    pub branch: String,
+    pub message: String,
+    pub remote: GitRemote,
+    pub diff_summary: GitDiffSummary,
+    pub statements: Vec<String>,
+}
+
+/// Approval payload of `git_push` (E-38): branch, remote, commit SHA.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct GitPushApprovalPayload {
+    pub kind: String,
+    pub workspace_id: String,
+    pub workspace_name: String,
+    pub session_id: String,
+    pub branch: String,
+    pub remote: GitRemote,
+    pub commit_sha: String,
+    pub commit_subject: String,
+    pub statements: Vec<String>,
+}
+
+/// Approval payload of `git_pr_create` (E-39): title, body (with optional
+/// evidence markdown summary), head/base, remote, files.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct GitPrApprovalPayload {
+    pub kind: String,
+    pub workspace_id: String,
+    pub workspace_name: String,
+    pub session_id: String,
+    pub title: String,
+    pub body: String,
+    pub head: String,
+    pub base: String,
+    pub remote: GitRemote,
+    pub files: Vec<String>,
+    pub commit_sha: String,
+    pub include_evidence: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub evidence_summary: Option<String>,
+    pub statements: Vec<String>,
+}
+
+/// Result of `git.prepare*`: a pending approval row to decide via `approvals.decide`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct GitPrepareResult {
+    pub approval_id: String,
+    pub payload_hash: String,
+    #[ts(type = "unknown")]
+    pub payload: Value,
+}
+
+/// One executed git action (`git_actions` row), also stored as the approval's `result`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct GitAction {
+    pub id: String,
+    pub session_id: String,
+    pub kind: GitActionKind,
+    pub status: GitActionStatus,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub files: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub branch: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub remote: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub commit_sha: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub pr_number: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub pr_url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub output_summary: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub error_code: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub error_message: Option<String>,
+    pub started_at: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub finished_at: Option<String>,
+}
+
+/// One check of the CI status summary (`check-runs` / legacy `statuses` / `actions/runs`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct CiCheck {
+    pub name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub status: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub conclusion: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub url: Option<String>,
+}
+
+/// CI evaluation of the PR head commit; failed step name/url/summary included.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct CiSummary {
+    pub overall: CiStatus,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub failed_step_name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub failed_step_url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub failed_step_summary: Option<String>,
+    pub checks: Vec<CiCheck>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub error: Option<String>,
+}
+
+/// One pull request record (`pr_records` row) with the last known CI state.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct PullRequestRecord {
+    pub id: String,
+    pub workspace_id: String,
+    pub session_id: String,
+    pub number: u32,
+    pub url: String,
+    pub title: String,
+    pub head_branch: String,
+    pub base_branch: String,
+    /// `open` | `closed` | `merged`
+    pub state: String,
+    pub last_ci_status: CiStatus,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub last_ci_checked_at: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub last_ci_summary: Option<CiSummary>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+#[serde(deny_unknown_fields)]
+pub struct GitPrsListParams {
+    pub workspace_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct GitPrsListResult {
+    pub prs: Vec<PullRequestRecord>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+#[serde(deny_unknown_fields)]
+pub struct GitPrRefreshCiParams {
+    pub pr_id: String,
+}
+
+/// Typed parameters of an auto-plan step (a superset struct; only the fields
+/// relevant for the step kind are populated). `pr_id` is set on `ci_watch`
+/// once the PR exists; `reason` explains a `skipped` step.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default, TS)]
+#[ts(export)]
+pub struct AutoPlanStepParams {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub branch: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub files: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub message: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub remote: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub body: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub include_evidence: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub base: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub pr_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub reason: Option<String>,
+}
+
+/// Editable fields of `autoPlan.editStep` (validated per step kind).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default, TS)]
+#[ts(export)]
+#[serde(deny_unknown_fields)]
+pub struct AutoPlanStepEditParams {
+    #[serde(default)]
+    #[ts(optional)]
+    pub branch: Option<String>,
+    #[serde(default)]
+    #[ts(optional)]
+    pub files: Option<Vec<String>>,
+    #[serde(default)]
+    #[ts(optional)]
+    pub message: Option<String>,
+    #[serde(default)]
+    #[ts(optional)]
+    pub remote: Option<String>,
+    #[serde(default)]
+    #[ts(optional)]
+    pub title: Option<String>,
+    #[serde(default)]
+    #[ts(optional)]
+    pub body: Option<String>,
+    #[serde(default)]
+    #[ts(optional)]
+    pub include_evidence: Option<bool>,
+}
+
+/// One step of an auto plan (`auto_plan_steps` row).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct AutoPlanStep {
+    pub id: String,
+    pub ord: u32,
+    pub kind: AutoPlanStepKind,
+    pub params: AutoPlanStepParams,
+    pub params_edited: bool,
+    pub state: AutoPlanStepState,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub approval_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub git_action_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub error_message: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub result_summary: Option<String>,
+}
+
+/// An "auto select" plan (`auto_plans` row) with its ordered steps.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct AutoPlan {
+    pub id: String,
+    pub session_id: String,
+    pub workspace_id: String,
+    pub state: AutoPlanState,
+    pub base_head_sha: String,
+    pub created_at: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub closed_at: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub close_reason: Option<String>,
+    pub steps: Vec<AutoPlanStep>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+#[serde(deny_unknown_fields)]
+pub struct AutoPlanGenerateParams {
+    #[serde(default)]
+    #[ts(optional)]
+    pub session_id: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+#[serde(deny_unknown_fields)]
+pub struct AutoPlanIdParams {
+    pub plan_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+#[serde(deny_unknown_fields)]
+pub struct AutoPlanStepIdParams {
+    pub step_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+#[serde(deny_unknown_fields)]
+pub struct AutoPlanEditStepParams {
+    pub step_id: String,
+    pub params: AutoPlanStepEditParams,
+}
+
+/// Result of `autoPlan.prepareStep`: the pending approval to decide via
+/// `approvals.decide` (`kind` is one of the four `git_*` approval kinds).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct AutoPlanPrepareStepResult {
+    pub approval_id: String,
+    pub step_id: String,
+    pub plan_id: String,
+    pub kind: AutoPlanStepKind,
+    pub payload_hash: String,
+    #[ts(type = "unknown")]
+    pub payload: Value,
 }

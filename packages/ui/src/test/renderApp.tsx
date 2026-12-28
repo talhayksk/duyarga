@@ -10,6 +10,7 @@ import {
   PRIVACY_TEXT_VERSION,
 } from '../domain/privacyText';
 import type { NativeBridge } from '../ipc/native';
+import type { Transport } from '../ipc/contract';
 
 /** 2026-12-21T11:05Z displays as 21.12.2026 14:05 in Europe/Istanbul. */
 export const TEST_NOW = new Date('2026-12-21T11:05:00.000Z');
@@ -86,7 +87,7 @@ export interface RenderAppOptions {
   native?: NativeBridge;
 }
 
-export function renderApp(mock: MockTransport, route = '/', options: RenderAppOptions = {}) {
+export function renderApp(mock: Transport, route = '/', options: RenderAppOptions = {}) {
   setRoute(route);
   const user = userEvent.setup();
   const view = render(<App transport={mock} native={options.native} />);

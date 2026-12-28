@@ -4,11 +4,13 @@
 pub mod active;
 pub mod ai;
 pub mod approvals;
+pub mod auto_plan;
 pub mod consents;
 pub mod decisions;
 pub mod findings;
 pub mod fixes;
 pub mod generated;
+pub mod git;
 pub mod kb;
 pub mod packages;
 pub mod reports;

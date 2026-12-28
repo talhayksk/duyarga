@@ -38,6 +38,10 @@ import type {
   TestModuleSelection,
   TestOutcome,
   TestRunStatus,
+  CiStatus,
+  CiSummary,
+  GitChange,
+  GitRemote,
 } from './contract';
 import { PRIVACY_TEXT_ID, PRIVACY_TEXT_VERSION } from './contract';
 import { IpcClientError } from './client';
@@ -128,6 +132,10 @@ import type {
   PackageUpdateTestSummary,
   PackageUpdateType,
 } from './contract';
+import {
+  GITHUB_DEVICE_APP_NOT_CONFIGURED,
+  GITHUB_PAT_INVALID,
+} from '../domain/git';
 import {
   PKG_FIX_GUARD_BLOCKED,
   PKG_UNKNOWN,
@@ -3561,3 +3569,435 @@ export type {
   PackageFilter,
   PackageFixOutcome,
 } from '../domain/packages';
+
+/* ------------------------------------------------------------------ */
+/* Round 11 (#21/#22/#23): Git/CI approvals, PR/CI views and errors     */
+/* ------------------------------------------------------------------ */
+
+export interface GitBranchPayloadView {
+  name: string;
+  fromBranch: string;
+  remote: GitRemote;
+  statements: string[];
+  workspaceName: string | null;
+}
+
+export interface GitCommitPayloadView {
+  files: string[];
+  changes: GitChange[];
+  branch: string;
+  message: string;
+  remote: GitRemote;
+  diffSummary: { filesChanged: number; added: number; removed: number } | null;
+  statements: string[];
+  workspaceName: string | null;
+}
+
+export interface GitPushPayloadView {
+  branch: string;
+  remote: GitRemote;
+  commitSha: string;
+  commitSubject: string;
+  statements: string[];
+  workspaceName: string | null;
+}
+
+export interface GitPrPayloadView {
+  title: string;
+  body: string;
+  head: string;
+  base: string;
+  remote: GitRemote;
+  files: string[];
+  commitSha: string;
+  includeEvidence: boolean;
+  evidenceSummary: string | null;
+  statements: string[];
+  workspaceName: string | null;
+}
+
+/** Hashed approval payload of the four `git_*` approval kinds (E-36/E-37/E-38 + E-40 steps). */
+export type GitApprovalPayloadView =
+  | { kind: 'git_branch_create'; branch: GitBranchPayloadView }
+  | { kind: 'git_commit'; commit: GitCommitPayloadView }
+  | { kind: 'git_push'; push: GitPushPayloadView }
+  | { kind: 'git_pr_create'; pr: GitPrPayloadView };
+
+function readRecord(value: unknown): Record<string, unknown> {
+  return typeof value === 'object' && value !== null ? (value as Record<string, unknown>) : {};
+}
+
+function readGitRemote(raw: unknown): GitRemote {
+  const r = readRecord(raw);
+  const kind: GitRemote['kind'] = r.kind === 'github' || r.kind === 'other' ? r.kind : 'none';
+  const remote: GitRemote = { kind };
+  const name = readString(r.name);
+  const url = readString(r.url_sanitized);
+  const owner = readString(r.owner);
+  const repo = readString(r.repo);
+  const host = readString(r.host);
+  if (name !== null) remote.name = name;
+  if (url !== null) remote.url_sanitized = url;
+  if (owner !== null) remote.owner = owner;
+  if (repo !== null) remote.repo = repo;
+  if (host !== null) remote.host = host;
+  return remote;
+}
+
+function readGitChange(raw: unknown): GitChange | null {
+  const r = readRecord(raw);
+  const path = readString(r.path);
+  if (path === null) return null;
+  const statusRaw = r.status;
+  const status: GitChange['status'] =
+    statusRaw === 'added' ||
+    statusRaw === 'deleted' ||
+    statusRaw === 'renamed' ||
+    statusRaw === 'untracked'
+      ? statusRaw
+      : 'modified';
+  const change: GitChange = { path, status };
+  const added = readNumber(r.added);
+  const removed = readNumber(r.removed);
+  if (added !== null) change.added = added;
+  if (removed !== null) change.removed = removed;
+  return change;
+}
+
+function readGitChanges(raw: unknown): GitChange[] {
+  if (!Array.isArray(raw)) return [];
+  return raw
+    .map((item) => readGitChange(item))
+    .filter((item): item is GitChange => item !== null);
+}
+
+function readGitDiffSummary(raw: unknown): { filesChanged: number; added: number; removed: number } | null {
+  if (typeof raw !== 'object' || raw === null) return null;
+  const r = raw as Record<string, unknown>;
+  const filesChanged = readNumber(r.files_changed);
+  if (filesChanged === null) return null;
+  return {
+    filesChanged,
+    added: readNumber(r.added) ?? 0,
+    removed: readNumber(r.removed) ?? 0,
+  };
+}
+
+/**
+ * Parses the `payload` of `git.prepare*` / `autoPlan.prepareStep` into the
+ * typed view model of the matching `git_*` approval kind. The `kind` field is
+ * authoritative; when absent it is inferred from the payload shape.
+ */
+export function toGitApprovalPayloadView(raw: unknown): GitApprovalPayloadView | null {
+  if (typeof raw !== 'object' || raw === null) return null;
+  const p = raw as Record<string, unknown>;
+  const workspaceName = readString(p.workspace_name);
+  const remote = readGitRemote(p.remote);
+  const statements = readStringArray(p.statements);
+  const kind = readString(p.kind);
+  const inferred =
+    kind ??
+    (readString(p.title) !== null
+      ? 'git_pr_create'
+      : readString(p.message) !== null || Array.isArray(p.changes)
+        ? 'git_commit'
+        : readString(p.name) !== null
+          ? 'git_branch_create'
+          : readString(p.commit_sha) !== null
+            ? 'git_push'
+            : null);
+  if (inferred === 'git_branch_create') {
+    const name = readString(p.name);
+    if (name === null) return null;
+    return {
+      kind: 'git_branch_create',
+      branch: {
+        name,
+        fromBranch: readString(p.from_branch) ?? '—',
+        remote,
+        statements,
+        workspaceName,
+      },
+    };
+  }
+  if (inferred === 'git_commit') {
+    const branch = readString(p.branch);
+    const message = readString(p.message);
+    if (branch === null || message === null) return null;
+    return {
+      kind: 'git_commit',
+      commit: {
+        files: readStringArray(p.files),
+        changes: readGitChanges(p.changes),
+        branch,
+        message,
+        remote,
+        diffSummary: readGitDiffSummary(p.diff_summary),
+        statements,
+        workspaceName,
+      },
+    };
+  }
+  if (inferred === 'git_push') {
+    const branch = readString(p.branch);
+    const commitSha = readString(p.commit_sha);
+    if (branch === null || commitSha === null) return null;
+    return {
+      kind: 'git_push',
+      push: {
+        branch,
+        remote,
+        commitSha,
+        commitSubject: readString(p.commit_subject) ?? '',
+        statements,
+        workspaceName,
+      },
+    };
+  }
+  if (inferred === 'git_pr_create') {
+    const title = readString(p.title);
+    const head = readString(p.head);
+    const base = readString(p.base);
+    if (title === null || head === null || base === null) return null;
+    return {
+      kind: 'git_pr_create',
+      pr: {
+        title,
+        body: typeof p.body === 'string' ? p.body : '',
+        head,
+        base,
+        remote,
+        files: readStringArray(p.files),
+        commitSha: readString(p.commit_sha) ?? '',
+        includeEvidence: readBool(p.include_evidence) ?? false,
+        evidenceSummary: readString(p.evidence_summary),
+        statements,
+        workspaceName,
+      },
+    };
+  }
+  return null;
+}
+
+export interface GitApprovalPrepareView {
+  approvalId: string;
+  payloadHash: string | null;
+  payload: GitApprovalPayloadView | null;
+}
+
+/** `git.prepareBranch/Commit/Push/Pr` result (`{approval_id, payload_hash, payload}`). */
+export function toGitPrepareView(raw: unknown): GitApprovalPrepareView | null {
+  const r = readRecord(raw);
+  const approvalId = readString(r.approval_id);
+  if (approvalId === null) return null;
+  return {
+    approvalId,
+    payloadHash: readString(r.payload_hash),
+    payload: toGitApprovalPayloadView(r.payload),
+  };
+}
+
+export interface AutoPlanPrepareView extends GitApprovalPrepareView {
+  stepId: string;
+  planId: string;
+  stepKind: string | null;
+}
+
+/** `autoPlan.prepareStep` result (`{approval_id, step_id, plan_id, kind, payload_hash, payload}`). */
+export function toAutoPlanPrepareView(raw: unknown): AutoPlanPrepareView | null {
+  const r = readRecord(raw);
+  const approvalId = readString(r.approval_id);
+  const stepId = readString(r.step_id);
+  const planId = readString(r.plan_id);
+  if (approvalId === null || stepId === null || planId === null) return null;
+  return {
+    approvalId,
+    stepId,
+    planId,
+    stepKind: readString(r.kind),
+    payloadHash: readString(r.payload_hash),
+    payload: toGitApprovalPayloadView(r.payload),
+  };
+}
+
+export interface GitDecisionView {
+  approvalId: string | null;
+  status: string;
+  gitActionId: string | null;
+  commitSha: string | null;
+  prId: string | null;
+  prNumber: number | null;
+  prUrl: string | null;
+  planId: string | null;
+  stepId: string | null;
+  outputSummary: string | null;
+  errorCode: string | null;
+}
+
+/** `approvals.decide` result of a `git_*` / `auto_plan_step` approval (outer + `approval.result`). */
+export function toGitDecisionView(raw: unknown): GitDecisionView | null {
+  if (typeof raw !== 'object' || raw === null) return null;
+  const outer = raw as Record<string, unknown>;
+  const approval = readRecord(outer.approval);
+  const resultRaw = readRecord(
+    typeof approval.result === 'object' && approval.result !== null ? approval.result : outer.result,
+  );
+  const approvalId = readString(approval.approval_id) ?? readString(outer.approval_id);
+  if (approvalId === null && Object.keys(resultRaw).length === 0) return null;
+  return {
+    approvalId,
+    status: readString(approval.status) ?? 'executed',
+    gitActionId:
+      readString(outer.git_action_id) ??
+      readString(approval.git_action_id) ??
+      readString(resultRaw.id),
+    commitSha:
+      readString(outer.commit_sha) ??
+      readString(approval.commit_sha) ??
+      readString(resultRaw.commit_sha),
+    prId: readString(outer.pr_id) ?? readString(approval.pr_id),
+    prNumber:
+      readNumber(outer.pr_number) ??
+      readNumber(approval.pr_number) ??
+      readNumber(resultRaw.pr_number),
+    prUrl: readString(outer.pr_url) ?? readString(approval.pr_url) ?? readString(resultRaw.pr_url),
+    planId: readString(outer.plan_id) ?? readString(approval.plan_id),
+    stepId: readString(outer.step_id) ?? readString(approval.step_id),
+    outputSummary: readString(resultRaw.output_summary),
+    errorCode: readString(resultRaw.error_code) ?? readString(approval.error_code),
+  };
+}
+
+/** PR record view for E-39: last known CI status is kept when the summary is `unknown` + error. */
+export interface GitPrView {
+  id: string;
+  workspaceId: string;
+  sessionId: string;
+  number: number;
+  url: string;
+  title: string;
+  headBranch: string;
+  baseBranch: string;
+  state: string;
+  ciStatus: CiStatus;
+  ciCheckedAt: string | null;
+  ciSummary: CiSummary | null;
+  /** Set when the last CI refresh failed (`last_ci_summary.overall === 'unknown'`). */
+  ciError: string | null;
+  ciFailedStepName: string | null;
+  ciFailedStepUrl: string | null;
+  ciFailedStepSummary: string | null;
+}
+
+function toCiSummary(raw: unknown): CiSummary | null {
+  if (typeof raw !== 'object' || raw === null) return null;
+  const r = raw as Record<string, unknown>;
+  const overall = readCiStatus(r.overall);
+  const checks = (Array.isArray(r.checks) ? r.checks : [])
+    .map((item) => {
+      const c = readRecord(item);
+      const name = readString(c.name);
+      if (name === null) return null;
+      const check: CiSummary['checks'][number] = { name };
+      const status = readString(c.status);
+      const conclusion = readString(c.conclusion);
+      const url = readString(c.url);
+      if (status !== null) check.status = status;
+      if (conclusion !== null) check.conclusion = conclusion;
+      if (url !== null) check.url = url;
+      return check;
+    })
+    .filter((item): item is CiSummary['checks'][number] => item !== null);
+  const summary: CiSummary = { overall, checks };
+  const failedName = readString(r.failed_step_name);
+  const failedUrl = readString(r.failed_step_url);
+  const failedSummary = readString(r.failed_step_summary);
+  const error = readString(r.error);
+  if (failedName !== null) summary.failed_step_name = failedName;
+  if (failedUrl !== null) summary.failed_step_url = failedUrl;
+  if (failedSummary !== null) summary.failed_step_summary = failedSummary;
+  if (error !== null) summary.error = error;
+  return summary;
+}
+
+export function readCiStatus(value: unknown): CiStatus {
+  if (value === 'pending' || value === 'passed' || value === 'failed') return value;
+  return 'unknown';
+}
+
+export function toGitPrView(raw: unknown): GitPrView | null {
+  const r = readRecord(raw);
+  const id = readString(r.id);
+  const number = readNumber(r.number);
+  const url = readString(r.url);
+  if (id === null || number === null || url === null) return null;
+  const summary = toCiSummary(r.last_ci_summary);
+  return {
+    id,
+    workspaceId: readString(r.workspace_id) ?? '',
+    sessionId: readString(r.session_id) ?? '',
+    number,
+    url,
+    title: readString(r.title) ?? '',
+    headBranch: readString(r.head_branch) ?? '',
+    baseBranch: readString(r.base_branch) ?? '',
+    state: readString(r.state) ?? 'open',
+    ciStatus: readCiStatus(r.last_ci_status),
+    ciCheckedAt: readString(r.last_ci_checked_at),
+    ciSummary: summary,
+    ciError: summary && summary.overall === 'unknown' ? summary.error ?? 'bilinmiyor' : null,
+    ciFailedStepName: summary?.failed_step_name ?? null,
+    ciFailedStepUrl: summary?.failed_step_url ?? null,
+    ciFailedStepSummary: summary?.failed_step_summary ?? null,
+  };
+}
+
+/** `git.prs.list` (`{prs: [...]}`) → view list. */
+export function toGitPrsView(raw: unknown): GitPrView[] {
+  const r = readRecord(raw);
+  if (!Array.isArray(r.prs)) return [];
+  return r.prs.map((item) => toGitPrView(item)).filter((item): item is GitPrView => item !== null);
+}
+
+function errorDetails(error: unknown): Record<string, unknown> {
+  const details = toErrorLike(error).details;
+  return typeof details === 'object' && details !== null ? (details as Record<string, unknown>) : {};
+}
+
+/** `GIT_COMMIT_FAILED` / `GIT_PUSH_FAILED` details.output_summary (bounded git output). */
+export function gitFailureOutput(error: unknown): string | null {
+  const details = errorDetails(error);
+  return readString(details.output_summary) ?? readString(details.output);
+}
+
+/** Context-aware git error copy (adds the bounded command output when BE attaches it). */
+export function gitErrorMessage(error: unknown): string {
+  const code = toErrorLike(error).code;
+  const output = gitFailureOutput(error);
+  if (code === 'GIT_COMMIT_FAILED' && output) return `Commit oluşturulamadı: ${output}`;
+  if (code === 'GIT_PUSH_FAILED' && output) return `Push tamamlanamadı: ${output}`;
+  return userMessageForError(toErrorLike(error));
+}
+
+/** GitHub connect error copy per method (`setPat` vs device flow). */
+export function gitAuthErrorMessage(error: unknown, mode: 'device' | 'pat'): string {
+  const code = toErrorLike(error).code;
+  if (mode === 'pat' && code === 'GITHUB_AUTH_FAILED') return GITHUB_PAT_INVALID;
+  if (code === 'GITHUB_APP_NOT_CONFIGURED') return GITHUB_DEVICE_APP_NOT_CONFIGURED;
+  return userMessageForError(toErrorLike(error));
+}
+
+/** `GITHUB_PR_EXISTS` details: existing PR identity when the backend attaches it. */
+export function gitPrExistsInfo(error: unknown): {
+  prId: string | null;
+  prNumber: number | null;
+  prUrl: string | null;
+} {
+  const details = errorDetails(error);
+  const nested = readRecord(details.existing);
+  return {
+    prId: readString(details.pr_id) ?? readString(nested.id),
+    prNumber: readNumber(details.pr_number) ?? readNumber(nested.number),
+    prUrl: readString(details.pr_url) ?? readString(nested.url),
+  };
+}

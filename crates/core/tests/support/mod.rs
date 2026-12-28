@@ -21,7 +21,12 @@ use duyarga_active::{CancellationToken, Connectivity};
 use duyarga_contract::event::Event;
 use duyarga_contract::vocab::CliAgentId;
 use duyarga_contract::{ApiError, EventSink, Response};
-use duyarga_core::{ActiveRuntime, AiRuntime, Engine, EngineConfig, PackageRuntime, TestRuntime};
+use duyarga_core::{ActiveRuntime, AiRuntime, Engine, EngineConfig, ForgeRuntime, PackageRuntime, TestRuntime};
+use duyarga_forge::github::{
+    ForgeClock, GitHubHttpRequest, GitHubHttpResponse, GitHubTransport, GitHubTransportError,
+    GitHubTransportErrorKind,
+};
+use duyarga_forge::gitcli::{GitRunError, GitRunErrorKind, GitRunRequest, GitRunResult, GitRunner};
 use duyarga_packages::inventory::DotnetProbe;
 use duyarga_packages::registry::{RegistryError, RegistryErrorKind, RegistryFetcher};
 use duyarga_packages::runner::{PackageProcessRunner, ProcessError, ProcessErrorKind, ProcessOutput};
@@ -603,6 +608,11 @@ pub struct TestEnv {
     pub registry: Arc<FakeRegistryFetcher>,
     pub process: Arc<FakePackageProcessRunner>,
     pub dotnet_probe: Arc<FakeDotnetProbe>,
+    pub forge_transport: Arc<FakeGitHubTransport>,
+    pub git: Arc<FakeGitRunner>,
+    pub hybrid_git: Arc<HybridGitRunner>,
+    pub forge_clock: Arc<FakeForgeClock>,
+    pub forge_client_id: Mutex<Option<String>>,
 }
 
 impl Drop for TestEnv {
@@ -661,6 +671,17 @@ impl TestEnv {
             runner: process.clone(),
             probe: probe.clone(),
         });
+        let forge_transport = Arc::new(FakeGitHubTransport::new());
+        let git = Arc::new(FakeGitRunner::new());
+        let hybrid_git = Arc::new(HybridGitRunner::new());
+        let forge_clock = Arc::new(FakeForgeClock::new(1_800_000_000_000));
+        let forge_runtime = Arc::new(ForgeRuntime {
+            transport: forge_transport.clone(),
+            git: git.clone(),
+            secrets: secrets.clone() as Arc<dyn SecretStore>,
+            client_id: None,
+            clock: forge_clock.clone(),
+        });
         let engine = Arc::new(Self::open_engine_with(
             &data_dir,
             &sink,
@@ -671,6 +692,7 @@ impl TestEnv {
             active_runtime,
             test_runtime,
             package_runtime,
+            forge_runtime,
         ));
         Self {
             data_dir,
@@ -693,7 +715,28 @@ impl TestEnv {
             registry,
             process,
             dotnet_probe: probe,
+            forge_transport,
+            git,
+            hybrid_git,
+            forge_clock,
+            forge_client_id: Mutex::new(None),
         }
+    }
+
+    /// Client id used by the injected forge runtime after the next reopen.
+    pub fn set_forge_client_id(&self, client_id: Option<&str>) {
+        *self.forge_client_id.lock().unwrap() = client_id.map(|s| s.to_string());
+    }
+
+    /// Fresh ForgeRuntime sharing the same fakes (device flow client id from set_forge_client_id).
+    pub fn forge_runtime(&self) -> Arc<ForgeRuntime> {
+        Arc::new(ForgeRuntime {
+            transport: self.forge_transport.clone(),
+            git: self.git.clone(),
+            secrets: self.secrets.clone() as Arc<dyn SecretStore>,
+            client_id: self.forge_client_id.lock().unwrap().clone(),
+            clock: self.forge_clock.clone(),
+        })
     }
 
     /// Fresh `PackageRuntime` sharing the same fakes (for `reopen`).
@@ -726,7 +769,66 @@ impl TestEnv {
             active_runtime,
             self.test_runtime(),
             self.package_runtime(),
+            self.forge_runtime(),
         ))
+    }
+
+    /// Re-opens the engine on the same data dir with an explicit forge runtime.
+    pub fn reopen_with_runtime(&self, forge_runtime: Arc<ForgeRuntime>) -> Arc<Engine> {
+        let active_runtime = Arc::new(ActiveRuntime {
+            resolver: self.active_resolver.clone(),
+            transport: self.active_transport.clone(),
+            tls: self.active_tls.clone(),
+            clock: self.active_clock.clone(),
+            sleeper: self.active_sleeper.clone(),
+            connectivity: self.active_online.clone(),
+        });
+        Arc::new(Self::open_engine_with(
+            &self.data_dir,
+            &self.sink,
+            &self.transport,
+            &self.secrets,
+            &self.probe,
+            &self.cli,
+            active_runtime,
+            self.test_runtime(),
+            self.package_runtime(),
+            forge_runtime,
+        ))
+    }
+
+    /// Forge runtime that uses the REAL system git (temp local repos only;
+    /// never push/network) with the scripted GitHub transport.
+    pub fn real_git_runtime(&self) -> Arc<ForgeRuntime> {
+        Arc::new(ForgeRuntime {
+            transport: self.forge_transport.clone(),
+            git: Arc::new(duyarga_forge::gitcli::SystemGitRunner),
+            secrets: self.secrets.clone() as Arc<dyn SecretStore>,
+            client_id: self.forge_client_id.lock().unwrap().clone(),
+            clock: self.forge_clock.clone(),
+        })
+    }
+
+    /// Re-opens the engine with the real system git runner (mechanics tests).
+    pub fn reopen_with_real_git(&self) -> Arc<Engine> {
+        self.reopen_with_runtime(self.real_git_runtime())
+    }
+
+    /// Forge runtime whose git runner delegates to the real `git` on the temp
+    /// repo except `push`, which is intercepted and never sent anywhere.
+    pub fn hybrid_git_runtime(&self) -> Arc<ForgeRuntime> {
+        Arc::new(ForgeRuntime {
+            transport: self.forge_transport.clone(),
+            git: self.hybrid_git.clone(),
+            secrets: self.secrets.clone() as Arc<dyn SecretStore>,
+            client_id: self.forge_client_id.lock().unwrap().clone(),
+            clock: self.forge_clock.clone(),
+        })
+    }
+
+    /// Re-opens the engine with the hybrid git runner (real local git, intercepted push).
+    pub fn reopen_with_hybrid_git(&self) -> Arc<Engine> {
+        self.reopen_with_runtime(self.hybrid_git_runtime())
     }
 
     pub fn test_runtime(&self) -> Arc<TestRuntime> {
@@ -773,6 +875,13 @@ impl TestEnv {
             runner: Arc::new(FakePackageProcessRunner::new()),
             probe: Arc::new(FakeDotnetProbe::new()),
         });
+        let forge_runtime = Arc::new(ForgeRuntime {
+            transport: Arc::new(FakeGitHubTransport::new()),
+            git: Arc::new(FakeGitRunner::new()),
+            secrets: secrets.clone() as Arc<dyn SecretStore>,
+            client_id: None,
+            clock: Arc::new(FakeForgeClock::new(1_800_000_000_000)),
+        });
         Self::open_engine_with(
             data_dir,
             sink,
@@ -783,6 +892,7 @@ impl TestEnv {
             active_runtime,
             test_runtime,
             package_runtime,
+            forge_runtime,
         )
     }
 
@@ -797,6 +907,7 @@ impl TestEnv {
         active_runtime: Arc<ActiveRuntime>,
         test_runtime: Arc<TestRuntime>,
         package_runtime: Arc<PackageRuntime>,
+        forge_runtime: Arc<ForgeRuntime>,
     ) -> Engine {
         let fetcher = Arc::new(MemoryFetcher::new());
         let config = EngineConfig {
@@ -805,7 +916,7 @@ impl TestEnv {
             channel_base: RULE_PACK_CHANNEL_BASE_URL.to_string(),
             started_at: Utc::now(),
         };
-        Engine::open_with_all_runtimes(
+        Engine::open_with_forge_runtime(
             data_dir,
             sink.clone(),
             config,
@@ -818,6 +929,7 @@ impl TestEnv {
             active_runtime,
             test_runtime,
             package_runtime,
+            forge_runtime,
         )
         .expect("engine opens")
     }
@@ -1492,5 +1604,300 @@ impl DotnetProbe for FakeDotnetProbe {
             Some(err) => Err(err),
             None => Ok(self.runtimes.lock().unwrap().clone()),
         }
+    }
+}
+// ---------------------------------------------------------------------------
+// #21/#22/#23 forge fakes (GitHub transport, git runner, clock) + real-git helpers
+// ---------------------------------------------------------------------------
+
+/// Scripted GitHub transport: records every request and answers from a queue
+/// (default: HTTP 200 `{}`). No socket is ever opened.
+#[derive(Default)]
+pub struct FakeGitHubTransport {
+    replies: Mutex<VecDeque<Result<GitHubHttpResponse, GitHubTransportError>>>,
+    requests: Mutex<Vec<GitHubHttpRequest>>,
+}
+
+impl FakeGitHubTransport {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn push_json(&self, status: u16, body: Value) {
+        self.replies.lock().unwrap().push_back(Ok(GitHubHttpResponse {
+            status,
+            body: serde_json::to_vec(&body).unwrap(),
+        }));
+    }
+
+    pub fn push_raw(&self, status: u16, body: &str) {
+        self.replies.lock().unwrap().push_back(Ok(GitHubHttpResponse {
+            status,
+            body: body.as_bytes().to_vec(),
+        }));
+    }
+
+    pub fn push_error(&self, kind: GitHubTransportErrorKind, message: &str) {
+        self.replies
+            .lock()
+            .unwrap()
+            .push_back(Err(GitHubTransportError::new(kind, message)));
+    }
+
+    pub fn requests(&self) -> Vec<GitHubHttpRequest> {
+        self.requests.lock().unwrap().clone()
+    }
+
+    pub fn count(&self) -> usize {
+        self.requests.lock().unwrap().len()
+    }
+
+    pub fn clear(&self) {
+        self.requests.lock().unwrap().clear();
+        self.replies.lock().unwrap().clear();
+    }
+}
+
+impl GitHubTransport for FakeGitHubTransport {
+    fn send(&self, request: &GitHubHttpRequest) -> Result<GitHubHttpResponse, GitHubTransportError> {
+        self.requests.lock().unwrap().push(request.clone());
+        match self.replies.lock().unwrap().pop_front() {
+            Some(reply) => reply,
+            None => Ok(GitHubHttpResponse {
+                status: 200,
+                body: b"{}".to_vec(),
+            }),
+        }
+    }
+}
+
+/// Scripted git runner: records the exact argv/env/auth request and answers
+/// from a queue (default: success with empty output). No process is spawned.
+#[derive(Default)]
+pub struct FakeGitRunner {
+    replies: Mutex<VecDeque<Result<GitRunResult, GitRunError>>>,
+    requests: Mutex<Vec<GitRunRequest>>,
+}
+
+impl FakeGitRunner {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn push_ok(&self, stdout: &str) {
+        self.push_result(GitRunResult {
+            success: true,
+            exit_code: Some(0),
+            stdout: stdout.to_string(),
+            stderr: String::new(),
+            timed_out: false,
+        });
+    }
+
+    pub fn push_result(&self, result: GitRunResult) {
+        self.replies.lock().unwrap().push_back(Ok(result));
+    }
+
+    pub fn push_fail(&self, stdout: &str, stderr: &str, exit_code: i32) {
+        self.push_result(GitRunResult {
+            success: false,
+            exit_code: Some(exit_code),
+            stdout: stdout.to_string(),
+            stderr: stderr.to_string(),
+            timed_out: false,
+        });
+    }
+
+    pub fn push_error(&self, kind: GitRunErrorKind, message: &str) {
+        self.replies
+            .lock()
+            .unwrap()
+            .push_back(Err(GitRunError::new(kind, message)));
+    }
+
+    pub fn requests(&self) -> Vec<GitRunRequest> {
+        self.requests.lock().unwrap().clone()
+    }
+
+    pub fn count(&self) -> usize {
+        self.requests.lock().unwrap().len()
+    }
+
+    pub fn clear(&self) {
+        self.requests.lock().unwrap().clear();
+        self.replies.lock().unwrap().clear();
+    }
+}
+
+impl GitRunner for FakeGitRunner {
+    fn run(&self, request: &GitRunRequest) -> Result<GitRunResult, GitRunError> {
+        self.requests.lock().unwrap().push(request.clone());
+        match self.replies.lock().unwrap().pop_front() {
+            Some(reply) => reply,
+            None => Ok(GitRunResult {
+                success: true,
+                exit_code: Some(0),
+                stdout: String::new(),
+                stderr: String::new(),
+                timed_out: false,
+            }),
+        }
+    }
+}
+
+/// Deterministic millisecond clock for device-flow interval/expiry tests.
+pub struct FakeForgeClock(AtomicU64);
+
+impl FakeForgeClock {
+    pub fn new(ms: u64) -> Self {
+        Self(AtomicU64::new(ms))
+    }
+
+    pub fn set(&self, ms: u64) {
+        self.0.store(ms, Ordering::SeqCst);
+    }
+
+    pub fn advance(&self, ms: u64) {
+        self.0.fetch_add(ms, Ordering::SeqCst);
+    }
+
+    pub fn now(&self) -> u64 {
+        self.0.load(Ordering::SeqCst)
+    }
+}
+
+impl ForgeClock for FakeForgeClock {
+    fn now_ms(&self) -> u64 {
+        self.0.load(Ordering::SeqCst)
+    }
+}
+
+/// Runs a real `git` command on a temp directory with the fixed flags and
+/// environment (no shell, never the project repository).
+pub fn run_real_git(dir: &Path, args: &[&str]) -> String {
+    let sub: Vec<String> = args.iter().map(|s| s.to_string()).collect();
+    let request = GitRunRequest {
+        workspace: dir.to_path_buf(),
+        args: duyarga_forge::gitcli::build_git_args(dir, &sub),
+        env: duyarga_forge::gitcli::git_env(),
+        stdin: None,
+        auth_token: None,
+        timeout_secs: 30,
+    };
+    let result = duyarga_forge::gitcli::SystemGitRunner
+        .run(&request)
+        .expect("real git runs");
+    assert!(
+        result.success,
+        "git {args:?} failed: stdout={} stderr={}",
+        result.stdout, result.stderr
+    );
+    result.stdout.trim().to_string()
+}
+
+/// Initializes a fresh temp git repository with an initial commit on `main`.
+pub fn init_git_repo(dir: &Path) {
+    run_real_git(dir, &["init", "-q", "-b", "main"]);
+    run_real_git(dir, &["config", "user.email", "test@duyarga.invalid"]);
+    run_real_git(dir, &["config", "user.name", "Duyarga Test"]);
+    run_real_git(dir, &["config", "commit.gpgsign", "false"]);
+    run_real_git(dir, &["config", "core.autocrlf", "false"]);
+}
+
+/// Commits every file currently in the temp repo with a message (explicit
+/// file list - git add -A / . are forbidden by the runner guard).
+pub fn real_git_commit_all(dir: &Path, message: &str) {
+    fn walk(base: &Path, cur: &Path, out: &mut Vec<String>) {
+        let Ok(entries) = std::fs::read_dir(cur) else { return };
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().to_string();
+            if name == ".git" {
+                continue;
+            }
+            let path = entry.path();
+            if path.is_dir() {
+                walk(base, &path, out);
+            } else if let Ok(rel) = path.strip_prefix(base) {
+                out.push(rel.to_string_lossy().replace('\\', "/"));
+            }
+        }
+    }
+    let mut files: Vec<String> = Vec::new();
+    walk(dir, dir, &mut files);
+    files.sort();
+    let mut args: Vec<&str> = vec!["add", "--"];
+    args.extend(files.iter().map(|s| s.as_str()));
+    run_real_git(dir, &args);
+    run_real_git(dir, &["commit", "-q", "-m", message]);
+}
+
+
+/// Test git runner: delegates every command to the REAL system `git` on the
+/// temp repo EXCEPT `push`, which is recorded and answered from a script
+/// (never sent to any remote).
+pub struct HybridGitRunner {
+    push_requests: Mutex<Vec<GitRunRequest>>,
+    push_reply: Mutex<Option<Result<GitRunResult, GitRunError>>>,
+}
+
+impl Default for HybridGitRunner {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl HybridGitRunner {
+    pub fn new() -> Self {
+        Self {
+            push_requests: Mutex::new(Vec::new()),
+            push_reply: Mutex::new(None),
+        }
+    }
+
+    /// Scripts the next push answer (default: success with empty output).
+    pub fn set_push_result(&self, result: Result<GitRunResult, GitRunError>) {
+        *self.push_reply.lock().unwrap() = Some(result);
+    }
+
+    pub fn set_push_fail(&self, stdout: &str, stderr: &str, exit_code: i32) {
+        self.set_push_result(Ok(GitRunResult {
+            success: false,
+            exit_code: Some(exit_code),
+            stdout: stdout.to_string(),
+            stderr: stderr.to_string(),
+            timed_out: false,
+        }));
+    }
+
+    pub fn push_requests(&self) -> Vec<GitRunRequest> {
+        self.push_requests.lock().unwrap().clone()
+    }
+
+    pub fn clear_push_requests(&self) {
+        self.push_requests.lock().unwrap().clear();
+    }
+}
+
+impl GitRunner for HybridGitRunner {
+    fn run(&self, request: &GitRunRequest) -> Result<GitRunResult, GitRunError> {
+        let sub = request
+            .args
+            .get(2 + duyarga_forge::gitcli::GIT_CONFIG_FLAGS.len())
+            .map(|s| s.as_str())
+            .unwrap_or("");
+        if sub == "push" {
+            self.push_requests.lock().unwrap().push(request.clone());
+            if let Some(reply) = self.push_reply.lock().unwrap().take() {
+                return reply;
+            }
+            return Ok(GitRunResult {
+                success: true,
+                exit_code: Some(0),
+                stdout: "Everything up-to-date\n".to_string(),
+                stderr: String::new(),
+                timed_out: false,
+            });
+        }
+        duyarga_forge::gitcli::SystemGitRunner.run(request)
     }
 }

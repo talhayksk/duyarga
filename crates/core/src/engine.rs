@@ -3,6 +3,7 @@
 //! name and wraps results in the contract envelope.
 
 use crate::active_cmd::ActiveRuntime;
+use crate::git_cmd::{DeviceFlowSession, ForgeRuntime};
 use crate::kb_cmd::{load_effective_rule_packs, KbRuntime, KB_RUNTIME_KEY};
 use crate::mapping::*;
 use crate::packages_cmd::PackageRuntime;
@@ -255,6 +256,10 @@ pub struct Engine {
     pub(crate) test_running: Arc<Mutex<HashMap<String, Arc<TestCancelToken>>>>,
     /// Package inventory/update dependencies (#18/#19: registry, process runner, dotnet probe).
     pub(crate) package_runtime: Arc<PackageRuntime>,
+    /// GitHub + git CLI dependencies (#21/#22/#23: transport, git runner, secret store, client id, clock).
+    pub(crate) forge_runtime: Arc<ForgeRuntime>,
+    /// In-memory GitHub device-flow state between start and poll.
+    pub(crate) device_flow: Mutex<Option<DeviceFlowSession>>,
 }
 
 impl Engine {
@@ -329,6 +334,7 @@ impl Engine {
 
     /// Opens the engine with every injectable runtime (AI, active testing,
     /// test execution and packages: registry fetcher, process runner, dotnet probe).
+    /// GitHub/git use the production forge runtime.
     #[allow(clippy::too_many_arguments)]
     pub fn open_with_all_runtimes(
         data_dir: &Path,
@@ -338,6 +344,31 @@ impl Engine {
         active_runtime: Arc<ActiveRuntime>,
         test_runtime: Arc<TestRuntime>,
         package_runtime: Arc<PackageRuntime>,
+    ) -> Result<Engine, ApiError> {
+        Self::open_with_forge_runtime(
+            data_dir,
+            sink,
+            config,
+            ai_runtime,
+            active_runtime,
+            test_runtime,
+            package_runtime,
+            Arc::new(ForgeRuntime::production()),
+        )
+    }
+
+    /// Opens the engine with every injectable runtime including GitHub/git
+    /// (`ForgeRuntime`: transport, git runner, secret store, client id, clock).
+    #[allow(clippy::too_many_arguments)]
+    pub fn open_with_forge_runtime(
+        data_dir: &Path,
+        sink: Arc<dyn EventSink>,
+        config: EngineConfig,
+        ai_runtime: AiRuntime,
+        active_runtime: Arc<ActiveRuntime>,
+        test_runtime: Arc<TestRuntime>,
+        package_runtime: Arc<PackageRuntime>,
+        forge_runtime: Arc<ForgeRuntime>,
     ) -> Result<Engine, ApiError> {
         std::fs::create_dir_all(data_dir).map_err(|e| {
             ApiError::new(
@@ -495,6 +526,11 @@ impl Engine {
             // with `APP_RESTARTED` (no auto-retry; the snapshot stays).
             duyarga_store::repos::packages::recover_running(&conn, &now)
                 .map_err(map_store_error)?;
+            // Auto-plan steps left approved/running by a crash become
+            // `failed` (`APP_RESTARTED`) without re-running; later steps stop
+            // and the plan becomes `stopped_failed` (#23).
+            duyarga_store::repos::auto_plan::recover_running(&conn, &now)
+                .map_err(map_store_error)?;
         }
 
         // Update runtime state: an "updating" state left by a crash resets; any
@@ -538,6 +574,8 @@ impl Engine {
             test_runtime,
             test_running: Arc::new(Mutex::new(HashMap::new())),
             package_runtime,
+            forge_runtime,
+            device_flow: Mutex::new(None),
         })
     }
 
@@ -684,6 +722,25 @@ impl Engine {
             "packages.update.get" => self.cmd_packages_update_get(params),
             "packages.update.revert" => self.cmd_packages_update_revert(params),
             "packages.fix.prepareAi" => self.cmd_packages_fix_prepare_ai(params),
+            "git.status" => self.cmd_git_status(params),
+            "git.auth.status" => self.cmd_git_auth_status(params),
+            "git.auth.startDeviceFlow" => self.cmd_git_auth_start_device_flow(params),
+            "git.auth.pollDeviceFlow" => self.cmd_git_auth_poll_device_flow(params),
+            "git.auth.setPat" => self.cmd_git_auth_set_pat(params),
+            "git.auth.signOut" => self.cmd_git_auth_sign_out(params),
+            "git.prepareBranch" => self.cmd_git_prepare_branch(params),
+            "git.prepareCommit" => self.cmd_git_prepare_commit(params),
+            "git.preparePush" => self.cmd_git_prepare_push(params),
+            "git.preparePr" => self.cmd_git_prepare_pr(params),
+            "git.prs.list" => self.cmd_git_prs_list(params),
+            "git.pr.refreshCi" => self.cmd_git_pr_refresh_ci(params),
+            "autoPlan.generate" => self.cmd_auto_plan_generate(params),
+            "autoPlan.get" => self.cmd_auto_plan_get(params),
+            "autoPlan.editStep" => self.cmd_auto_plan_edit_step(params),
+            "autoPlan.prepareStep" => self.cmd_auto_plan_prepare_step(params),
+            "autoPlan.retryStep" => self.cmd_auto_plan_retry_step(params),
+            "autoPlan.rejectAll" => self.cmd_auto_plan_reject_all(params),
+            "autoPlan.close" => self.cmd_auto_plan_close(params),
             "runtime.stopAll" => self.cmd_runtime_stop_all(),
             other => Err(ApiError::with_details(
                 ErrorCode::UnknownMethod,

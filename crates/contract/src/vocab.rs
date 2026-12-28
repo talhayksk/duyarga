@@ -291,6 +291,98 @@ string_enum!(TestHttpMethod {
     Options => "OPTIONS",
 });
 
+// ---------------------------------------------------------------------------
+// #21/#22/#23 Git / GitHub / CI / auto-plan vocabularies
+// ---------------------------------------------------------------------------
+
+// Remote host classification of the active workspace (`GitRemote.kind`).
+// v1.0 supports GitHub only; any other host stays `other` and module C is off.
+string_enum!(GitRemoteKind {
+    Github => "github",
+    Other => "other",
+    None => "none",
+});
+
+// One changed file of `git.status` (`GitChange.status`).
+string_enum!(GitChangeStatus {
+    Modified => "modified",
+    Added => "added",
+    Deleted => "deleted",
+    Renamed => "renamed",
+    Untracked => "untracked",
+});
+
+// How GitHub is connected (`GitAuthStatus.method`).
+string_enum!(GitAuthMethod {
+    App => "app",
+    Pat => "pat",
+});
+
+// Result state of one `git.auth.pollDeviceFlow` call.
+string_enum!(DeviceFlowState {
+    Pending => "pending",
+    SlowDown => "slow_down",
+    Authorized => "authorized",
+    Expired => "expired",
+    Denied => "denied",
+    Error => "error",
+});
+
+// Executed git action kind (`git_actions.kind`, approval kinds `git_*`).
+string_enum!(GitActionKind {
+    BranchCreate => "branch_create",
+    Commit => "commit",
+    Push => "push",
+    PrCreate => "pr_create",
+});
+
+// Result state of an executed git action (`git_actions.status`).
+string_enum!(GitActionStatus {
+    Succeeded => "succeeded",
+    Failed => "failed",
+    Blocked => "blocked",
+    Cancelled => "cancelled",
+});
+
+// Last known / evaluated CI state of a pull request (`pr_records.last_ci_status`).
+string_enum!(CiStatus {
+    Pending => "pending",
+    Passed => "passed",
+    Failed => "failed",
+    Unknown => "unknown",
+});
+
+// Lifecycle state of an "auto select" plan (`auto_plans.state`).
+string_enum!(AutoPlanState {
+    Proposed => "proposed",
+    InProgress => "in_progress",
+    Completed => "completed",
+    StoppedFailed => "stopped_failed",
+    Rejected => "rejected",
+    Closed => "closed",
+});
+
+// Kind of one auto-plan step (`auto_plan_steps.kind`).
+string_enum!(AutoPlanStepKind {
+    BranchCreate => "branch_create",
+    Commit => "commit",
+    Push => "push",
+    PrCreate => "pr_create",
+    CiWatch => "ci_watch",
+});
+
+// State of one auto-plan step (`auto_plan_steps.state`).
+string_enum!(AutoPlanStepState {
+    AwaitingApproval => "awaiting_approval",
+    Approved => "approved",
+    Running => "running",
+    Succeeded => "succeeded",
+    Failed => "failed",
+    Stopped => "stopped",
+    Rejected => "rejected",
+    Skipped => "skipped",
+});
+
 impl AiProvider {
     pub fn display_name(self) -> &'static str {
         match self {

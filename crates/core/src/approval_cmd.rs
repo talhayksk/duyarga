@@ -185,6 +185,9 @@ impl Engine {
         if row.kind == "package_update" {
             self.abort_package_update(&row.subject_id, "CANCELLED_BY_USER", &now);
         }
+        if row.subject_type == "auto_plan_step" {
+            crate::auto_plan_cmd::on_step_approval_cancelled(self, &row, &now)?;
+        }
         to_value(ApprovalsCancelResult {
             approval: approval_row_to_dto(&updated)?,
         })
@@ -336,12 +339,29 @@ impl Engine {
                 } else {
                     None
                 };
+                // #23: rejecting an auto-plan step approval rejects the step,
+                // stops later steps and closes the plan.
+                let (plan_id, step_id) = if row.subject_type == "auto_plan_step" {
+                    match crate::auto_plan_cmd::on_step_approval_rejected(self, &row, &now)? {
+                        Some((plan_id, step_id)) => (Some(plan_id), Some(step_id)),
+                        None => (None, None),
+                    }
+                } else {
+                    (None, None)
+                };
                 to_value(ApprovalsDecideResult {
                     approval: approval_row_to_dto(&updated)?,
                     active_run_id: None,
                     generated_test_id: rejected_generated,
                     test_run_id: None,
                     update_id: rejected_update,
+                    git_action_id: None,
+                    pr_id: None,
+                    commit_sha: None,
+                    pr_number: None,
+                    pr_url: None,
+                    plan_id,
+                    step_id,
                 })
             }
             ApprovalDecision::Approve => {
@@ -349,6 +369,13 @@ impl Engine {
                 let mut generated_test_id: Option<String> = None;
                 let mut test_run_id: Option<String> = None;
                 let mut update_id: Option<String> = None;
+                let mut git_action_id: Option<String> = None;
+                let mut pr_id: Option<String> = None;
+                let mut commit_sha: Option<String> = None;
+                let mut pr_number: Option<u32> = None;
+                let mut pr_url: Option<String> = None;
+                let mut plan_id: Option<String> = None;
+                let mut step_id: Option<String> = None;
                 match row.kind.as_str() {
                     "fix_apply" => {
                         test_run_id = self.approve_fix_apply(&row, &merged, &now)?;
@@ -374,6 +401,16 @@ impl Engine {
                     "active_run" => {
                         active_run_id = Some(self.approve_active_run(&row, &payload, &now)?);
                     }
+                    "git_branch_create" | "git_commit" | "git_push" | "git_pr_create" => {
+                        let outcome = crate::git_cmd::execute_git_approval(self, &row, &payload, &now)?;
+                        git_action_id = Some(outcome.git_action_id);
+                        pr_id = outcome.pr_id;
+                        commit_sha = outcome.commit_sha;
+                        pr_number = outcome.pr_number;
+                        pr_url = outcome.pr_url;
+                        plan_id = outcome.plan_id;
+                        step_id = outcome.step_id;
+                    }
                     other => {
                         return Err(ApiError::with_details(
                             ErrorCode::Unsupported,
@@ -393,6 +430,13 @@ impl Engine {
                     generated_test_id,
                     test_run_id,
                     update_id,
+                    git_action_id,
+                    pr_id,
+                    commit_sha,
+                    pr_number,
+                    pr_url,
+                    plan_id,
+                    step_id,
                 })
             }
         }

@@ -139,7 +139,7 @@ fn finding(
 #[test]
 fn open_configures_pragmas_and_records_migrations() {
     let (db, _dir) = open_db("pragmas");
-    assert_eq!(db.schema_version(), 11);
+    assert_eq!(db.schema_version(), 12);
     let conn = db.conn();
     let journal: String = conn
         .query_row("PRAGMA journal_mode", [], |r| r.get(0))
@@ -174,6 +174,7 @@ fn open_configures_pragmas_and_records_migrations() {
             (9, "generated_tests_and_fixes".to_string(), NOW.to_string()),
             (10, "e2e_runs".to_string(), NOW.to_string()),
             (11, "packages_updates".to_string(), NOW.to_string()),
+            (12, "git_ci_autoplan".to_string(), NOW.to_string()),
         ]
     );
 }
@@ -463,7 +464,7 @@ fn reopening_an_up_to_date_database_is_a_noop() {
         settings::set(&db.conn(), "telemetry_enabled", &serde_json::json!(false), NOW).unwrap();
     }
     let db = Database::open(&path, NOW2).unwrap();
-    assert_eq!(db.schema_version(), 11);
+    assert_eq!(db.schema_version(), 12);
     assert!(!dir.join("backups").exists(), "no backup when nothing is pending");
     let value = settings::get(&db.conn(), "telemetry_enabled").unwrap();
     assert_eq!(value, Some(serde_json::json!(false)));
@@ -480,7 +481,7 @@ fn pending_migration_takes_a_backup_first_and_prunes_old_ones() {
     }
     // Same database opened by the newer build -> pending migrations + backup.
     let db = Database::open(&path, NOW2).unwrap();
-    assert_eq!(db.schema_version(), 11);
+    assert_eq!(db.schema_version(), 12);
     let backups: Vec<PathBuf> = std::fs::read_dir(dir.join("backups"))
         .unwrap()
         .map(|e| e.unwrap().path())
@@ -1263,7 +1264,7 @@ fn migration_0006_preserves_ai_rows_fk_links_and_extends_the_provider_check() {
     // Upgrade to the latest schema: migration 0006 rebuilds both tables with foreign keys off
     // (and later migrations apply on top).
     let db = Database::open(&path, NOW2).unwrap();
-    assert_eq!(db.schema_version(), 11);
+    assert_eq!(db.schema_version(), 12);
     assert!(dir.join("backups").exists(), "pre-5 backup was taken");
     let mut backup_names: Vec<String> = std::fs::read_dir(dir.join("backups"))
         .unwrap()
@@ -1458,7 +1459,7 @@ fn migration_0007_adds_active_testing_tables_and_rebuilds_approvals_without_null
 
     // Upgrade to the latest schema: migration 0007 rebuilds `approvals` with foreign keys off.
     let db = Database::open(&path, NOW2).unwrap();
-    assert_eq!(db.schema_version(), 11);
+    assert_eq!(db.schema_version(), 12);
     let conn = db.conn();
     let fk: i64 = conn.query_row("PRAGMA foreign_keys", [], |r| r.get(0)).unwrap();
     assert_eq!(fk, 1, "foreign keys are re-enabled after the migration");
@@ -1631,7 +1632,7 @@ fn migration_0008_adds_test_runs_and_results_with_constraints_and_recovery() {
     // Upgrade to the latest schema: migration 0008 applies on the schema-7 DB
     // (and 0009/0010 apply on top; the 0008 tables/constraints stay as asserted).
     let db = Database::open(&path, NOW2).unwrap();
-    assert_eq!(db.schema_version(), 11);
+    assert_eq!(db.schema_version(), 12);
     let conn = db.conn();
 
     // A run row starts as running with zero totals.
@@ -2022,7 +2023,7 @@ fn migration_0009_adds_generated_tests_and_test_fix_columns_preserving_rows() {
     // Upgrade to schema 10 (migration 0009 rebuilds ai_calls/approvals with FKs off;
     // 0010 extends the test framework CHECKs).
     let db = Database::open(&path, NOW2).unwrap();
-    assert_eq!(db.schema_version(), 11);
+    assert_eq!(db.schema_version(), 12);
     let conn = db.conn();
     let fk: i64 = conn.query_row("PRAGMA foreign_keys", [], |r| r.get(0)).unwrap();
     assert_eq!(fk, 1, "foreign keys are re-enabled after the migration");
@@ -2265,7 +2266,7 @@ fn migration_0010_extends_test_framework_checks_and_preserves_runs_results_and_l
     // Upgrade to schema 10 (migration 0010 rebuilds both test tables with the
     // `angular_e2e` framework value and FKs off + foreign_key_check).
     let db = Database::open(&path, NOW2).unwrap();
-    assert_eq!(db.schema_version(), 11);
+    assert_eq!(db.schema_version(), 12);
     let conn = db.conn();
     let fk: i64 = conn.query_row("PRAGMA foreign_keys", [], |r| r.get(0)).unwrap();
     assert_eq!(fk, 1, "foreign keys are re-enabled after the migration");
@@ -2457,7 +2458,7 @@ fn migration_11_packages_updates_preserves_schema_10_rows_and_extends_checks() {
     // Upgrade to schema 11 (0011 rebuilds ai_calls/approvals with FKs off and
     // adds the packages tables).
     let db = Database::open(&path, NOW2).unwrap();
-    assert_eq!(db.schema_version(), 11);
+    assert_eq!(db.schema_version(), 12);
     let conn = db.conn();
     let fk: i64 = conn.query_row("PRAGMA foreign_keys", [], |r| r.get(0)).unwrap();
     assert_eq!(fk, 1, "foreign keys are re-enabled after the migration");
@@ -2606,4 +2607,212 @@ fn migration_11_packages_updates_preserves_schema_10_rows_and_extends_checks() {
         .query_row("SELECT COUNT(*) FROM fixes WHERE id = 'fix-11'", [], |r| r.get(0))
         .unwrap();
     assert_eq!(fix_left, 0);
+}
+
+#[test]
+fn migration_12_git_ci_autoplan_preserves_schema_11_rows_and_adds_tables() {
+    let dir = temp_dir("mig12");
+    let path = dir.join("duyarga.db");
+
+    // Schema-11 database (migrations 1..=11) with an existing approval row.
+    {
+        let db = Database::open_with_migrations(&path, &MIGRATIONS[..11], NOW).unwrap();
+        assert_eq!(db.schema_version(), 11);
+        let conn = db.conn();
+        insert_workspace(&conn, "ws-12", "C:/work/r12");
+        insert_session(&conn, "sess-12", "ws-12");
+        conn.execute(
+            "INSERT INTO approvals (id, session_id, kind, subject_type, subject_id, status,
+                                    payload_json, payload_hash, requested_at)
+             VALUES ('ap-12', 'sess-12', 'test_write', 'generated_test', 'gen-12', 'pending', '{}', 'ph', ?1)",
+            rusqlite::params![NOW],
+        )
+        .unwrap();
+        // Pre-0012 CHECKs reject the git approval kinds.
+        assert!(conn
+            .execute(
+                "INSERT INTO approvals (id, session_id, kind, subject_type, subject_id, payload_json,
+                                        payload_hash, requested_at)
+                 VALUES ('ap-12-g', 'sess-12', 'git_commit', 'workspace', 'ws-12', '{}', 'ph', ?1)",
+                rusqlite::params![NOW],
+            )
+            .is_err());
+    }
+
+    // Upgrade to schema 12.
+    let db = Database::open(&path, NOW2).unwrap();
+    assert_eq!(db.schema_version(), 12);
+    let conn = db.conn();
+    let fk: i64 = conn.query_row("PRAGMA foreign_keys", [], |r| r.get(0)).unwrap();
+    assert_eq!(fk, 1, "foreign keys are re-enabled after the migration");
+    let fk_violations: i64 = conn
+        .query_row("SELECT COUNT(*) FROM pragma_foreign_key_check", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(fk_violations, 0, "foreign_key_check is clean after 0012");
+
+    // Existing approval rows survive untouched.
+    let ap = duyarga_store::repos::approvals::get(&conn, "ap-12").unwrap().unwrap();
+    assert_eq!(ap.kind, "test_write");
+    assert_eq!(ap.status, "pending");
+
+    // The four git approval kinds are accepted; unknown kinds still rejected.
+    for kind in ["git_branch_create", "git_commit", "git_push", "git_pr_create"] {
+        conn.execute(
+            "INSERT INTO approvals (id, session_id, kind, subject_type, subject_id, payload_json,
+                                    payload_hash, requested_at)
+             VALUES (?1, 'sess-12', ?2, 'workspace', 'ws-12', '{}', 'ph', ?3)",
+            rusqlite::params![format!("ap-12-{kind}"), kind, NOW],
+        )
+        .unwrap_or_else(|e| panic!("approval kind {kind} rejected: {e}"));
+    }
+    assert!(conn
+        .execute(
+            "INSERT INTO approvals (id, session_id, kind, subject_type, subject_id, payload_json,
+                                    payload_hash, requested_at)
+             VALUES ('ap-12-bad', 'sess-12', 'git_rebase', 'workspace', 'ws-12', '{}', 'ph', ?1)",
+            rusqlite::params![NOW],
+        )
+        .is_err());
+
+    // git_actions: kind/status CHECKs + cascade with the session.
+    conn.execute(
+        "INSERT INTO git_actions (id, session_id, approval_id, kind, status, files_json, branch, remote,
+                                  remote_url, commit_sha, pr_number, pr_url, output_summary, started_at, finished_at)
+         VALUES ('ga-1', 'sess-12', 'ap-12-git_commit', 'commit', 'succeeded', '[\"a.cs\"]', 'feature/x', 'origin',
+                 'https://github.com/o/r', 'abc1234', NULL, NULL, 'ok', ?1, ?1)",
+        rusqlite::params![NOW],
+    )
+    .unwrap();
+    assert!(conn
+        .execute(
+            "INSERT INTO git_actions (id, session_id, kind, status, started_at)
+             VALUES ('ga-bad', 'sess-12', 'rebase', 'succeeded', ?1)",
+            rusqlite::params![NOW],
+        )
+        .is_err());
+    assert!(conn
+        .execute(
+            "INSERT INTO git_actions (id, session_id, kind, status, started_at)
+             VALUES ('ga-bad2', 'sess-12', 'push', 'running', ?1)",
+            rusqlite::params![NOW],
+        )
+        .is_err());
+    conn.execute("DELETE FROM git_actions WHERE id = 'ga-1'", []).unwrap();
+
+    // auto_plans / auto_plan_steps: UNIQUE(plan_id, ord), state CHECK, cascade.
+    conn.execute(
+        "INSERT INTO auto_plans (id, session_id, state, base_head_sha, created_at)
+         VALUES ('plan-1', 'sess-12', 'proposed', 'abc1234', ?1)",
+        rusqlite::params![NOW],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO auto_plan_steps (id, plan_id, ord, kind, params_json, state, error_message, result_summary)
+         VALUES ('step-1', 'plan-1', 1, 'branch_create', '{}', 'awaiting_approval', NULL, NULL)",
+        [],
+    )
+    .unwrap();
+    assert!(conn
+        .execute(
+            "INSERT INTO auto_plan_steps (id, plan_id, ord, kind, params_json, state)
+             VALUES ('step-dup', 'plan-1', 1, 'commit', '{}', 'awaiting_approval')",
+            [],
+        )
+        .is_err(), "UNIQUE(plan_id, ord) holds");
+    assert!(conn
+        .execute(
+            "INSERT INTO auto_plan_steps (id, plan_id, ord, kind, params_json, state)
+             VALUES ('step-bad', 'plan-1', 2, 'commit', '{}', 'blocked')",
+            [],
+        )
+        .is_err());
+
+    // pr_records UNIQUE(workspace_id, number) + ci_polls cascade + last 100 prune.
+    conn.execute(
+        "INSERT INTO pr_records (id, session_id, workspace_id, git_action_id, number, url, title,
+                                 head_branch, base_branch, repo_owner, repo_name, remote_name, head_sha,
+                                 state, last_ci_status)
+         VALUES ('pr-1', 'sess-12', 'ws-12', NULL, 7, 'https://github.com/o/r/pull/7', 'Fix',
+                 'feature/x', 'main', 'o', 'r', 'origin', 'abc1234', 'open', 'unknown')",
+        [],
+    )
+    .unwrap();
+    assert!(conn
+        .execute(
+            "INSERT INTO pr_records (id, session_id, workspace_id, number, url, title, head_branch, base_branch, state)
+             VALUES ('pr-dup', 'sess-12', 'ws-12', 7, 'u', 't', 'h', 'b', 'open')",
+            [],
+        )
+        .is_err());
+    for i in 0..5 {
+        conn.execute(
+            "INSERT INTO ci_polls (id, pr_id, polled_at, overall, checks_json, error)
+             VALUES (?1, 'pr-1', ?2, 'pending', '[]', NULL)",
+            rusqlite::params![format!("poll-{i}"), format!("2026-12-28T10:00:0{i}.000Z")],
+        )
+        .unwrap();
+    }
+    duyarga_store::repos::git::prune_ci_polls(&conn, "pr-1", 3).unwrap();
+    assert_eq!(duyarga_store::repos::git::list_ci_polls(&conn, "pr-1").unwrap().len(), 3);
+
+    // Startup recovery: a running step becomes failed (APP_RESTARTED), later
+    // awaiting steps stop, its pending approval is invalidated, plan stopped_failed.
+    conn.execute(
+        "INSERT INTO auto_plan_steps (id, plan_id, ord, kind, params_json, state)
+         VALUES ('step-2', 'plan-1', 2, 'commit', '{}', 'running')",
+        [],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO auto_plan_steps (id, plan_id, ord, kind, params_json, state)
+         VALUES ('step-3', 'plan-1', 3, 'push', '{}', 'awaiting_approval')",
+        [],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO auto_plans (id, session_id, state, base_head_sha, created_at)
+         VALUES ('plan-2', 'sess-12', 'in_progress', 'abc1234', ?1)",
+        rusqlite::params![NOW],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO auto_plan_steps (id, plan_id, ord, kind, params_json, state)
+         VALUES ('step-r', 'plan-2', 1, 'commit', '{}', 'running')",
+        [],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO approvals (id, session_id, kind, subject_type, subject_id, status, payload_json, payload_hash, requested_at)
+         VALUES ('ap-step-r', 'sess-12', 'git_commit', 'auto_plan_step', 'step-r', 'pending', '{}', 'ph', ?1)",
+        rusqlite::params![NOW],
+    )
+    .unwrap();
+    let recovered = duyarga_store::repos::auto_plan::recover_running(&conn, NOW2).unwrap();
+    assert_eq!(recovered, 2);
+    let step2 = duyarga_store::repos::auto_plan::get_step(&conn, "step-2").unwrap().unwrap();
+    assert_eq!(step2.state, "failed");
+    assert!(step2.error_message.as_deref().unwrap_or("").contains("APP_RESTARTED"));
+    let step3 = duyarga_store::repos::auto_plan::get_step(&conn, "step-3").unwrap().unwrap();
+    assert_eq!(step3.state, "stopped");
+    let plan1 = duyarga_store::repos::auto_plan::get_plan(&conn, "plan-1").unwrap().unwrap();
+    assert_eq!(plan1.state, "stopped_failed");
+    assert_eq!(plan1.close_reason.as_deref(), Some("app_restarted"));
+    let plan2 = duyarga_store::repos::auto_plan::get_plan(&conn, "plan-2").unwrap().unwrap();
+    assert_eq!(plan2.state, "stopped_failed");
+    let ap_step = duyarga_store::repos::approvals::get(&conn, "ap-step-r").unwrap().unwrap();
+    assert_eq!(ap_step.status, "invalidated");
+    assert_eq!(ap_step.invalidated_reason.as_deref(), Some("app_restarted"));
+
+    // Deleting the session cascades to plans, steps, PRs, polls and git actions.
+    conn.execute("DELETE FROM sessions WHERE id = 'sess-12'", []).unwrap();
+    let remaining: i64 = conn
+        .query_row(
+            "SELECT (SELECT COUNT(*) FROM auto_plans) + (SELECT COUNT(*) FROM auto_plan_steps)
+                  + (SELECT COUNT(*) FROM pr_records) + (SELECT COUNT(*) FROM ci_polls)
+                  + (SELECT COUNT(*) FROM git_actions)",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(remaining, 0, "session delete cascades through the module C tables");
 }

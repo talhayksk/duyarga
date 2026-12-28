@@ -1,0 +1,104 @@
+{
+  "round": 11,
+  "tickets": ["#21", "#22", "#23"],
+  "note": "Cross-layer contract fixture for round 11 (Git/CI changes, approved branch/commit/push/PR, CI refresh and the auto-select plan): git.status, git.auth.status, git.prs.list, git.prepareCommit, git.preparePush, git.preparePr, approvals.decide (git_* / auto plan step approvals), git.pr.refreshCi, autoPlan.generate, autoPlan.get, autoPlan.editStep and autoPlan.prepareStep. Placeholders: <WORKSPACE_ID>, <APPROVAL_ID>, <STEP_ID>, <PLAN_ID>, <PR_ID>, <CLIENT_REQUEST_ID> (git-commit-/git-push-/git-pr-/auto-step- prefixes). Consumed by packages/ui/src/r11-cross-layer.test.tsx (FE emits these shapes against the BE-shaped MockTransport) and reusable for a QA cross-layer replay against the real core. Git auth connect (device flow / PAT) and autoPlan.retryStep/rejectAll/close are covered by git.mock.test.ts and the screen tests, not normalized here.",
+  "steps": [
+    {
+      "step": "git-status",
+      "method": "git.status",
+      "params": { "workspace_id": "<WORKSPACE_ID>" },
+      "expectKeys": ["is_repo", "workspace_id", "remote", "changes", "github_connected", "auto_select_enabled"]
+    },
+    {
+      "step": "git-auth-status",
+      "method": "git.auth.status",
+      "params": {},
+      "expectKeys": ["connected", "app_configured"]
+    },
+    {
+      "step": "git-prs-list",
+      "method": "git.prs.list",
+      "params": { "workspace_id": "<WORKSPACE_ID>" },
+      "expectKeys": ["prs"]
+    },
+    {
+      "step": "git-prepare-commit",
+      "method": "git.prepareCommit",
+      "params": {
+        "files": [
+          "src/Siparis.Api/Services/OrderImportService.cs",
+          "src/Siparis.Api/Siparis.Api.csproj",
+          "src/Siparis.Web/package.json"
+        ],
+        "message": "fix(guvenlik): BinaryFormatter deserialization'ı kaldır (CWE-502)"
+      },
+      "expectKeys": ["approval_id", "payload_hash", "payload"]
+    },
+    {
+      "step": "git-prepare-push",
+      "method": "git.preparePush",
+      "params": {},
+      "expectKeys": ["approval_id", "payload_hash", "payload"]
+    },
+    {
+      "step": "git-prepare-pr",
+      "method": "git.preparePr",
+      "params": {
+        "title": "fix(guvenlik): BinaryFormatter deserialization'ı kaldır (CWE-502)",
+        "body": "",
+        "include_evidence": true
+      },
+      "expectKeys": ["approval_id", "payload_hash", "payload"]
+    },
+    {
+      "step": "approvals-decide-git",
+      "method": "approvals.decide",
+      "params": {
+        "approval_id": "<APPROVAL_ID>",
+        "decision": "approve",
+        "client_request_id": "<CLIENT_REQUEST_ID>"
+      },
+      "expectKeys": ["approval", "git_action_id"]
+    },
+    {
+      "step": "git-pr-refresh-ci",
+      "method": "git.pr.refreshCi",
+      "params": { "pr_id": "<PR_ID>" },
+      "expectKeys": ["id", "number", "url", "last_ci_status"]
+    },
+    {
+      "step": "auto-plan-generate",
+      "method": "autoPlan.generate",
+      "params": {},
+      "expectKeys": ["id", "session_id", "workspace_id", "state", "base_head_sha", "steps"]
+    },
+    {
+      "step": "auto-plan-get",
+      "method": "autoPlan.get",
+      "params": { "plan_id": "<PLAN_ID>" },
+      "expectKeys": ["id", "state", "steps"]
+    },
+    {
+      "step": "auto-plan-edit-step",
+      "method": "autoPlan.editStep",
+      "params": {
+        "step_id": "<STEP_ID>",
+        "params": {
+          "files": [
+            "src/Siparis.Api/Services/OrderImportService.cs",
+            "src/Siparis.Api/Siparis.Api.csproj",
+            "src/Siparis.Web/package.json"
+          ],
+          "message": "fix(guvenlik): plan adimi duzenlendi (CWE-502)"
+        }
+      },
+      "expectKeys": ["id", "ord", "kind", "params", "params_edited", "state"]
+    },
+    {
+      "step": "auto-plan-prepare-step",
+      "method": "autoPlan.prepareStep",
+      "params": { "step_id": "<STEP_ID>" },
+      "expectKeys": ["approval_id", "step_id", "plan_id", "kind", "payload_hash", "payload"]
+    }
+  ]
+}

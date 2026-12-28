@@ -1020,6 +1020,7 @@ dependencies = [
  "duyarga-ai",
  "duyarga-contract",
  "duyarga-fix",
+ "duyarga-forge",
  "duyarga-knowledge",
  "duyarga-packages",
  "duyarga-report",
@@ -1040,6 +1041,17 @@ version = "0.1.0"
 dependencies = [
  "duyarga-contract",
  "duyarga-wsops",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "duyarga-forge"
+version = "0.1.0"
+dependencies = [
+ "duyarga-contract",
+ "regex",
+ "reqwest",
  "serde",
  "serde_json",
 ]

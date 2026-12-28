@@ -18,4 +18,32 @@ test_run_id?: string,
 /**
  * Set when a `package_update` approval was decided (approve or reject): its update (#19).
  */
-update_id?: string, };
+update_id?: string, 
+/**
+ * Set when a `git_*` approval was decided and a git action row was executed (#21/#22/#23).
+ */
+git_action_id?: string, 
+/**
+ * Set when a `git_pr_create` approval created (or refused) a PR record (#22).
+ */
+pr_id?: string, 
+/**
+ * Commit SHA produced by an approved `git_commit` / `git_push` / `git_pr_create` (#21).
+ */
+commit_sha?: string, 
+/**
+ * PR number created by an approved `git_pr_create` (#22).
+ */
+pr_number?: number, 
+/**
+ * PR URL created by an approved `git_pr_create` (#22).
+ */
+pr_url?: string, 
+/**
+ * Auto plan affected when an `auto_plan_step` approval was decided (#23).
+ */
+plan_id?: string, 
+/**
+ * Auto plan step affected when an `auto_plan_step` approval was decided (#23).
+ */
+step_id?: string, };

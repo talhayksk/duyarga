@@ -203,6 +203,27 @@ const MESSAGES: Record<string, string> = {
     'Bu güncelleme için AI düzeltmesi uygulanamaz (güncelleme doğrulanmadı durumunda değil). Durum değişmedi.',
   UPDATE_FIX_BAD_RESPONSE:
     'AI yanıtı uygulanabilir bir düzeltme içermiyor. Yeniden deneyin.',
+  /* --- round 11 (#21/#22/#23 git/CI + auto select plan) codes from crates/contract ErrorCode --- */
+  GITHUB_APP_NOT_CONFIGURED:
+    'GitHub App yapılandırılmamış; kişisel erişim belirteci (PAT) ile bağlanabilirsiniz.',
+  GITHUB_API_ERROR:
+    'GitHub API isteği başarısız oldu. İnternet bağlantınızı kontrol edip yeniden deneyin.',
+  GITHUB_PROTECTED_BRANCH:
+    'Hedef dal korumalı; doğrudan push yapılmaz — yeni dal oluşturup PR açın.',
+  GITHUB_PR_EXISTS: 'Bu dal için zaten açık bir PR var.',
+  NOT_A_GIT_REPO: 'Bu klasör bir git deposu değil.',
+  GIT_BRANCH_INVALID:
+    'Dal adı geçersiz. Yalnız harf, rakam, nokta, alt çizgi, tire ve / kullanın (en fazla 100 karakter, ".." yok).',
+  GIT_COMMIT_FAILED: 'Commit oluşturulamadı (git hatası veya hook reddi). Çalışma alanı değişmedi.',
+  GIT_PUSH_FAILED:
+    'Push tamamlanamadı (uzak depoda yeni commit’ler olabilir veya ağ hatası). Uzak depo ve yerel dal değişmedi.',
+  GIT_NOTHING_TO_COMMIT: 'Commit edilecek değişiklik yok.',
+  GIT_ACTION_FAILED: 'Git işlemi tamamlanamadı. Çalışma alanınız değişmedi; yeniden deneyin.',
+  AUTO_SELECT_DISABLED:
+    '"Otomatik seçim" modu kapalı; plan hazırlanmaz. Önce modu açın.',
+  AUTO_PLAN_NOT_FOUND: 'Plan bulunamadı; yeniden plan hazırlayın.',
+  AUTO_PLAN_INVALID_STATE:
+    'Plan bu adımda bu işlemi kabul etmiyor; ekranı yenileyip yeniden deneyin.',
 };
 
 const FALLBACK = 'Beklenmeyen bir hata oluştu. Yeniden deneyin.';
@@ -277,6 +298,16 @@ export function userMessageForError(error: ErrorLike): string {
   if (code.startsWith('INVENTORY_')) return MESSAGES.INVENTORY_READ_FAILED as string;
   if (code.startsWith('UPDATE_')) {
     return 'Güncelleme işlemi tamamlanamadı; ekranı yenileyip yeniden deneyin.';
+  }
+  // Unknown git / GitHub failures keep one honest copy per family.
+  if (code.startsWith('GIT_')) {
+    return 'Git işlemi tamamlanamadı; ekranı yenileyip yeniden deneyin.';
+  }
+  if (code.startsWith('GITHUB_')) {
+    return 'GitHub işlemi tamamlanamadı; bağlantıyı kontrol edip yeniden deneyin.';
+  }
+  if (code.startsWith('AUTO_PLAN_')) {
+    return 'Plan işlemi tamamlanamadı; ekranı yenileyip yeniden deneyin.';
   }
   return FALLBACK;
 }

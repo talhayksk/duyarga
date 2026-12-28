@@ -13,7 +13,7 @@ const KB_SOURCE_LINE =
   'Bilgi tabanı 2026.12.21 • 21.12.2026 • Kaynak: OSV/GHSA (NuGet, npm) + FIRST EPSS - gömülü başlangıç';
 
 describe('E-04 shell', () => {
-  it('renders landmarks, navigation (disabled modules marked "yakında"), workspace, version and status bar', async () => {
+  it('renders landmarks, navigation (only the disabled module is marked "yakında"), workspace, version and status bar', async () => {
     setOffline(true);
     const mock = createMock();
     await seedReady(mock);
@@ -27,16 +27,18 @@ describe('E-04 shell', () => {
     expect(screen.getByRole('main')).toBeInTheDocument();
     expect(screen.getByRole('link', { name: 'İçeriğe geç' })).toBeInTheDocument();
 
-    // Navigation: five enabled routes (Panel, Güvenlik, Testler, Kanıt Raporu, Ayarlar), two disabled with "yakında"
+    // Navigation: six enabled routes (Panel, Güvenlik, Testler, Git/CI, Kanıt Raporu, Ayarlar),
+    // and only "İzleme" is still disabled with "yakında" (Git/CI is live since #21/#22/#23).
     const nav = screen.getByRole('navigation', { name: 'Ana gezinme' });
     const panelLink = within(nav).getByRole('link', { name: 'Panel' });
     expect(panelLink).toHaveAttribute('aria-current', 'page');
     expect(within(nav).getByRole('link', { name: 'Güvenlik' })).toBeInTheDocument();
     expect(within(nav).getByRole('link', { name: 'Testler' })).toBeInTheDocument();
+    expect(within(nav).getByRole('link', { name: 'Git/CI' })).toBeInTheDocument();
     expect(within(nav).getByRole('link', { name: 'Kanıt Raporu' })).toBeInTheDocument();
     expect(within(nav).getByRole('link', { name: 'Ayarlar' })).toBeInTheDocument();
 
-    for (const label of ['Git/CI', 'İzleme']) {
+    for (const label of ['İzleme']) {
       const disabled = within(nav).getByText(label).closest('[aria-disabled="true"]');
       expect(disabled, label).not.toBeNull();
       expect(disabled!.textContent).toContain('yakında');

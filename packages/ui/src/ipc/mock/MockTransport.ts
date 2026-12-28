@@ -94,6 +94,7 @@ import type {
   ReportItem,
   ReportPreviewResult,
   ReportSection,
+  ReportTable,
   ReportsExportParams,
   ReportsPreviewParams,
   IpcErrorPayload,
@@ -175,6 +176,38 @@ import type {
   WorkspaceGetActiveResult,
   WorkspacePathParams,
   WorkspaceSetActiveParams,
+  AutoPlan,
+  AutoPlanEditStepParams,
+  AutoPlanGenerateParams,
+  AutoPlanIdParams,
+  AutoPlanPrepareStepResult,
+  AutoPlanStep,
+  AutoPlanStepEditParams,
+  AutoPlanStepIdParams,
+  AutoPlanStepKind,
+  AutoPlanStepParams,
+  DeviceFlowPoll,
+  DeviceFlowStart,
+  GitAction,
+  GitActionKind,
+  GitAuthMethod,
+  GitAuthSetPatParams,
+  GitAuthStatus,
+  GitBranchApprovalPayload,
+  GitCommitApprovalPayload,
+  GitPrepareBranchParams,
+  GitPrepareCommitParams,
+  GitPreparePrParams,
+  GitPreparePushParams,
+  GitPrepareResult,
+  GitPrApprovalPayload,
+  GitPrRefreshCiParams,
+  GitPrsListParams,
+  GitPrsListResult,
+  GitPushApprovalPayload,
+  GitStatus,
+  GitStatusParams,
+  PullRequestRecord,
 } from '../contract';
 import {
   ACTIVE_STATEMENT_VERSION,
@@ -200,9 +233,25 @@ import { contextDestinationLabel, decisionOptionLabel } from '../../domain/decis
 import {
   FIX_STATE_LABELS,
   fixationOutcomeLabel,
+  gitErrorMessage,
   toFixProposalView,
   toPackageUpdateView,
 } from '../adapters';
+import {
+  GIT_REPORT_SECTION_TITLE,
+  GIT_STATEMENTS_LINE,
+  autoPlanCiResultSummary,
+  gitActionKindLabel,
+  gitActionStatusLabel,
+  gitShortSha,
+  reportAutoPlanStateLabel,
+  reportAutoPlanStepKindLabel,
+  reportAutoPlanStepStateLabel,
+  reportCiStatusLabel,
+  reportGitPrRef,
+  reportPrStateLabel,
+  validateBranchName,
+} from '../../domain/git';
 import {
   formatTestSummary,
   formatUpdateItemChange,
@@ -288,12 +337,22 @@ import {
   updatedKbStatus,
   workspaceFromDetection,
   type FolderSpec,
+  MOCK_GIT_DEFAULT_BRANCH,
+  MOCK_GIT_EVIDENCE_SUMMARY,
+  MOCK_GIT_SUGGESTED_BRANCH,
+  MOCK_GIT_SUGGESTED_MESSAGE,
+  MOCK_PR_BODY,
+  buildMockGitState,
+  mockGitChangesSummary,
+  type MockGitPreset,
+  type MockGitWorkspaceState,
 } from './fixtures';
 
 export type {
   MockPackageFixGuard,
   MockPackageInventoryPreset,
   MockPackageUpdateOutcome,
+  MockGitPreset,
 } from './fixtures';
 
 export interface MockTransportOptions {
@@ -397,6 +456,30 @@ interface MockFix {
   updateId?: string | null;
 }
 
+/** #21/#22: deterministic CI refresh outcomes for `git.pr.refreshCi`. */
+export type MockCiOutcome = 'pending' | 'passed' | 'failed' | 'unknown';
+
+/** #21/#22: executed git action row (`git_actions`). */
+interface MockGitActionRecord {
+  action: GitAction;
+  approvalId: string | null;
+  workspaceId: string;
+  sessionId: string;
+}
+
+/** #22: one pull request record (`pr_records`). */
+interface MockPrRecord {
+  pr: PullRequestRecord;
+  sessionId: string;
+}
+
+/** #23: one auto plan (`auto_plans` + `auto_plan_steps`). */
+interface MockAutoPlanRecord {
+  plan: AutoPlan;
+  workspaceId: string;
+  sessionId: string;
+}
+
 /** #18/#19/#20: one package inventory row bound to a workspace. */
 interface MockPackageInventoryRecord {
   inventory: PackageInventory;
@@ -427,11 +510,28 @@ type MockApprovalStatus =
   | 'failed'
   | 'cancelled';
 
+type MockGitApprovalKind =
+  | 'git_branch_create'
+  | 'git_commit'
+  | 'git_push'
+  | 'git_pr_create';
+
 interface MockApproval {
   approval_id: string;
   session_id: string | null;
-  kind: 'fix_apply' | 'active_run' | 'test_write' | 'package_update';
-  subject_type: 'fix' | 'active_run' | 'generated_test' | 'package_update';
+  kind:
+    | 'fix_apply'
+    | 'active_run'
+    | 'test_write'
+    | 'package_update'
+    | MockGitApprovalKind;
+  subject_type:
+    | 'fix'
+    | 'active_run'
+    | 'generated_test'
+    | 'package_update'
+    | 'git_action'
+    | 'auto_plan_step';
   subject_id: string;
   status: MockApprovalStatus;
   payload: Record<string, unknown>;
@@ -715,6 +815,31 @@ export class MockTransport {
   private packageFixOutcomeQueue: Array<'verified' | 'still_open' | 'unverified'> = [];
   private packageFixSeq = 0;
   private packageTimer: ReturnType<typeof setInterval> | null = null;
+
+  /* Round 11 (#21/#22/#23): git state, GitHub auth, PR/CI records, auto plans. */
+  private gitPreset: MockGitPreset = 'github_changes';
+  private gitStates = new Map<string, MockGitWorkspaceState>();
+  private gitAuthState: {
+    connected: boolean;
+    method: GitAuthMethod | null;
+    login: string | null;
+    appConfigured: boolean;
+  } = { connected: false, method: null, login: null, appConfigured: true };
+  private devicePollScript: DeviceFlowPoll[] | null = null;
+  private gitContextChangeQueue: boolean[] = [];
+  private gitCommitFailureQueue: Array<string | null> = [];
+  private gitPushFailureQueue: Array<string | null> = [];
+  private prExistsQueue: boolean[] = [];
+  private gitActionSeq = 0;
+  private gitCommitSeq = 0;
+  private approvalGitSeq = 0;
+  private gitActions: MockGitActionRecord[] = [];
+  private prRecords: MockPrRecord[] = [];
+  private prSeq = 0;
+  private ciOutcomeQueue: MockCiOutcome[] = [];
+  private autoPlans: MockAutoPlanRecord[] = [];
+  private autoPlanSeq = 0;
+  private autoPlanStepSeq = 0;
 
   /* Round 4 (#10) state: evidence report exports + simulated file system + format support. */
   private reportExports: ReportExportResult[] = [];
@@ -1349,6 +1474,57 @@ export class MockTransport {
     }
   }
 
+  /* ------------- Round 11 test / preview controls (#21-#23) ------------- */
+
+  /** Selects the workspace git state preset (resets any in-memory git state). */
+  setGitPreset(preset: MockGitPreset): void {
+    this.gitPreset = preset;
+    this.gitStates.clear();
+  }
+
+  /** Marks the GitHub App client id as configured / missing (`DUYARGA_GITHUB_CLIENT_ID`). */
+  setGitAppConfigured(configured: boolean): void {
+    this.gitAuthState.appConfigured = configured;
+  }
+
+  /** Directly connects GitHub (bypasses the device flow / PAT validation for tests). */
+  connectGitHub(args: { login?: string; method?: GitAuthMethod } = {}): void {
+    this.gitAuthState.connected = true;
+    this.gitAuthState.method = args.method ?? 'app';
+    this.gitAuthState.login = args.login ?? 'elif-kaya';
+    this.emit(EVENTS.gitUpdated, { workspace_id: this.activeWorkspaceId ?? 'mock-ws' });
+  }
+
+  /** Scripts the device-flow poll results returned by successive `git.auth.pollDeviceFlow` calls. */
+  queueDeviceFlowPolls(polls: DeviceFlowPoll[]): void {
+    this.devicePollScript = polls.map((poll) => clone(poll));
+  }
+
+  /** Next `git_commit` / `git_pr_create` approval: `APPROVAL_CONTEXT_CHANGED` (files changed). */
+  queueGitContextChange(): void {
+    this.gitContextChangeQueue.push(true);
+  }
+
+  /** Next approved commit fails with `GIT_COMMIT_FAILED` and the given bounded output. */
+  queueGitCommitFailure(outputSummary?: string): void {
+    this.gitCommitFailureQueue.push(outputSummary ?? null);
+  }
+
+  /** Next approved push fails with `GIT_PUSH_FAILED` and the given bounded output. */
+  queueGitPushFailure(outputSummary?: string): void {
+    this.gitPushFailureQueue.push(outputSummary ?? null);
+  }
+
+  /** Next `git_pr_create` approval finds an existing open PR (`GITHUB_PR_EXISTS`). */
+  queuePrExists(): void {
+    this.prExistsQueue.push(true);
+  }
+
+  /** Queues the outcome of the next `git.pr.refreshCi` (default: `passed`). */
+  queueCiOutcome(outcome: MockCiOutcome): void {
+    this.ciOutcomeQueue.push(outcome);
+  }
+
   /** Current persisted status of one finding (tests). */
   getFindingStatus(findingId: string): string | null {
     for (const findings of this.sessions.values()) {
@@ -1648,6 +1824,44 @@ export class MockTransport {
         return this.packageUpdateRevert(params as unknown as PackagesUpdateIdParams);
       case 'packages.fix.prepareAi':
         return this.packageFixPrepareAi(params as unknown as PackagesFixPrepareAiParams);
+      case 'git.status':
+        return this.gitStatus(params as unknown as GitStatusParams);
+      case 'git.auth.status':
+        return this.gitAuthStatus();
+      case 'git.auth.startDeviceFlow':
+        return this.gitAuthStartDeviceFlow();
+      case 'git.auth.pollDeviceFlow':
+        return this.gitAuthPollDeviceFlow();
+      case 'git.auth.setPat':
+        return this.gitAuthSetPat(params as unknown as GitAuthSetPatParams);
+      case 'git.auth.signOut':
+        return this.gitAuthSignOut();
+      case 'git.prepareBranch':
+        return this.gitPrepareBranch(params as unknown as GitPrepareBranchParams);
+      case 'git.prepareCommit':
+        return this.gitPrepareCommit(params as unknown as GitPrepareCommitParams);
+      case 'git.preparePush':
+        return this.gitPreparePush(params as unknown as GitPreparePushParams);
+      case 'git.preparePr':
+        return this.gitPreparePr(params as unknown as GitPreparePrParams);
+      case 'git.prs.list':
+        return this.gitPrsList(params as unknown as GitPrsListParams);
+      case 'git.pr.refreshCi':
+        return this.gitPrRefreshCi(params as unknown as GitPrRefreshCiParams);
+      case 'autoPlan.generate':
+        return this.autoPlanGenerate(params as unknown as AutoPlanGenerateParams);
+      case 'autoPlan.get':
+        return this.autoPlanGet(params as unknown as AutoPlanIdParams);
+      case 'autoPlan.editStep':
+        return this.autoPlanEditStep(params as unknown as AutoPlanEditStepParams);
+      case 'autoPlan.prepareStep':
+        return this.autoPlanPrepareStep(params as unknown as AutoPlanStepIdParams);
+      case 'autoPlan.retryStep':
+        return this.autoPlanRetryStep(params as unknown as AutoPlanStepIdParams);
+      case 'autoPlan.rejectAll':
+        return this.autoPlanRejectAll(params as unknown as AutoPlanIdParams);
+      case 'autoPlan.close':
+        return this.autoPlanClose(params as unknown as AutoPlanIdParams);
       case 'runtime.stopAll':
         return this.stopAll();
       default:
@@ -4393,6 +4607,15 @@ export class MockTransport {
         this.lastDecideConfirmations = null;
       }
     }
+    // Round 11 (#21/#22/#23): git branch/commit/push/PR approvals (E-36/37/38 + E-40 steps).
+    if (
+      approval.kind === 'git_branch_create' ||
+      approval.kind === 'git_commit' ||
+      approval.kind === 'git_push' ||
+      approval.kind === 'git_pr_create'
+    ) {
+      return this.decideGitApproval(approval, decision, now);
+    }
     const fix = this.fixes.find((f) => f.detail.fix_id === approval.subject_id);
     if (!fix) {
       throw mockError('FIX_NOT_FOUND', `No fix with id ${approval.subject_id}`, {
@@ -5908,10 +6131,168 @@ export class MockTransport {
       'package_updates',
     );
 
-    // Later module sections: no data in this build, so never rendered.
-    for (const key of ['git_ci', 'd_events'] as const) {
-      push(null, key);
+    // 9) git_ci (#21/#22/#23): mirrors crates/report `git_ci_section` (tables + items).
+    const sessionActions = this.gitActions
+      .filter((record) => record.sessionId === sessionId)
+      .sort((a, b) => (a.action.started_at < b.action.started_at ? -1 : 1));
+    const sessionPrs = this.prRecords
+      .filter((record) => record.sessionId === sessionId)
+      .map((record) => record.pr)
+      .sort((a, b) => a.number - b.number);
+    const sessionPlans = this.autoPlans.filter((record) => record.sessionId === sessionId);
+    const gitItems: ReportItem[] = [];
+    const gitTables: ReportTable[] = [];
+    const actionErrorText = (action: GitAction): string => {
+      if (action.error_code && action.error_message) return `${action.error_code}: ${action.error_message}`;
+      return action.error_code ?? action.error_message ?? '-';
+    };
+    if (sessionActions.length > 0) {
+      gitTables.push({
+        title: 'Git eylemleri',
+        columns: ['Eylem', 'Sonuç', 'Dal', 'Uzak depo', 'Commit', 'PR', 'Çıktı özeti', 'Hata'],
+        rows: sessionActions.map((record) => {
+          const action = record.action;
+          return [
+            gitActionKindLabel(action.kind),
+            gitActionStatusLabel(action.status),
+            action.branch ?? '-',
+            action.remote ?? '-',
+            action.commit_sha ?? '-',
+            reportGitPrRef(action.pr_number, action.pr_url),
+            action.output_summary ?? '-',
+            actionErrorText(action),
+          ];
+        }),
+      });
+      for (const record of sessionActions) {
+        const action = record.action;
+        gitItems.push({
+          title: `Git eylemi - ${gitActionKindLabel(action.kind)} (${gitActionStatusLabel(action.status)})`,
+          fields: [
+            field('Eylem', `${gitActionKindLabel(action.kind)} (${action.kind})`),
+            field('Sonuç', gitActionStatusLabel(action.status)),
+            field('Dal', action.branch ?? '-'),
+            field('Uzak depo', action.remote ?? '-'),
+            field('Dosyalar', action.files && action.files.length > 0 ? action.files.join(', ') : '-'),
+            field('Commit', action.commit_sha ?? '-'),
+            field('PR', reportGitPrRef(action.pr_number, action.pr_url)),
+            field('Çıktı özeti', action.output_summary ?? '-'),
+            field('Hata', actionErrorText(action)),
+            field('Başlangıç', action.started_at),
+            field('Bitiş', action.finished_at ?? '-'),
+          ],
+        });
+      }
     }
+    if (sessionPrs.length > 0) {
+      const failedStepText = (pr: PullRequestRecord): string => {
+        const summary = pr.last_ci_summary ?? null;
+        if (!summary || summary.overall !== 'failed') return '-';
+        const name = summary.failed_step_name ?? '-';
+        if (summary.failed_step_url && summary.failed_step_summary) {
+          return `${name} (${summary.failed_step_url}) - ${summary.failed_step_summary}`;
+        }
+        if (summary.failed_step_url) return `${name} (${summary.failed_step_url})`;
+        if (summary.failed_step_summary) return `${name} - ${summary.failed_step_summary}`;
+        return name;
+      };
+      gitTables.push({
+        title: 'Pull request ve CI',
+        columns: [
+          'PR',
+          'Başlık',
+          'Dallar',
+          'Durum',
+          'Son CI durumu',
+          'Son kontrol',
+          'Başarısız adım',
+          'Bağlantı',
+        ],
+        rows: sessionPrs.map((pr) => [
+          `#${pr.number}`,
+          pr.title,
+          `${pr.head_branch} -> ${pr.base_branch}`,
+          reportPrStateLabel(pr.state),
+          reportCiStatusLabel(pr.last_ci_status),
+          pr.last_ci_checked_at ?? '-',
+          failedStepText(pr),
+          pr.url,
+        ]),
+      });
+      for (const pr of sessionPrs) {
+        const fields: ReportField[] = [
+          field('PR', `#${pr.number} ${pr.title}`),
+          field('Bağlantı', pr.url),
+          field('Dallar', `${pr.head_branch} -> ${pr.base_branch}`),
+          field('Durum', reportPrStateLabel(pr.state)),
+          field('Son CI durumu', reportCiStatusLabel(pr.last_ci_status)),
+          field('Son kontrol', pr.last_ci_checked_at ?? '-'),
+        ];
+        const summary = pr.last_ci_summary ?? null;
+        if (summary) {
+          if (summary.failed_step_name) fields.push(field('Başarısız adım', summary.failed_step_name));
+          if (summary.failed_step_url) fields.push(field('Başarısız adım bağlantısı', summary.failed_step_url));
+          if (summary.failed_step_summary) fields.push(field('Başarısız adım özeti', summary.failed_step_summary));
+          if (summary.error) fields.push(field('CI hatası', summary.error));
+          if (summary.checks.length > 0) {
+            fields.push(
+              field(
+                'Kontroller',
+                summary.checks
+                  .map((check) => `${check.name} (${check.conclusion ?? check.status ?? '?'})`)
+                  .join(', '),
+              ),
+            );
+          }
+        }
+        gitItems.push({ title: `Pull request #${pr.number} - ${pr.title}`, fields });
+      }
+    }
+    if (sessionPlans.length > 0) {
+      const stepRows: string[][] = [];
+      for (const record of sessionPlans) {
+        const plan = record.plan;
+        const planLabel = `${reportAutoPlanStateLabel(plan.state)} (${plan.id})`;
+        for (const step of plan.steps) {
+          stepRows.push([
+            planLabel,
+            String(step.ord),
+            reportAutoPlanStepKindLabel(step.kind),
+            reportAutoPlanStepStateLabel(step.state),
+            step.result_summary ?? '-',
+            step.error_message ?? '-',
+          ]);
+        }
+      }
+      gitTables.push({
+        title: 'Otomatik seçim planı adımları',
+        columns: ['Plan', 'Sıra', 'Adım', 'Durum', 'Sonuç', 'Hata'],
+        rows: stepRows,
+      });
+      for (const record of sessionPlans) {
+        const plan = record.plan;
+        gitItems.push({
+          title: `Otomatik seçim planı - ${reportAutoPlanStateLabel(plan.state)}`,
+          fields: [
+            field('Plan', plan.id),
+            field('Durum', reportAutoPlanStateLabel(plan.state)),
+            field('Temel commit', plan.base_head_sha),
+            field('Kapatılma nedeni', plan.close_reason ?? '-'),
+            field('Oluşturulma', plan.created_at),
+            field('Kapatılma', plan.closed_at ?? '-'),
+          ],
+        });
+      }
+    }
+    push(
+      sessionActions.length > 0 || sessionPrs.length > 0 || sessionPlans.length > 0
+        ? { key: 'git_ci', title: GIT_REPORT_SECTION_TITLE, items: gitItems, tables: gitTables }
+        : null,
+      'git_ci',
+    );
+
+    // Later module sections: no data in this build, so never rendered.
+    push(null, 'd_events');
 
     const byStatus: Record<string, number> = {};
     for (const status of FINDING_STATUS_ORDER) byStatus[status] = countStatus(findings, status);
@@ -6264,6 +6645,14 @@ export class MockTransport {
         record.update.state = 'cancelled';
         record.update.finished_at = this.nowIso();
         this.emit(PACKAGES_UPDATED_EVENT, { inventory_id: record.update.inventory_id });
+      }
+    }
+    // Round 11 (#23): cancelling a pending step approval keeps the step awaiting approval.
+    if (approval.kind.startsWith('git_') && approval.subject_type === 'auto_plan_step') {
+      const found = this.findAutoPlanStep(approval.subject_id);
+      if (found && found.step.approval_id === approval.approval_id) {
+        found.step.approval_id = undefined;
+        this.emit(EVENTS.autoPlanUpdated, { plan_id: found.plan.plan.id });
       }
     }
     return { approval: this.approvalWire(approval) };
@@ -7131,6 +7520,1249 @@ export class MockTransport {
     if (list.length === 0) this.gates.delete(method);
     await promise;
   }
+
+  /* ---------------- Round 11 (#21/#22/#23): git/CI + auto plan ---------------- */
+
+  private resolveGitWorkspace(workspaceId?: string): { ws: Workspace; state: MockGitWorkspaceState } {
+    let ws: Workspace | null = null;
+    if (typeof workspaceId === 'string' && workspaceId.trim() !== '') {
+      const id = workspaceId.trim();
+      ws = this.workspaces.find((item) => item.id === id) ?? null;
+      if (!ws) throw mockError('WORKSPACE_NOT_FOUND', `No workspace with id ${id}`, { workspace_id: id });
+    } else {
+      ws = this.activeWorkspace();
+      if (!ws) throw mockError('NO_ACTIVE_WORKSPACE', 'No active workspace is selected.');
+    }
+    return { ws, state: this.gitStateFor(ws.id) };
+  }
+
+  private gitStateFor(workspaceId: string): MockGitWorkspaceState {
+    let state = this.gitStates.get(workspaceId);
+    if (!state) {
+      state = buildMockGitState(this.gitPreset);
+      this.gitStates.set(workspaceId, state);
+    }
+    return state;
+  }
+
+  private gitAuthWire(): GitAuthStatus {
+    const auth = this.gitAuthState;
+    return {
+      connected: auth.connected,
+      ...(auth.method ? { method: auth.method } : {}),
+      ...(auth.login ? { login: auth.login } : {}),
+      app_configured: auth.appConfigured,
+    };
+  }
+
+  private emitGitUpdated(workspaceId?: string): void {
+    const ids = workspaceId ? [workspaceId] : this.workspaces.map((ws) => ws.id);
+    if (ids.length === 0) {
+      this.emit(EVENTS.gitUpdated, { workspace_id: this.activeWorkspaceId ?? 'mock-ws' });
+      return;
+    }
+    for (const id of ids) this.emit(EVENTS.gitUpdated, { workspace_id: id });
+  }
+
+  private gitStatus(p: GitStatusParams): GitStatus {
+    this.requireConsent();
+    const workspaceId = typeof p.workspace_id === 'string' ? p.workspace_id.trim() : '';
+    if (workspaceId === '') throw paramError('workspace_id');
+    const ws = this.workspaces.find((item) => item.id === workspaceId) ?? null;
+    if (!ws) throw mockError('WORKSPACE_NOT_FOUND', `No workspace with id ${workspaceId}`, { workspace_id: workspaceId });
+    const state = this.gitStateFor(workspaceId);
+    const connected = this.gitAuthState.connected;
+    let blocked: string | undefined;
+    if (!state.isRepo) blocked = 'not_a_git_repo';
+    else if (state.remote.kind === 'other') blocked = 'unsupported_remote_host';
+    else if (state.remote.kind === 'none') blocked = 'no_remote';
+    else if (!connected) blocked = 'github_not_connected';
+    return {
+      is_repo: state.isRepo,
+      workspace_id: workspaceId,
+      remote: clone(state.remote),
+      changes: clone(state.changes),
+      github_connected: connected,
+      auto_select_enabled: this.settingsValues.auto_select_enabled === true,
+      ...(state.branch !== null ? { branch: state.branch } : {}),
+      ...(state.defaultBranch !== null ? { default_branch: state.defaultBranch } : {}),
+      ...(state.isRepo ? { is_protected_branch: state.isProtected } : {}),
+      ...(state.diffSummary ? { diff_summary: clone(state.diffSummary) } : {}),
+      ...(state.suggestedMessage ? { suggested_commit_message: state.suggestedMessage } : {}),
+      ...(blocked ? { blocked_reason: blocked } : {}),
+    };
+  }
+
+  /* ---------------------------- GitHub auth ---------------------------- */
+
+  private gitAuthStatus(): GitAuthStatus {
+    this.requireConsent();
+    return this.gitAuthWire();
+  }
+
+  private gitAuthStartDeviceFlow(): DeviceFlowStart {
+    this.requireConsent();
+    if (!this.gitAuthState.appConfigured) {
+      throw mockError('GITHUB_APP_NOT_CONFIGURED', 'GitHub App client id is not configured.');
+    }
+    if (this.devicePollScript === null) {
+      this.devicePollScript = [{ state: 'pending' }, { state: 'authorized', login: 'elif-kaya' }];
+    }
+    return {
+      user_code: 'WDJB-MJHT',
+      verification_uri: 'https://github.com/login/device',
+      expires_in: 900,
+      interval: 1,
+    };
+  }
+
+  private gitAuthPollDeviceFlow(): DeviceFlowPoll {
+    this.requireConsent();
+    const script = this.devicePollScript;
+    if (!script || script.length === 0) {
+      this.devicePollScript = null;
+      return { state: 'expired' };
+    }
+    const poll = script.shift()!;
+    if (poll.state === 'authorized') {
+      this.gitAuthState.connected = true;
+      this.gitAuthState.method = 'app';
+      this.gitAuthState.login = poll.login ?? 'elif-kaya';
+      this.devicePollScript = null;
+      this.emitGitUpdated();
+    } else if (poll.state === 'expired' || poll.state === 'denied' || poll.state === 'error') {
+      this.devicePollScript = null;
+    }
+    return clone(poll);
+  }
+
+  private gitAuthSetPat(p: GitAuthSetPatParams): GitAuthStatus {
+    this.requireConsent();
+    const token = typeof p.token === 'string' ? p.token.trim() : '';
+    if (token === '') throw paramError('token');
+    // The token is validated and dropped: the mock never stores or echoes it.
+    if (token.length < 20 || /^invalid/i.test(token) || token.startsWith('ghp_bad')) {
+      throw mockError('GITHUB_AUTH_FAILED', 'GitHub rejected the personal access token.', {
+        reason: 'invalid_token',
+      });
+    }
+    this.gitAuthState.connected = true;
+    this.gitAuthState.method = 'pat';
+    this.gitAuthState.login = 'elif-kaya';
+    this.emitGitUpdated();
+    return this.gitAuthWire();
+  }
+
+  private gitAuthSignOut(): GitAuthStatus {
+    this.requireConsent();
+    this.gitAuthState.connected = false;
+    this.gitAuthState.method = null;
+    this.gitAuthState.login = null;
+    this.devicePollScript = null;
+    this.emitGitUpdated();
+    return this.gitAuthWire();
+  }
+
+  /* ---------------------------- git approvals --------------------------- */
+
+  private pushGitApproval(args: {
+    approvalKind: MockGitApprovalKind;
+    subjectType: 'git_action' | 'auto_plan_step';
+    subjectId: string;
+    sessionId: string;
+    payload: Record<string, unknown>;
+  }): { approvalId: string; payloadHash: string } {
+    const payloadHash = mockSha256(JSON.stringify(args.payload));
+    const approval: MockApproval = {
+      approval_id: `approval-${++this.approvalSeq}`,
+      session_id: args.sessionId,
+      kind: args.approvalKind,
+      subject_type: args.subjectType,
+      subject_id: args.subjectId,
+      status: 'pending',
+      payload: clone(args.payload),
+      payload_hash: payloadHash,
+      confirmations: null,
+      clientRequestId: null,
+      requested_at: this.nowIso(),
+      decided_at: null,
+      decided_by: null,
+      executed_at: null,
+      invalidated_reason: null,
+      result: null,
+    };
+    this.approvals.push(approval);
+    return { approvalId: approval.approval_id, payloadHash };
+  }
+
+  private gitPrepareBranch(p: GitPrepareBranchParams): GitPrepareResult {
+    this.requireConsent();
+    const { ws, state } = this.resolveGitWorkspace(p.workspace_id);
+    if (!state.isRepo) throw mockError('NOT_A_GIT_REPO', 'The folder is not a git repository.');
+    const name = typeof p.name === 'string' ? p.name.trim() : '';
+    const invalid = validateBranchName(name);
+    if (invalid !== null) throw mockError('GIT_BRANCH_INVALID', invalid, { field: 'name' });
+    if (state.branch === name) {
+      throw mockError('GIT_BRANCH_INVALID', 'The branch already exists.', { field: 'name', reason: 'exists' });
+    }
+    const sessionId = readMockString(p.session_id) ?? this.ensureActiveSession(ws);
+    const payload: GitBranchApprovalPayload = {
+      kind: 'git_branch_create',
+      workspace_id: ws.id,
+      workspace_name: ws.name,
+      session_id: sessionId,
+      name,
+      from_branch: state.branch ?? '—',
+      remote: clone(state.remote),
+      statements: [GIT_STATEMENTS_LINE],
+    };
+    const created = this.pushGitApproval({
+      approvalKind: 'git_branch_create',
+      subjectType: 'git_action',
+      subjectId: `git-branch-${++this.approvalGitSeq}`,
+      sessionId,
+      payload: payload as unknown as Record<string, unknown>,
+    });
+    return { approval_id: created.approvalId, payload_hash: created.payloadHash, payload: clone(payload) };
+  }
+
+  private gitPrepareCommit(p: GitPrepareCommitParams): GitPrepareResult {
+    this.requireConsent();
+    const { ws, state } = this.resolveGitWorkspace(p.workspace_id);
+    if (!state.isRepo) throw mockError('NOT_A_GIT_REPO', 'The folder is not a git repository.');
+    const files = readMockStringArray(p.files);
+    const message = typeof p.message === 'string' ? p.message.trim() : '';
+    if (message === '') throw paramError('message');
+    if (state.changes.length === 0) {
+      throw mockError('GIT_NOTHING_TO_COMMIT', 'The working tree has no changes to commit.', {
+        reason: 'working_tree_clean',
+      });
+    }
+    if (files.length === 0) {
+      throw mockError('GIT_NOTHING_TO_COMMIT', 'No files were selected for the commit.', {
+        reason: 'no_files',
+      });
+    }
+    const available = state.changes.map((change) => change.path);
+    for (const file of files) {
+      if (!available.includes(file)) {
+        throw mockError('INVALID_PARAMS', `File '${file}' is not among the current workspace changes.`, {
+          field: 'files',
+          reason: 'file_not_changed',
+          file,
+        });
+      }
+    }
+    const changes = state.changes.filter((change) => files.includes(change.path)).map((change) => clone(change));
+    const sessionId = readMockString(p.session_id) ?? this.ensureActiveSession(ws);
+    const payload: GitCommitApprovalPayload = {
+      kind: 'git_commit',
+      workspace_id: ws.id,
+      workspace_name: ws.name,
+      session_id: sessionId,
+      files: [...new Set(files)],
+      changes,
+      branch: state.branch ?? '—',
+      message,
+      remote: clone(state.remote),
+      diff_summary: mockGitChangesSummary(changes),
+      statements: [GIT_STATEMENTS_LINE],
+    };
+    const created = this.pushGitApproval({
+      approvalKind: 'git_commit',
+      subjectType: 'git_action',
+      subjectId: `git-commit-${++this.approvalGitSeq}`,
+      sessionId,
+      payload: payload as unknown as Record<string, unknown>,
+    });
+    return { approval_id: created.approvalId, payload_hash: created.payloadHash, payload: clone(payload) };
+  }
+
+  private gitPreparePush(p: GitPreparePushParams): GitPrepareResult {
+    this.requireConsent();
+    const { ws, state } = this.resolveGitWorkspace(p.workspace_id);
+    if (!state.isRepo) throw mockError('NOT_A_GIT_REPO', 'The folder is not a git repository.');
+    if (!this.gitAuthState.connected) throw mockError('GITHUB_NOT_CONNECTED', 'GitHub is not connected.');
+    if (state.remote.kind !== 'github') throw mockError('GIT_ACTION_FAILED', 'A GitHub remote is required for push.');
+    if (state.isProtected || state.branch === state.defaultBranch) {
+      throw mockError('GITHUB_PROTECTED_BRANCH', 'The default branch is protected; Duyarga never pushes to it directly.', {
+        branch: state.branch ?? '—',
+        reason: 'default_branch',
+        retryable: false,
+      });
+    }
+    if (!state.lastCommitSha) throw mockError('GIT_ACTION_FAILED', 'There is no local commit to push.');
+    const sessionId = readMockString(p.session_id) ?? this.ensureActiveSession(ws);
+    const payload: GitPushApprovalPayload = {
+      kind: 'git_push',
+      workspace_id: ws.id,
+      workspace_name: ws.name,
+      session_id: sessionId,
+      branch: state.branch ?? '—',
+      remote: clone(state.remote),
+      commit_sha: state.lastCommitSha,
+      commit_subject: state.lastCommitSubject ?? '',
+      statements: [GIT_STATEMENTS_LINE],
+    };
+    const created = this.pushGitApproval({
+      approvalKind: 'git_push',
+      subjectType: 'git_action',
+      subjectId: `git-push-${++this.approvalGitSeq}`,
+      sessionId,
+      payload: payload as unknown as Record<string, unknown>,
+    });
+    return { approval_id: created.approvalId, payload_hash: created.payloadHash, payload: clone(payload) };
+  }
+
+  private gitPreparePr(p: GitPreparePrParams): GitPrepareResult {
+    this.requireConsent();
+    const { ws, state } = this.resolveGitWorkspace(p.workspace_id);
+    if (!state.isRepo) throw mockError('NOT_A_GIT_REPO', 'The folder is not a git repository.');
+    if (!this.gitAuthState.connected) throw mockError('GITHUB_NOT_CONNECTED', 'GitHub is not connected.');
+    if (state.remote.kind !== 'github') throw mockError('GIT_ACTION_FAILED', 'A GitHub remote is required for a PR.');
+    const title = typeof p.title === 'string' ? p.title.trim() : '';
+    if (title === '') throw paramError('title');
+    const body = typeof p.body === 'string' ? p.body : '';
+    if (!state.lastCommitSha) throw mockError('GIT_ACTION_FAILED', 'There is no commit to open a PR from.');
+    const files = state.committedFiles.length > 0 ? [...state.committedFiles] : state.changes.map((c) => c.path);
+    const includeEvidence = p.include_evidence === true;
+    const sessionId = readMockString(p.session_id) ?? this.ensureActiveSession(ws);
+    const payload: GitPrApprovalPayload = {
+      kind: 'git_pr_create',
+      workspace_id: ws.id,
+      workspace_name: ws.name,
+      session_id: sessionId,
+      title,
+      body,
+      head: state.branch ?? '—',
+      base: state.defaultBranch ?? 'main',
+      remote: clone(state.remote),
+      files,
+      commit_sha: state.lastCommitSha,
+      include_evidence: includeEvidence,
+      ...(includeEvidence ? { evidence_summary: this.evidenceSummary() } : {}),
+      statements: [GIT_STATEMENTS_LINE],
+    };
+    const created = this.pushGitApproval({
+      approvalKind: 'git_pr_create',
+      subjectType: 'git_action',
+      subjectId: `git-pr-${++this.approvalGitSeq}`,
+      sessionId,
+      payload: payload as unknown as Record<string, unknown>,
+    });
+    return { approval_id: created.approvalId, payload_hash: created.payloadHash, payload: clone(payload) };
+  }
+
+  private evidenceSummary(): string {
+    return MOCK_GIT_EVIDENCE_SUMMARY;
+  }
+
+  private recordGitAction(action: GitAction, approvalId: string | null, workspaceId: string, sessionId: string): void {
+    this.gitActions.push({ action, approvalId, workspaceId, sessionId });
+  }
+
+  private decideGitApproval(
+    approval: MockApproval,
+    decision: 'approve' | 'reject',
+    now: string,
+  ): ApprovalsDecideResult {
+    const isAutoStep = approval.subject_type === 'auto_plan_step';
+    const found = isAutoStep ? this.findAutoPlanStep(approval.subject_id) : null;
+    const payload = approval.payload;
+    const payloadKind = readMockString(payload.kind) ?? approval.kind;
+    if (decision === 'reject') {
+      approval.status = 'rejected';
+      approval.decided_at = now;
+      approval.decided_by = ACTIVE_ACCEPTED_BY;
+      if (found) {
+        // BE: a rejected step becomes `rejected`, later steps `stopped`, and the
+        // plan is closed with `close_reason = "step_rejected"`.
+        found.step.state = 'rejected';
+        found.step.approval_id = undefined;
+        this.stopAutoPlanAfter(found.plan, found.step);
+        found.plan.plan.state = 'closed';
+        found.plan.plan.closed_at = now;
+        found.plan.plan.close_reason = 'step_rejected';
+        this.emit(EVENTS.autoPlanUpdated, { plan_id: found.plan.plan.id });
+        return {
+          approval: this.approvalWire(approval),
+          plan_id: found.plan.plan.id,
+          step_id: found.step.id,
+        };
+      }
+      return { approval: this.approvalWire(approval) };
+    }
+    const workspaceId =
+      readMockString(payload.workspace_id) ?? found?.plan.workspaceId ?? this.activeWorkspaceId ?? '';
+    const ws = this.workspaces.find((item) => item.id === workspaceId) ?? null;
+    const state = this.gitStateFor(workspaceId);
+    const sessionId =
+      readMockString(payload.session_id) ??
+      found?.plan.sessionId ??
+      approval.session_id ??
+      (ws ? this.ensureActiveSession(ws) : 'mock-session');
+    const actionId = `git-action-${++this.gitActionSeq}`;
+    const actionKind: GitActionKind =
+      payloadKind === 'git_branch_create'
+        ? 'branch_create'
+        : payloadKind === 'git_commit'
+          ? 'commit'
+          : payloadKind === 'git_push'
+            ? 'push'
+            : 'pr_create';
+    const action: GitAction = {
+      id: actionId,
+      session_id: sessionId,
+      kind: actionKind,
+      status: 'succeeded',
+      started_at: now,
+    };
+    const payloadFiles = readMockStringArray(payload.files);
+    let prId: string | undefined;
+    let prNumber: number | undefined;
+    let prUrl: string | undefined;
+    let commitSha: string | undefined;
+    try {
+      if (payloadKind === 'git_commit' || payloadKind === 'git_pr_create') {
+        const queued = this.gitContextChangeQueue.shift() === true;
+        const currentFiles = state.changes.map((change) => change.path);
+        // Every file listed in the approval must still be a working-tree change.
+        const filesDiffer =
+          payloadKind === 'git_commit' &&
+          (payloadFiles.length === 0 || payloadFiles.some((file) => !currentFiles.includes(file)));
+        if (queued || filesDiffer) {
+          approval.status = 'invalidated';
+          approval.invalidated_reason = 'files_changed';
+          approval.decided_at = now;
+          if (found) found.step.approval_id = undefined;
+          throw mockError(
+            'APPROVAL_CONTEXT_CHANGED',
+            'The workspace files changed after the approval was prepared.',
+            {
+              approval_id: approval.approval_id,
+              reason: 'files_changed',
+              files: payloadKind === 'git_commit' ? currentFiles : [],
+              retryable: true,
+            },
+          );
+        }
+      }
+      if (payloadKind === 'git_branch_create') {
+        const name = readMockString(payload.name) ?? '';
+        if (name === '') throw mockError('GIT_BRANCH_INVALID', 'Branch name is empty.', { field: 'name' });
+        state.branch = name;
+        state.isProtected = name === state.defaultBranch;
+        action.branch = name;
+        action.output_summary = `Dal oluşturuldu: ${name}`;
+      } else if (payloadKind === 'git_commit') {
+        action.files = payloadFiles;
+        action.branch = readMockString(payload.branch) ?? state.branch ?? '';
+        if (state.changes.length === 0) throw mockError('GIT_NOTHING_TO_COMMIT', 'There is nothing to commit.');
+        if (this.gitCommitFailureQueue.length > 0) {
+          const summary = this.gitCommitFailureQueue.shift() ?? "pre-commit hook reddetti: lint hatası";
+          throw mockError('GIT_COMMIT_FAILED', 'git commit failed.', { output_summary: summary });
+        }
+        const sha = GIT_MOCK_SHAS[this.gitCommitSeq % GIT_MOCK_SHAS.length]!;
+        this.gitCommitSeq += 1;
+        const selected = state.changes.filter((change) => payloadFiles.includes(change.path));
+        const committed =
+          selected.length > 0 ? selected.map((change) => change.path) : state.changes.map((change) => change.path);
+        action.files = committed;
+        state.changes = state.changes.filter((change) => !committed.includes(change.path));
+        state.diffSummary = mockGitChangesSummary(state.changes);
+        state.lastCommitSha = sha;
+        state.lastCommitSubject = readMockString(payload.message) ?? '';
+        state.pushed = false;
+        state.pushedCommitSha = null;
+        state.committedFiles = committed;
+        action.commit_sha = sha;
+        action.output_summary = `[${action.branch} ${sha}] ${state.lastCommitSubject}`;
+        commitSha = sha;
+      } else if (payloadKind === 'git_push') {
+        if (!this.gitAuthState.connected) throw mockError('GITHUB_NOT_CONNECTED', 'GitHub is not connected.');
+        action.branch = readMockString(payload.branch) ?? state.branch ?? '';
+        action.remote = readMockString(payload.remote) ?? state.remote.name ?? 'origin';
+        action.commit_sha = readMockString(payload.commit_sha) ?? state.lastCommitSha ?? '';
+        if (state.isProtected) {
+          throw mockError('GITHUB_PROTECTED_BRANCH', 'The target branch is protected.', {
+            branch: action.branch,
+          });
+        }
+        if (this.gitPushFailureQueue.length > 0) {
+          const summary =
+            this.gitPushFailureQueue.shift() ?? "non-fast-forward: uzak depoda yeni commit'ler var.";
+          throw mockError('GIT_PUSH_FAILED', 'git push failed.', { output_summary: summary });
+        }
+        if (!state.lastCommitSha) throw mockError('GIT_ACTION_FAILED', 'There is no local commit to push.');
+        state.pushed = true;
+        state.pushedCommitSha = state.lastCommitSha;
+        action.commit_sha = state.lastCommitSha;
+        action.output_summary = `Push tamamlandı: ${action.branch} → ${action.remote}`;
+        commitSha = state.lastCommitSha;
+      } else if (payloadKind === 'git_pr_create') {
+        if (!this.gitAuthState.connected) throw mockError('GITHUB_NOT_CONNECTED', 'GitHub is not connected.');
+        if (state.remote.kind !== 'github') {
+          throw mockError('GIT_ACTION_FAILED', 'A GitHub remote is required for a PR.');
+        }
+        const head = readMockString(payload.head) ?? state.branch ?? '';
+        action.branch = head;
+        action.commit_sha = readMockString(payload.commit_sha) ?? state.lastCommitSha ?? '';
+        let existing =
+          this.prRecords.find(
+            (record) =>
+              record.pr.workspace_id === workspaceId &&
+              record.pr.head_branch === head &&
+              record.pr.state === 'open',
+          ) ?? null;
+        const forced = this.prExistsQueue.shift() === true;
+        if (!existing && forced) {
+          // Simulate a PR that already exists on GitHub for this branch (#41).
+          existing = {
+            pr: this.createPrRecord({
+              workspaceId,
+              sessionId,
+              title: readMockString(payload.title) ?? 'Açık PR',
+              head,
+              base: readMockString(payload.base) ?? state.defaultBranch ?? 'main',
+              commitSha: action.commit_sha,
+              numberOverride: 41,
+              idOverride: 'pr-existing',
+            }),
+            sessionId,
+          };
+        }
+        if (existing) {
+          const number = existing.pr.number;
+          const url = existing.pr.url;
+          const existingId = existing.pr.id;
+          action.pr_number = number;
+          action.pr_url = url;
+          throw mockError('GITHUB_PR_EXISTS', 'An open pull request already exists for this branch.', {
+            pr_id: existingId,
+            pr_number: number,
+            pr_url: url,
+          });
+        }
+        const created = this.createPrRecord({
+          workspaceId,
+          sessionId,
+          title: readMockString(payload.title) ?? '',
+          head,
+          base: readMockString(payload.base) ?? state.defaultBranch ?? 'main',
+          commitSha: action.commit_sha,
+        });
+        action.pr_number = created.number;
+        action.pr_url = created.url;
+        action.output_summary = `PR açıldı: #${created.number} — ${created.url}`;
+        prId = created.id;
+        prNumber = created.number;
+        prUrl = created.url;
+        commitSha = action.commit_sha;
+        this.emit(EVENTS.ciUpdated, { pr_id: created.id, last_ci_status: created.last_ci_status });
+      } else {
+        throw mockError('GIT_ACTION_FAILED', `Unsupported git approval kind: ${payloadKind}`);
+      }
+      action.finished_at = this.nowIso();
+      this.recordGitAction(action, approval.approval_id, workspaceId, sessionId);
+      approval.status = 'executed';
+      approval.decided_at = now;
+      approval.decided_by = ACTIVE_ACCEPTED_BY;
+      approval.executed_at = now;
+      approval.result = clone(action);
+      if (found) {
+        found.step.state = 'succeeded';
+        found.step.git_action_id = action.id;
+        found.step.approval_id = approval.approval_id;
+        found.step.error_message = undefined;
+        found.step.result_summary = this.autoPlanStepResultSummary(found.step, action);
+        this.updateAutoPlanAfterStep(found.plan, found.step, prId);
+        this.emit(EVENTS.autoPlanUpdated, { plan_id: found.plan.plan.id });
+      }
+      this.emit(EVENTS.gitUpdated, { workspace_id: workspaceId });
+      return {
+        approval: this.approvalWire(approval),
+        git_action_id: action.id,
+        ...(commitSha ? { commit_sha: commitSha } : {}),
+        ...(prId ? { pr_id: prId } : {}),
+        ...(prNumber !== undefined ? { pr_number: prNumber } : {}),
+        ...(prUrl ? { pr_url: prUrl } : {}),
+        ...(found ? { plan_id: found.plan.plan.id, step_id: found.step.id } : {}),
+      };
+    } catch (error) {
+      if (error instanceof MockError && error.code === 'APPROVAL_CONTEXT_CHANGED') throw error;
+      if (error instanceof MockError) {
+        const text = gitErrorMessage(error);
+        action.status =
+          error.code === 'GITHUB_PROTECTED_BRANCH' || error.code === 'GITHUB_PR_EXISTS' ? 'blocked' : 'failed';
+        action.error_code = error.code;
+        action.error_message = text;
+        action.finished_at = this.nowIso();
+        this.recordGitAction(action, approval.approval_id, workspaceId, sessionId);
+        approval.status = 'failed';
+        approval.decided_at = now;
+        approval.decided_by = ACTIVE_ACCEPTED_BY;
+        approval.result = clone(action);
+        if (found) {
+          found.step.state = 'failed';
+          found.step.error_message = text;
+          this.stopAutoPlanAfter(found.plan, found.step);
+          found.plan.plan.state = 'stopped_failed';
+          this.emit(EVENTS.autoPlanUpdated, { plan_id: found.plan.plan.id });
+        }
+        this.emit(EVENTS.gitUpdated, { workspace_id: workspaceId });
+        throw mockError(error.code, error.message, {
+          ...(error.details ?? {}),
+          approval_id: approval.approval_id,
+        });
+      }
+      throw error;
+    }
+  }
+
+  /* ------------------------------ PR + CI ------------------------------- */
+
+  private createPrRecord(args: {
+    workspaceId: string;
+    sessionId: string;
+    title: string;
+    head: string;
+    base: string;
+    commitSha: string;
+    numberOverride?: number;
+    idOverride?: string;
+  }): PullRequestRecord {
+    const seq = ++this.prSeq;
+    const number = args.numberOverride ?? 41 + seq;
+    const now = this.nowIso();
+    const pr: PullRequestRecord = {
+      id: args.idOverride ?? `pr-${seq}`,
+      workspace_id: args.workspaceId,
+      session_id: args.sessionId,
+      number,
+      url: `https://github.com/anadolulojistik/siparis-yonetimi/pull/${number}`,
+      title: args.title,
+      head_branch: args.head,
+      base_branch: args.base,
+      state: 'open',
+      last_ci_status: 'pending',
+      last_ci_checked_at: now,
+      last_ci_summary: {
+        overall: 'pending',
+        checks: [
+          { name: 'Derleme (.NET)', status: 'in_progress' },
+          { name: 'Testleri çalıştır (.NET)', status: 'queued' },
+          { name: 'Derleme (Angular)', status: 'in_progress' },
+          { name: 'Testleri çalıştır (Angular)', status: 'queued' },
+        ],
+      },
+    };
+    this.prRecords.push({ pr, sessionId: args.sessionId });
+    return pr;
+  }
+
+  private gitPrsList(p: GitPrsListParams): GitPrsListResult {
+    this.requireConsent();
+    const workspaceId = typeof p.workspace_id === 'string' ? p.workspace_id.trim() : '';
+    if (workspaceId === '') throw paramError('workspace_id');
+    const ws = this.workspaces.find((item) => item.id === workspaceId) ?? null;
+    if (!ws) throw mockError('WORKSPACE_NOT_FOUND', `No workspace with id ${workspaceId}`, { workspace_id: workspaceId });
+    const prs = this.prRecords
+      .filter((record) => record.pr.workspace_id === workspaceId)
+      .map((record) => record.pr)
+      .sort((a, b) => b.number - a.number);
+    return { prs: clone(prs) };
+  }
+
+  private gitPrRefreshCi(p: GitPrRefreshCiParams): PullRequestRecord {
+    this.requireConsent();
+    const prId = typeof p.pr_id === 'string' ? p.pr_id.trim() : '';
+    if (prId === '') throw paramError('pr_id');
+    const record = this.prRecords.find((item) => item.pr.id === prId) ?? null;
+    if (!record) throw mockError('NOT_FOUND', `No pull request with id ${prId}`, { pr_id: prId });
+    const pr = record.pr;
+    const outcome = this.ciOutcomeQueue.shift() ?? 'passed';
+    const now = this.nowIso();
+    if (outcome === 'unknown') {
+      // Last known status is kept; the failure is recorded in the summary.
+      pr.last_ci_summary = {
+        overall: 'unknown',
+        checks: pr.last_ci_summary ? clone(pr.last_ci_summary.checks) : [],
+        error: 'Bağlantı kurulamadı (ağ hatası).',
+      };
+    } else if (outcome === 'pending') {
+      pr.last_ci_status = 'pending';
+      pr.last_ci_checked_at = now;
+      pr.last_ci_summary = {
+        overall: 'pending',
+        checks: [
+          { name: 'Derleme (.NET)', status: 'completed', conclusion: 'success' },
+          { name: 'Testleri çalıştır (.NET)', status: 'in_progress' },
+          { name: 'Derleme (Angular)', status: 'in_progress' },
+          { name: 'Testleri çalıştır (Angular)', status: 'queued' },
+        ],
+      };
+    } else if (outcome === 'passed') {
+      pr.last_ci_status = 'passed';
+      pr.last_ci_checked_at = now;
+      pr.last_ci_summary = {
+        overall: 'passed',
+        checks: [
+          { name: 'Derleme (.NET)', status: 'completed', conclusion: 'success' },
+          { name: 'Testleri çalıştır (.NET)', status: 'completed', conclusion: 'success' },
+          { name: 'Derleme (Angular)', status: 'completed', conclusion: 'success' },
+          { name: 'Testleri çalıştır (Angular)', status: 'completed', conclusion: 'success' },
+        ],
+      };
+    } else {
+      const failedUrl = `https://github.com/anadolulojistik/siparis-yonetimi/actions/runs/1042/job/67890`;
+      pr.last_ci_status = 'failed';
+      pr.last_ci_checked_at = now;
+      pr.last_ci_summary = {
+        overall: 'failed',
+        failed_step_name: 'Testleri çalıştır (.NET)',
+        failed_step_url: failedUrl,
+        failed_step_summary: '1 test kaldı: Import_Json_Dosyasi_Siparis_Uretir',
+        checks: [
+          { name: 'Derleme (.NET)', status: 'completed', conclusion: 'success' },
+          { name: 'Testleri çalıştır (.NET)', status: 'completed', conclusion: 'failure', url: failedUrl },
+          { name: 'Derleme (Angular)', status: 'completed', conclusion: 'success' },
+          { name: 'Testleri çalıştır (Angular)', status: 'completed', conclusion: 'success' },
+        ],
+      };
+    }
+    this.emit(EVENTS.ciUpdated, { pr_id: pr.id, last_ci_status: pr.last_ci_status });
+    this.syncAutoPlanCiWatch(pr);
+    return clone(pr);
+  }
+
+  private syncAutoPlanCiWatch(pr: PullRequestRecord): void {
+    if (pr.last_ci_status !== 'passed' && pr.last_ci_status !== 'failed') return;
+    for (const record of this.autoPlans) {
+      if (record.plan.workspace_id !== pr.workspace_id) continue;
+      const step = record.plan.steps.find(
+        (item) => item.kind === 'ci_watch' && item.params.pr_id === pr.id,
+      );
+      if (!step || (step.state !== 'running' && step.state !== 'approved' && step.state !== 'awaiting_approval')) {
+        continue;
+      }
+      step.state = 'succeeded';
+      step.error_message = undefined;
+      step.result_summary = autoPlanCiResultSummary(pr);
+      this.refreshAutoPlanCompletion(record);
+      this.emit(EVENTS.autoPlanUpdated, { plan_id: record.plan.id });
+    }
+  }
+
+  /* -------------------------- auto select plan -------------------------- */
+
+  private autoPlanEnabled(): boolean {
+    return this.settingsValues.auto_select_enabled === true;
+  }
+
+  private findAutoPlan(planId: string): MockAutoPlanRecord | null {
+    return this.autoPlans.find((record) => record.plan.id === planId) ?? null;
+  }
+
+  private findAutoPlanStep(stepId: string): { plan: MockAutoPlanRecord; step: AutoPlanStep } | null {
+    for (const record of this.autoPlans) {
+      const step = record.plan.steps.find((item) => item.id === stepId);
+      if (step) return { plan: record, step };
+    }
+    return null;
+  }
+
+  private stopAutoPlanAfter(record: MockAutoPlanRecord, step: AutoPlanStep): void {
+    for (const item of record.plan.steps) {
+      if (item.ord > step.ord && (item.state === 'awaiting_approval' || item.state === 'approved')) {
+        item.state = 'stopped';
+        if (item.approval_id) {
+          const pending = this.approvals.find((a) => a.approval_id === item.approval_id);
+          if (pending && pending.status === 'pending') {
+            pending.status = 'cancelled';
+            pending.decided_at = this.nowIso();
+            pending.decided_by = ACTIVE_ACCEPTED_BY;
+          }
+          item.approval_id = undefined;
+        }
+      }
+    }
+  }
+
+  private refreshAutoPlanCompletion(record: MockAutoPlanRecord): void {
+    const plan = record.plan;
+    const actionable = plan.steps.filter((step) => step.state !== 'skipped');
+    if (actionable.length > 0 && actionable.every((step) => step.state === 'succeeded')) {
+      plan.state = 'completed';
+    }
+  }
+
+  private updateAutoPlanAfterStep(record: MockAutoPlanRecord, step: AutoPlanStep, prId?: string): void {
+    const plan = record.plan;
+    if (plan.state === 'proposed') plan.state = 'in_progress';
+    if (step.kind === 'pr_create' && prId) {
+      const ciStep = plan.steps.find((item) => item.kind === 'ci_watch');
+      if (
+        ciStep &&
+        (ciStep.state === 'awaiting_approval' || ciStep.state === 'approved' || ciStep.state === 'running')
+      ) {
+        ciStep.params = { ...ciStep.params, pr_id: prId };
+        ciStep.state = 'running';
+      }
+    }
+    this.refreshAutoPlanCompletion(record);
+  }
+
+  private autoPlanStepResultSummary(step: AutoPlanStep, action: GitAction): string {
+    switch (step.kind) {
+      case 'branch_create':
+        return `Dal oluşturuldu: ${step.params.branch ?? action.branch ?? '—'}`;
+      case 'commit':
+        return `Commit oluşturuldu: ${gitShortSha(action.commit_sha)} (${action.branch ?? step.params.branch ?? '—'})`;
+      case 'push':
+        return `Push tamamlandı: ${action.branch ?? step.params.branch ?? '—'} → ${action.remote ?? step.params.remote ?? 'origin'}`;
+      case 'pr_create':
+        return action.pr_number !== undefined
+          ? `PR açıldı: #${action.pr_number}${action.pr_url ? ` — ${action.pr_url}` : ''}`
+          : 'PR açıldı';
+      default:
+        return '';
+    }
+  }
+
+  private cancelPlanApprovals(record: MockAutoPlanRecord): void {
+    const now = this.nowIso();
+    for (const step of record.plan.steps) {
+      if (!step.approval_id) continue;
+      const approval = this.approvals.find((a) => a.approval_id === step.approval_id);
+      if (approval && approval.status === 'pending') {
+        approval.status = 'cancelled';
+        approval.decided_at = now;
+        approval.decided_by = ACTIVE_ACCEPTED_BY;
+      }
+    }
+  }
+
+  private autoPlanGenerate(p: AutoPlanGenerateParams): AutoPlan {
+    this.requireConsent();
+    if (!this.autoPlanEnabled()) {
+      throw mockError('AUTO_SELECT_DISABLED', '"auto select" mode is disabled.');
+    }
+    const ws = this.activeWorkspace();
+    if (!ws) throw mockError('NO_ACTIVE_WORKSPACE', 'No active workspace is selected.');
+    const state = this.gitStateFor(ws.id);
+    if (!state.isRepo) throw mockError('NOT_A_GIT_REPO', 'The folder is not a git repository.');
+    const sessionId = readMockString(p.session_id) ?? this.ensureActiveSession(ws);
+    const clean = state.changes.length === 0;
+    const onFeatureBranch = state.branch !== null && !state.isProtected && state.branch !== state.defaultBranch;
+    const headBranch = onFeatureBranch && state.branch !== null ? state.branch : MOCK_GIT_SUGGESTED_BRANCH;
+    const suggestedMessage = state.suggestedMessage ?? MOCK_GIT_SUGGESTED_MESSAGE;
+    const files = state.changes.map((change) => change.path);
+    const base = state.defaultBranch ?? MOCK_GIT_DEFAULT_BRANCH;
+    const steps: AutoPlanStep[] = [];
+    const addStep = (
+      kind: AutoPlanStepKind,
+      ord: number,
+      stepState: AutoPlanStep['state'],
+      params: AutoPlanStepParams,
+    ): void => {
+      steps.push({
+        id: `plan-step-${++this.autoPlanStepSeq}`,
+        ord,
+        kind,
+        params,
+        params_edited: false,
+        state: stepState,
+      });
+    };
+    // Shapes follow BE `cmd_auto_plan_generate` (machine skip reasons; no branch in commit/pr params).
+    // 1) branch_create — skipped when the tree is clean or already on a feature branch.
+    if (onFeatureBranch) addStep('branch_create', 1, 'skipped', { reason: 'already_on_feature_branch' });
+    else if (clean) addStep('branch_create', 1, 'skipped', { reason: 'working_tree_clean' });
+    else
+      addStep('branch_create', 1, 'awaiting_approval', {
+        branch: MOCK_GIT_SUGGESTED_BRANCH,
+      });
+    // 2) commit
+    if (clean) addStep('commit', 2, 'skipped', { reason: 'working_tree_clean' });
+    else addStep('commit', 2, 'awaiting_approval', { files, message: suggestedMessage });
+    // 3) push
+    if (clean) addStep('push', 3, 'skipped', { reason: 'working_tree_clean' });
+    else
+      addStep('push', 3, 'awaiting_approval', {
+        branch: headBranch,
+        remote: state.remote.name ?? 'origin',
+      });
+    // 4) pr_create
+    if (clean) addStep('pr_create', 4, 'skipped', { reason: 'working_tree_clean' });
+    else
+      addStep('pr_create', 4, 'awaiting_approval', {
+        title: suggestedMessage,
+        body: `${MOCK_PR_BODY}\n\n- ${files.length} dosya değişti\n- Commit mesajı: ${suggestedMessage}`,
+        include_evidence: true,
+        base,
+      });
+    // 5) ci_watch — no approval; starts once the PR exists.
+    if (clean) addStep('ci_watch', 5, 'skipped', { reason: 'working_tree_clean' });
+    else addStep('ci_watch', 5, 'awaiting_approval', {});
+    const nowIso = this.nowIso();
+    const plan: AutoPlan = {
+      id: `plan-${++this.autoPlanSeq}`,
+      session_id: sessionId,
+      workspace_id: ws.id,
+      state: clean ? 'completed' : 'proposed',
+      base_head_sha: state.lastCommitSha ?? 'base-0000000',
+      created_at: nowIso,
+      ...(clean ? { closed_at: nowIso, close_reason: 'nothing_to_do' } : {}),
+      steps,
+    };
+    this.autoPlans.push({ plan, workspaceId: ws.id, sessionId });
+    this.emit(EVENTS.autoPlanUpdated, { plan_id: plan.id });
+    return clone(plan);
+  }
+
+  private autoPlanGet(p: AutoPlanIdParams): AutoPlan {
+    this.requireConsent();
+    const planId = typeof p.plan_id === 'string' ? p.plan_id.trim() : '';
+    if (planId === '') throw paramError('plan_id');
+    const record = this.findAutoPlan(planId);
+    if (!record) throw mockError('AUTO_PLAN_NOT_FOUND', `No auto plan with id ${planId}`, { plan_id: planId });
+    return clone(record.plan);
+  }
+
+  private autoPlanEditStep(p: AutoPlanEditStepParams): AutoPlanStep {
+    this.requireConsent();
+    const stepId = typeof p.step_id === 'string' ? p.step_id.trim() : '';
+    if (stepId === '') throw paramError('step_id');
+    const found = this.findAutoPlanStep(stepId);
+    if (!found) throw mockError('AUTO_PLAN_NOT_FOUND', `No auto plan step with id ${stepId}`, { step_id: stepId });
+    const { plan, step } = found;
+    if (plan.plan.state !== 'proposed' && plan.plan.state !== 'in_progress') {
+      throw mockError('AUTO_PLAN_INVALID_STATE', 'The plan is not active.', {
+        plan_id: plan.plan.id,
+        state: plan.plan.state,
+      });
+    }
+    if (step.state !== 'awaiting_approval' || step.kind === 'ci_watch') {
+      throw mockError('AUTO_PLAN_INVALID_STATE', 'The step is not awaiting approval.', {
+        step_id: stepId,
+        state: step.state,
+      });
+    }
+    const edit = (p.params ?? {}) as AutoPlanStepEditParams;
+    const next: AutoPlanStepParams = { ...step.params };
+    const gitState = this.gitStateFor(plan.workspaceId);
+    if (step.kind === 'branch_create') {
+      if (edit.branch !== undefined) {
+        const branch = String(edit.branch).trim();
+        const invalid = validateBranchName(branch);
+        if (invalid !== null || branch === gitState.branch) {
+          throw mockError('GIT_BRANCH_INVALID', invalid ?? 'The branch already exists.', { field: 'branch' });
+        }
+        next.branch = branch;
+      }
+    } else if (step.kind === 'commit') {
+      if (edit.message !== undefined) {
+        const message = String(edit.message).trim();
+        if (message === '') throw paramError('message');
+        if (message.length > 2000) throw mockError('INVALID_PARAMS', 'Commit message is too long.', { field: 'message' });
+        next.message = message;
+      }
+      if (edit.files !== undefined) {
+        const files = readMockStringArray(edit.files);
+        if (files.length === 0) throw paramError('files');
+        const available = gitState.changes.map((change) => change.path);
+        if (!files.every((file) => available.includes(file))) {
+          throw mockError('INVALID_PARAMS', 'Unknown files for this commit step.', { field: 'files' });
+        }
+        next.files = [...new Set(files)];
+      }
+    } else if (step.kind === 'push') {
+      if (edit.remote !== undefined) {
+        const remote = String(edit.remote).trim();
+        if (remote === '') throw paramError('remote');
+        next.remote = remote;
+      }
+    } else if (step.kind === 'pr_create') {
+      if (edit.title !== undefined) {
+        const title = String(edit.title).trim();
+        if (title === '') throw paramError('title');
+        next.title = title;
+      }
+      if (edit.body !== undefined) next.body = String(edit.body);
+      if (edit.include_evidence !== undefined) next.include_evidence = edit.include_evidence === true;
+    }
+    step.params = next;
+    step.params_edited = true;
+    if (step.approval_id) {
+      const pending = this.approvals.find((a) => a.approval_id === step.approval_id);
+      if (pending && pending.status === 'pending') {
+        pending.status = 'cancelled';
+        pending.decided_at = this.nowIso();
+        pending.decided_by = ACTIVE_ACCEPTED_BY;
+      }
+      step.approval_id = undefined;
+    }
+    this.emit(EVENTS.autoPlanUpdated, { plan_id: plan.plan.id });
+    // BE returns the updated step DTO from `autoPlan.editStep`.
+    return clone(step);
+  }
+
+  private autoPlanPrepareStep(p: AutoPlanStepIdParams): AutoPlanPrepareStepResult {
+    this.requireConsent();
+    const stepId = typeof p.step_id === 'string' ? p.step_id.trim() : '';
+    if (stepId === '') throw paramError('step_id');
+    const found = this.findAutoPlanStep(stepId);
+    if (!found) throw mockError('AUTO_PLAN_NOT_FOUND', `No auto plan step with id ${stepId}`, { step_id: stepId });
+    const { plan, step } = found;
+    if (plan.plan.state !== 'proposed' && plan.plan.state !== 'in_progress') {
+      throw mockError('AUTO_PLAN_INVALID_STATE', 'The plan is not active.', {
+        plan_id: plan.plan.id,
+        state: plan.plan.state,
+      });
+    }
+    if (step.kind === 'ci_watch' || step.state !== 'awaiting_approval') {
+      throw mockError('AUTO_PLAN_INVALID_STATE', 'The step cannot be prepared in its current state.', {
+        step_id: stepId,
+        state: step.state,
+      });
+    }
+    if (
+      plan.plan.steps.some(
+        (item) => item.ord < step.ord && item.state !== 'succeeded' && item.state !== 'skipped',
+      )
+    ) {
+      throw mockError('AUTO_PLAN_INVALID_STATE', 'A previous step of the plan has not succeeded yet.', {
+        step_id: stepId,
+        reason: 'previous_step_not_succeeded',
+      });
+    }
+    const ws = this.workspaces.find((item) => item.id === plan.workspaceId) ?? null;
+    if (!ws) throw mockError('NO_ACTIVE_WORKSPACE', 'No active workspace is selected.');
+    const gitState = this.gitStateFor(plan.workspaceId);
+    const params = step.params;
+    const approvalKind: MockGitApprovalKind =
+      step.kind === 'branch_create'
+        ? 'git_branch_create'
+        : step.kind === 'commit'
+          ? 'git_commit'
+          : step.kind === 'push'
+            ? 'git_push'
+            : 'git_pr_create';
+    let payload: Record<string, unknown>;
+    if (step.kind === 'branch_create') {
+      const branch = params.branch ?? MOCK_GIT_SUGGESTED_BRANCH;
+      payload = {
+        kind: 'git_branch_create',
+        workspace_id: ws.id,
+        workspace_name: ws.name,
+        session_id: plan.sessionId,
+        name: branch,
+        from_branch: gitState.branch ?? '—',
+        remote: clone(gitState.remote),
+        statements: [GIT_STATEMENTS_LINE],
+      } satisfies GitBranchApprovalPayload as unknown as Record<string, unknown>;
+    } else if (step.kind === 'commit') {
+      const files = params.files ?? [];
+      if (gitState.changes.length === 0) throw mockError('GIT_NOTHING_TO_COMMIT', 'There is nothing to commit.');
+      const currentFiles = gitState.changes.map((change) => change.path);
+      if (files.length === 0 || !files.every((file) => currentFiles.includes(file))) {
+        throw mockError('APPROVAL_CONTEXT_CHANGED', 'The workspace files changed since the plan was prepared.', {
+          step_id: stepId,
+          reason: 'files_changed',
+          files: currentFiles,
+          retryable: true,
+        });
+      }
+      const changes = gitState.changes
+        .filter((change) => files.includes(change.path))
+        .map((change) => clone(change));
+      payload = {
+        kind: 'git_commit',
+        workspace_id: ws.id,
+        workspace_name: ws.name,
+        session_id: plan.sessionId,
+        files: [...files],
+        changes,
+        branch: params.branch ?? gitState.branch ?? '—',
+        message: params.message ?? MOCK_GIT_SUGGESTED_MESSAGE,
+        remote: clone(gitState.remote),
+        diff_summary: mockGitChangesSummary(changes),
+        statements: [GIT_STATEMENTS_LINE],
+      } satisfies GitCommitApprovalPayload as unknown as Record<string, unknown>;
+    } else if (step.kind === 'push') {
+      if (!gitState.lastCommitSha) {
+        throw mockError('GIT_ACTION_FAILED', 'There is no local commit to push; approve the commit step first.');
+      }
+      payload = {
+        kind: 'git_push',
+        workspace_id: ws.id,
+        workspace_name: ws.name,
+        session_id: plan.sessionId,
+        branch: params.branch ?? gitState.branch ?? '—',
+        remote: clone(gitState.remote),
+        commit_sha: gitState.lastCommitSha,
+        commit_subject: gitState.lastCommitSubject ?? '',
+        statements: [GIT_STATEMENTS_LINE],
+      } satisfies GitPushApprovalPayload as unknown as Record<string, unknown>;
+    } else {
+      const includeEvidence = params.include_evidence !== false;
+      payload = {
+        kind: 'git_pr_create',
+        workspace_id: ws.id,
+        workspace_name: ws.name,
+        session_id: plan.sessionId,
+        title: params.title ?? MOCK_GIT_SUGGESTED_MESSAGE,
+        body: params.body ?? '',
+        head: params.branch ?? gitState.branch ?? '—',
+        base: params.base ?? gitState.defaultBranch ?? MOCK_GIT_DEFAULT_BRANCH,
+        remote: clone(gitState.remote),
+        files: gitState.committedFiles.length > 0 ? [...gitState.committedFiles] : gitState.changes.map((c) => c.path),
+        commit_sha: gitState.lastCommitSha ?? '0000000',
+        include_evidence: includeEvidence,
+        ...(includeEvidence ? { evidence_summary: this.evidenceSummary() } : {}),
+        statements: [GIT_STATEMENTS_LINE],
+      } satisfies GitPrApprovalPayload as unknown as Record<string, unknown>;
+    }
+    if (step.approval_id) {
+      const pending = this.approvals.find((a) => a.approval_id === step.approval_id);
+      if (pending && pending.status === 'pending') {
+        pending.status = 'cancelled';
+        pending.decided_at = this.nowIso();
+        pending.decided_by = ACTIVE_ACCEPTED_BY;
+      }
+      step.approval_id = undefined;
+    }
+    const created = this.pushGitApproval({
+      approvalKind,
+      subjectType: 'auto_plan_step',
+      subjectId: step.id,
+      sessionId: plan.sessionId,
+      payload,
+    });
+    step.approval_id = created.approvalId;
+    this.emit(EVENTS.autoPlanUpdated, { plan_id: plan.plan.id });
+    return {
+      approval_id: created.approvalId,
+      step_id: step.id,
+      plan_id: plan.plan.id,
+      kind: step.kind,
+      payload_hash: created.payloadHash,
+      payload: clone(payload),
+    };
+  }
+
+  private autoPlanRetryStep(p: AutoPlanStepIdParams): AutoPlanStep {
+    this.requireConsent();
+    const stepId = typeof p.step_id === 'string' ? p.step_id.trim() : '';
+    if (stepId === '') throw paramError('step_id');
+    const found = this.findAutoPlanStep(stepId);
+    if (!found) throw mockError('AUTO_PLAN_NOT_FOUND', `No auto plan step with id ${stepId}`, { step_id: stepId });
+    const { plan, step } = found;
+    if (step.state !== 'failed') {
+      throw mockError('AUTO_PLAN_INVALID_STATE', 'Only a failed step can be retried.', {
+        step_id: stepId,
+        state: step.state,
+      });
+    }
+    if (plan.plan.state !== 'stopped_failed') {
+      throw mockError('AUTO_PLAN_INVALID_STATE', 'Only a stopped plan can retry a step.', {
+        plan_id: plan.plan.id,
+        state: plan.plan.state,
+      });
+    }
+    step.state = 'awaiting_approval';
+    step.error_message = undefined;
+    step.result_summary = undefined;
+    step.approval_id = undefined;
+    for (const item of plan.plan.steps) {
+      if (item.ord > step.ord && item.state === 'stopped') {
+        item.state = 'awaiting_approval';
+        item.error_message = undefined;
+        item.approval_id = undefined;
+      }
+    }
+    plan.plan.state = 'proposed';
+    plan.plan.closed_at = undefined;
+    plan.plan.close_reason = undefined;
+    this.emit(EVENTS.autoPlanUpdated, { plan_id: plan.plan.id });
+    // BE returns the updated step DTO from `autoPlan.retryStep`.
+    return clone(step);
+  }
+
+  private autoPlanRejectAll(p: AutoPlanIdParams): AutoPlan {
+    this.requireConsent();
+    const planId = typeof p.plan_id === 'string' ? p.plan_id.trim() : '';
+    if (planId === '') throw paramError('plan_id');
+    const record = this.findAutoPlan(planId);
+    if (!record) throw mockError('AUTO_PLAN_NOT_FOUND', `No auto plan with id ${planId}`, { plan_id: planId });
+    const state = record.plan.state;
+    if (state !== 'proposed' && state !== 'in_progress' && state !== 'stopped_failed') {
+      throw mockError('AUTO_PLAN_INVALID_STATE', 'The plan cannot be rejected in its current state.', {
+        plan_id: planId,
+        state,
+      });
+    }
+    this.cancelPlanApprovals(record);
+    for (const step of record.plan.steps) {
+      if (step.state === 'awaiting_approval') {
+        step.state = 'rejected';
+        step.error_message = 'Kullanıcı tüm planı reddetti.';
+      } else if (step.state === 'approved' || step.state === 'running' || step.state === 'failed') {
+        step.state = 'stopped';
+      }
+    }
+    record.plan.state = 'rejected';
+    record.plan.closed_at = this.nowIso();
+    record.plan.close_reason = 'rejected_all';
+    this.emit(EVENTS.autoPlanUpdated, { plan_id: record.plan.id });
+    return clone(record.plan);
+  }
+
+  private autoPlanClose(p: AutoPlanIdParams): AutoPlan {
+    this.requireConsent();
+    const planId = typeof p.plan_id === 'string' ? p.plan_id.trim() : '';
+    if (planId === '') throw paramError('plan_id');
+    const record = this.findAutoPlan(planId);
+    if (!record) throw mockError('AUTO_PLAN_NOT_FOUND', `No auto plan with id ${planId}`, { plan_id: planId });
+    // BE close is idempotent on an already closed plan.
+    if (record.plan.state === 'closed') return clone(record.plan);
+    const state = record.plan.state;
+    if (state !== 'proposed' && state !== 'in_progress' && state !== 'stopped_failed') {
+      throw mockError('AUTO_PLAN_INVALID_STATE', 'The plan cannot be closed in its current state.', {
+        plan_id: planId,
+        state,
+      });
+    }
+    this.cancelPlanApprovals(record);
+    for (const step of record.plan.steps) {
+      if (step.state === 'awaiting_approval' || step.state === 'approved' || step.state === 'running') {
+        step.state = 'stopped';
+      }
+    }
+    record.plan.state = 'closed';
+    record.plan.closed_at = this.nowIso();
+    record.plan.close_reason = 'user_closed';
+    this.emit(EVENTS.autoPlanUpdated, { plan_id: record.plan.id });
+    return clone(record.plan);
+  }
+}
+
+/* ----------------------- Round 11 module-level helpers --------------------- */
+
+/** Deterministic commit SHAs for approved mock commits (first commit is `a3f9c21`). */
+const GIT_MOCK_SHAS: readonly string[] = ['a3f9c21', 'b7d2e14', 'c9e4a82'];
+
+function readMockString(value: unknown): string | null {
+  return typeof value === 'string' && value.length > 0 ? value : null;
+}
+
+function readMockStringArray(value: unknown): string[] {
+  if (!Array.isArray(value)) return [];
+  const out: string[] = [];
+  for (const item of value) {
+    if (typeof item === 'string' && item.trim() !== '' && !out.includes(item)) out.push(item);
+  }
+  return out;
 }
 
 /* ----------------------- Round 4 module-level helpers ---------------------- */

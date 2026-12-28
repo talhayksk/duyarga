@@ -214,6 +214,10 @@ fn empty_data() -> SessionReportData {
         test_results: Vec::new(),
         generated_tests: Vec::new(),
         updates: Vec::new(),
+        git_actions: Vec::new(),
+        pr_records: Vec::new(),
+        auto_plans: Vec::new(),
+        auto_plan_steps: Vec::new(),
     }
 }
 
@@ -1352,4 +1356,236 @@ fn test_results_section_reports_e2e_steps_screenshot_output_and_playwright_label
         }
         assert!(!doc.contains(RAW_AWS), "raw secret leaked into rendered report");
     }
+}
+
+#[test]
+fn git_ci_section_lists_actions_prs_and_plan_steps_masked_and_deterministic() {
+    let mut data = empty_data();
+    data.git_actions = vec![
+        GitActionRow {
+            id: "ga-1".into(),
+            session_id: "sess-1".into(),
+            approval_id: Some("ap-1".into()),
+            kind: "commit".into(),
+            status: "succeeded".into(),
+            files_json: Some(r#"["src/App.cs"]"#.into()),
+            branch: Some("feature/x".into()),
+            remote: Some("origin".into()),
+            remote_url: Some("https://github.com/acme/app".into()),
+            commit_sha: Some("abc1234def".into()),
+            pr_number: None,
+            pr_url: None,
+            output_summary: Some("stdout: ok".into()),
+            error_code: None,
+            error_message: None,
+            started_at: "2026-12-28T10:00:00.000Z".into(),
+            finished_at: Some("2026-12-28T10:00:01.000Z".into()),
+        },
+        GitActionRow {
+            id: "ga-2".into(),
+            session_id: "sess-1".into(),
+            approval_id: Some("ap-2".into()),
+            kind: "push".into(),
+            status: "failed".into(),
+            files_json: None,
+            branch: Some("feature/x".into()),
+            remote: Some("origin".into()),
+            remote_url: Some("https://github.com/acme/app".into()),
+            commit_sha: Some("abc1234def".into()),
+            pr_number: None,
+            pr_url: None,
+            output_summary: Some(format!("stderr: token {RAW_AWS} rejected")),
+            error_code: Some("GIT_PUSH_FAILED".into()),
+            error_message: Some(format!("push failed with {RAW_AWS}")),
+            started_at: "2026-12-28T10:01:00.000Z".into(),
+            finished_at: Some("2026-12-28T10:01:01.000Z".into()),
+        },
+        GitActionRow {
+            id: "ga-3".into(),
+            session_id: "sess-1".into(),
+            approval_id: Some("ap-3".into()),
+            kind: "pr_create".into(),
+            status: "succeeded".into(),
+            files_json: Some(r#"["src/App.cs"]"#.into()),
+            branch: Some("feature/x".into()),
+            remote: Some("origin".into()),
+            remote_url: Some("https://github.com/acme/app".into()),
+            commit_sha: Some("abc1234def".into()),
+            pr_number: Some(7),
+            pr_url: Some("https://github.com/acme/app/pull/7".into()),
+            output_summary: Some("PR #7 açıldı".into()),
+            error_code: None,
+            error_message: None,
+            started_at: "2026-12-28T10:02:00.000Z".into(),
+            finished_at: Some("2026-12-28T10:02:01.000Z".into()),
+        },
+    ];
+    data.pr_records = vec![PrRecordRow {
+        id: "pr-1".into(),
+        session_id: "sess-1".into(),
+        workspace_id: "ws-1".into(),
+        git_action_id: Some("ga-3".into()),
+        number: 7,
+        url: "https://github.com/acme/app/pull/7".into(),
+        title: "fix: XSS".into(),
+        head_branch: "feature/x".into(),
+        base_branch: "main".into(),
+        repo_owner: Some("acme".into()),
+        repo_name: Some("app".into()),
+        remote_name: Some("origin".into()),
+        head_sha: Some("abc1234def".into()),
+        state: "open".into(),
+        last_ci_status: "failed".into(),
+        last_ci_checked_at: Some("2026-12-28T10:05:00.000Z".into()),
+        last_ci_summary_json: Some(
+            serde_json::json!({
+                "overall": "failed",
+                "failed_step_name": "test",
+                "failed_step_url": "https://github.com/acme/app/runs/2",
+                "failed_step_summary": "2 test kaldı",
+                "checks": [
+                    { "name": "build", "status": "completed", "conclusion": "success" },
+                    { "name": "test", "status": "completed", "conclusion": "failure" }
+                ]
+            })
+            .to_string(),
+        ),
+    }];
+    data.auto_plans = vec![AutoPlanRow {
+        id: "plan-1".into(),
+        session_id: "sess-1".into(),
+        state: "stopped_failed".into(),
+        base_head_sha: "abc1234def".into(),
+        created_at: "2026-12-28T10:00:00.000Z".into(),
+        closed_at: Some("2026-12-28T10:06:00.000Z".into()),
+        close_reason: Some("ci_failed".into()),
+    }];
+    data.auto_plan_steps = vec![
+        AutoPlanStepRow {
+            id: "step-1".into(),
+            plan_id: "plan-1".into(),
+            ord: 1,
+            kind: "branch_create".into(),
+            params_json: "{}".into(),
+            params_edited: false,
+            state: "succeeded".into(),
+            approval_id: None,
+            git_action_id: Some("ga-1".into()),
+            error_message: None,
+            result_summary: Some("Dal oluşturuldu".into()),
+        },
+        AutoPlanStepRow {
+            id: "step-5".into(),
+            plan_id: "plan-1".into(),
+            ord: 5,
+            kind: "ci_watch".into(),
+            params_json: r#"{"pr_id":"pr-1"}"#.into(),
+            params_edited: false,
+            state: "failed".into(),
+            approval_id: None,
+            git_action_id: None,
+            error_message: Some("CI kaldı: test".into()),
+            result_summary: Some("Başarısız adım: test (https://github.com/acme/app/runs/2)".into()),
+        },
+    ];
+
+    let content = build_content(&data, NOW).unwrap();
+    assert!(content.summary.included_sections.contains(&"git_ci".to_string()));
+    assert!(!content.summary.omitted_sections.contains(&"git_ci".to_string()));
+    assert!(content.summary.omitted_sections.contains(&"d_events".to_string()));
+    let section = content.sections.iter().find(|s| s.key == "git_ci").unwrap();
+    assert_eq!(section.title, "Git/CI eylemleri");
+    let actions = section.tables.iter().find(|t| t.title == "Git eylemleri").unwrap();
+    assert_eq!(actions.columns.len(), 8);
+    assert_eq!(actions.rows.len(), 3);
+    assert_eq!(actions.rows[0][0], "Commit");
+    assert_eq!(actions.rows[0][1], "başarılı");
+    assert_eq!(actions.rows[0][4], "abc1234def");
+    assert_eq!(actions.rows[1][1], "başarısız");
+    assert!(actions.rows[1][7].starts_with("GIT_PUSH_FAILED: push failed with "));
+    assert!(!actions.rows[1][7].contains(RAW_AWS), "the raw key never appears in the report");
+    assert!(actions.rows[2][5].contains("#7 https://github.com/acme/app/pull/7"));
+
+    let prs = section.tables.iter().find(|t| t.title == "Pull request ve CI").unwrap();
+    assert_eq!(prs.rows.len(), 1);
+    assert_eq!(prs.rows[0][0], "#7");
+    assert_eq!(prs.rows[0][4], "kaldı");
+    assert!(prs.rows[0][6].contains("test"));
+    assert!(prs.rows[0][6].contains("https://github.com/acme/app/runs/2"));
+    assert!(prs.rows[0][6].contains("2 test kaldı"));
+
+    let plan_steps = section
+        .tables
+        .iter()
+        .find(|t| t.title == "Otomatik seçim planı adımları")
+        .unwrap();
+    assert_eq!(plan_steps.rows.len(), 2);
+    assert_eq!(plan_steps.rows[0][2], "Dal oluştur");
+    assert_eq!(plan_steps.rows[0][3], "başarılı");
+    assert_eq!(plan_steps.rows[1][3], "başarısız");
+    assert!(plan_steps.rows[1][5].contains("CI kaldı: test"));
+
+    // Plan items carry the state and close reason.
+    assert!(section.items.iter().any(|i| i.title.contains("Otomatik seçim planı")
+        && i.fields.iter().any(|f| f.label == "Kapatılma nedeni" && f.value == "ci_failed")));
+    assert!(section.items.iter().any(|i| i.title == "Pull request #7 - fix: XSS"
+        && i.fields.iter().any(|f| f.label == "Başarısız adım" && f.value == "test")
+        && i.fields.iter().any(|f| f.label == "Başarısız adım bağlantısı")));
+    assert!(section.items.iter().any(|i| i.title == "Git eylemi - Push (başarısız)"));
+
+    // Rendered HTML/Markdown carry the section; secrets are masked; deterministic.
+    let html = render_html(&content);
+    let md = render_markdown(&content);
+    for rendered in [&html, &md] {
+        assert!(rendered.contains("Git/CI eylemleri"));
+        assert!(rendered.contains("Pull request ve CI"));
+        assert!(rendered.contains("abc1234def"));
+        assert!(rendered.contains("Otomatik seçim planı adımları"));
+        assert!(!rendered.contains(RAW_AWS));
+    }
+    let again = build_content(&data, NOW).unwrap();
+    assert_eq!(content, again);
+
+    // Without any git data the section is omitted again.
+    let empty = build_content(&empty_data(), NOW).unwrap();
+    assert!(empty.summary.omitted_sections.contains(&"git_ci".to_string()));
+    assert!(!empty.summary.included_sections.contains(&"git_ci".to_string()));
+}
+
+#[test]
+fn git_ci_section_renders_ci_error_and_unknown_status_without_false_pass() {
+    let mut data = empty_data();
+    data.pr_records = vec![PrRecordRow {
+        id: "pr-2".into(),
+        session_id: "sess-1".into(),
+        workspace_id: "ws-1".into(),
+        git_action_id: None,
+        number: 8,
+        url: "https://github.com/acme/app/pull/8".into(),
+        title: "fix: y".into(),
+        head_branch: "feature/y".into(),
+        base_branch: "main".into(),
+        repo_owner: Some("acme".into()),
+        repo_name: Some("app".into()),
+        remote_name: Some("origin".into()),
+        head_sha: Some("ffff000".into()),
+        state: "open".into(),
+        last_ci_status: "pending".into(),
+        last_ci_checked_at: Some("2026-12-28T10:05:00.000Z".into()),
+        last_ci_summary_json: Some(
+            serde_json::json!({
+                "overall": "pending",
+                "checks": [{ "name": "build", "status": "in_progress" }],
+                "error": "GITHUB_API_ERROR: connection reset"
+            })
+            .to_string(),
+        ),
+    }];
+    let content = build_content(&data, NOW).unwrap();
+    let md = render_markdown(&content);
+    assert!(md.contains("Pull request ve CI"));
+    assert!(md.contains("çalışıyor"));
+    assert!(md.contains("connection reset"));
+    assert!(md.contains("GITHUB"));
+    assert!(!md.contains("geçti"));
 }

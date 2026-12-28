@@ -7,15 +7,16 @@
 use crate::error::ReportError;
 use crate::mask::redact;
 use duyarga_contract::commands::{
-    FixFileItem, ReportContent, ReportField, ReportItem, ReportSection, ReportSummary, ReportTable,
+    CiSummary, FixFileItem, ReportContent, ReportField, ReportItem, ReportSection, ReportSummary,
+    ReportTable,
 };
 use duyarga_contract::finding::Location;
-use duyarga_contract::vocab::{FindingStatus, Origin, ReportFormat, Severity};
+use duyarga_contract::vocab::{CiStatus, FindingStatus, Origin, ReportFormat, Severity};
 use duyarga_store::repos::reports::SessionReportData;
 use duyarga_store::rows::{
     ActiveEvidenceViewRow, ActiveRunRow, AiCallRow, ApprovalRow, AuthorizationRow, DecisionRow,
-    FindingRow, FixRow, GeneratedTestFileRecord, GeneratedTestRow, ScanRow, TestResultRow,
-    TestRunRow, UpdateRow, UpdateRunRow,
+    AutoPlanRow, AutoPlanStepRow, FindingRow, FixRow, GeneratedTestFileRecord, GeneratedTestRow,
+    GitActionRow, PrRecordRow, ScanRow, TestResultRow, TestRunRow, UpdateRow, UpdateRunRow,
 };
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -28,11 +29,11 @@ pub const SECTION_RESCANS: &str = "rescans";
 pub const SECTION_ACTIVE_TEST: &str = "active_test";
 pub const SECTION_TEST_RESULTS: &str = "test_results";
 pub const SECTION_PACKAGE_UPDATES: &str = "package_updates";
+pub const SECTION_GIT_CI: &str = "git_ci";
 
 /// Sections whose data sources arrive with later modules (#21+); they are
 /// omitted until the session actually has such records.
 pub const FUTURE_SECTIONS: &[(&str, &str)] = &[
-    ("git_ci", "Git/CI eylemleri"),
     ("d_events", "D olay özeti"),
 ];
 
@@ -210,6 +211,13 @@ fn ai_purpose_label_for(call: &AiCallRow) -> String {
 }
 
 fn approval_kind_label(kind: &str) -> &str {
+    match kind {
+        "git_branch_create" => return "Yeni dal oluştur",
+        "git_commit" => return "Commit",
+        "git_push" => return "Push",
+        "git_pr_create" => return "PR oluşturma",
+        _ => {}
+    }
     match kind {
         "fix_apply" => "Düzeltmeyi uygula",
         "test_fix_apply" => "Test düzeltmesini uygula",
@@ -1975,7 +1983,7 @@ pub fn build_content(
     sections.push(summary_section(data, generated_at, &counts));
     included.push(SECTION_SUMMARY.to_string());
 
-    let candidates: [(&str, Option<ReportSection>); 7] = [
+    let candidates: [(&str, Option<ReportSection>); 8] = [
         (SECTION_KB_VERSIONS, kb_versions_section(data)),
         (SECTION_FINDINGS, findings_section(data)),
         (SECTION_APPROVALS, approvals_section(data)),
@@ -1983,6 +1991,7 @@ pub fn build_content(
         (SECTION_ACTIVE_TEST, active_test_section(data)),
         (SECTION_TEST_RESULTS, test_results_section(data)),
         (SECTION_PACKAGE_UPDATES, package_updates_section(data)),
+        (SECTION_GIT_CI, git_ci_section(data)),
     ];
     for (key, section) in candidates {
         match section {
@@ -2051,4 +2060,346 @@ pub fn format_statuses() -> Vec<duyarga_contract::commands::ReportFormatStatus> 
             reason_code: None,
         },
     ]
+}
+
+// ---------------------------------------------------------------------------
+// "Git/CI eylemleri" section (#21/#22/#23): git actions, PR/CI results and
+// auto-plan steps. Present only when the session has at least one such record.
+// ---------------------------------------------------------------------------
+
+fn git_action_kind_label(kind: &str) -> &str {
+    match kind {
+        "branch_create" => "Dal oluşturma",
+        "commit" => "Commit",
+        "push" => "Push",
+        "pr_create" => "PR oluşturma",
+        other => other,
+    }
+}
+
+fn git_action_status_label(status: &str) -> &str {
+    match status {
+        "succeeded" => "başarılı",
+        "failed" => "başarısız",
+        "blocked" => "engellendi",
+        "cancelled" => "iptal edildi",
+        other => other,
+    }
+}
+
+fn ci_status_label(status: &str) -> &str {
+    match status {
+        "pending" => "çalışıyor",
+        "passed" => "geçti",
+        "failed" => "kaldı",
+        "unknown" => "bilinmiyor",
+        other => other,
+    }
+}
+
+fn pr_state_label(state: &str) -> &str {
+    match state {
+        "open" => "açık",
+        "closed" => "kapalı",
+        "merged" => "birleştirildi",
+        other => other,
+    }
+}
+
+fn auto_plan_state_label(state: &str) -> &str {
+    match state {
+        "proposed" => "öneri",
+        "in_progress" => "sürüyor",
+        "completed" => "tamamlandı",
+        "stopped_failed" => "adım başarısız olduğu için durdu",
+        "rejected" => "reddedildi",
+        "closed" => "kapatıldı",
+        other => other,
+    }
+}
+
+fn auto_plan_step_kind_label(kind: &str) -> &str {
+    match kind {
+        "branch_create" => "Dal oluştur",
+        "commit" => "Commit",
+        "push" => "Push",
+        "pr_create" => "PR oluştur",
+        "ci_watch" => "CI izle",
+        other => other,
+    }
+}
+
+fn auto_plan_step_state_label(state: &str) -> &str {
+    match state {
+        "awaiting_approval" => "onay bekliyor",
+        "approved" => "onaylandı",
+        "running" => "sürüyor",
+        "succeeded" => "başarılı",
+        "failed" => "başarısız",
+        "stopped" => "durdu",
+        "rejected" => "reddedildi",
+        "skipped" => "atlandı",
+        other => other,
+    }
+}
+
+fn git_pr_ref_text(number: Option<i64>, url: Option<&str>) -> String {
+    match (number, url) {
+        (Some(n), Some(u)) => format!("#{n} {}", clean(u)),
+        (Some(n), None) => format!("#{n}"),
+        _ => "-".to_string(),
+    }
+}
+
+fn git_ci_section(data: &SessionReportData) -> Option<ReportSection> {
+    if data.git_actions.is_empty() && data.pr_records.is_empty() && data.auto_plans.is_empty() {
+        return None;
+    }
+    let mut tables: Vec<ReportTable> = Vec::new();
+    let mut items: Vec<ReportItem> = Vec::new();
+
+    if !data.git_actions.is_empty() {
+        let rows: Vec<Vec<String>> = data
+            .git_actions
+            .iter()
+            .map(|a: &GitActionRow| {
+                let error = match (a.error_code.as_deref(), a.error_message.as_deref()) {
+                    (Some(code), Some(msg)) => format!("{code}: {}", clean(msg)),
+                    (Some(code), None) => code.to_string(),
+                    _ => "-".to_string(),
+                };
+                vec![
+                    clean(git_action_kind_label(&a.kind)),
+                    clean(git_action_status_label(&a.status)),
+                    clean(a.branch.as_deref().unwrap_or("-")),
+                    clean(a.remote.as_deref().unwrap_or("-")),
+                    clean(a.commit_sha.as_deref().unwrap_or("-")),
+                    git_pr_ref_text(a.pr_number, a.pr_url.as_deref()),
+                    clean(a.output_summary.as_deref().unwrap_or("-")),
+                    error,
+                ]
+            })
+            .collect();
+        if let Some(t) = table(
+            "Git eylemleri",
+            &["Eylem", "Sonuç", "Dal", "Uzak depo", "Commit", "PR", "Çıktı özeti", "Hata"],
+            rows,
+        ) {
+            tables.push(t);
+        }
+        for a in &data.git_actions {
+            let error = match (a.error_code.as_deref(), a.error_message.as_deref()) {
+                (Some(code), Some(msg)) => format!("{code}: {}", clean(msg)),
+                (Some(code), None) => code.to_string(),
+                _ => "-".to_string(),
+            };
+            let remote = match (a.remote.as_deref(), a.remote_url.as_deref()) {
+                (Some(name), Some(url)) => format!("{} ({})", clean(name), clean(url)),
+                (Some(name), None) => clean(name),
+                _ => "-".to_string(),
+            };
+            let files: Vec<String> = a
+                .files_json
+                .as_deref()
+                .and_then(|raw| serde_json::from_str::<Vec<String>>(raw).ok())
+                .unwrap_or_default()
+                .iter()
+                .map(|f| clean(f))
+                .collect();
+            items.push(ReportItem {
+                title: format!(
+                    "Git eylemi - {} ({})",
+                    clean(git_action_kind_label(&a.kind)),
+                    clean(git_action_status_label(&a.status))
+                ),
+                fields: vec![
+                    field(
+                        "Eylem",
+                        format!("{} ({})", clean(git_action_kind_label(&a.kind)), clean(&a.kind)),
+                    ),
+                    field("Sonuç", clean(git_action_status_label(&a.status))),
+                    field("Dal", clean(a.branch.as_deref().unwrap_or("-"))),
+                    field("Uzak depo", remote),
+                    field(
+                        "Dosyalar",
+                        if files.is_empty() { "-".to_string() } else { files.join(", ") },
+                    ),
+                    field("Commit", clean(a.commit_sha.as_deref().unwrap_or("-"))),
+                    field("PR", git_pr_ref_text(a.pr_number, a.pr_url.as_deref())),
+                    field("Çıktı özeti", clean(a.output_summary.as_deref().unwrap_or("-"))),
+                    field("Hata", error),
+                    field("Başlangıç", clean(&a.started_at)),
+                    field("Bitiş", clean(a.finished_at.as_deref().unwrap_or("-"))),
+                ],
+                body: None,
+            });
+        }
+    }
+
+    if !data.pr_records.is_empty() {
+        let rows: Vec<Vec<String>> = data
+            .pr_records
+            .iter()
+            .map(|p: &PrRecordRow| {
+                let summary: Option<CiSummary> =
+                    p.last_ci_summary_json.as_deref().and_then(|raw| serde_json::from_str(raw).ok());
+                let failed_step = match summary.as_ref() {
+                    Some(s) if s.overall == CiStatus::Failed => {
+                        let name = s.failed_step_name.clone().unwrap_or_else(|| "-".to_string());
+                        match (&s.failed_step_url, &s.failed_step_summary) {
+                            (Some(url), Some(text)) => format!(
+                                "{} ({}) - {}",
+                                clean(&name),
+                                clean(url),
+                                clean(&truncate_report_text(text, 200))
+                            ),
+                            (Some(url), None) => format!("{} ({})", clean(&name), clean(url)),
+                            (None, Some(text)) => {
+                                format!("{} - {}", clean(&name), clean(&truncate_report_text(text, 200)))
+                            }
+                            (None, None) => clean(&name),
+                        }
+                    }
+                    _ => "-".to_string(),
+                };
+                vec![
+                    format!("#{}", p.number),
+                    clean(&p.title),
+                    format!("{} -> {}", clean(&p.head_branch), clean(&p.base_branch)),
+                    clean(pr_state_label(&p.state)),
+                    clean(ci_status_label(&p.last_ci_status)),
+                    clean(p.last_ci_checked_at.as_deref().unwrap_or("-")),
+                    failed_step,
+                    clean(&p.url),
+                ]
+            })
+            .collect();
+        if let Some(t) = table(
+            "Pull request ve CI",
+            &[
+                "PR",
+                "Başlık",
+                "Dallar",
+                "Durum",
+                "Son CI durumu",
+                "Son kontrol",
+                "Başarısız adım",
+                "Bağlantı",
+            ],
+            rows,
+        ) {
+            tables.push(t);
+        }
+        for p in &data.pr_records {
+            let summary: Option<CiSummary> =
+                p.last_ci_summary_json.as_deref().and_then(|raw| serde_json::from_str(raw).ok());
+            let mut fields = vec![
+                field("PR", format!("#{} {}", p.number, clean(&p.title))),
+                field("Bağlantı", clean(&p.url)),
+                field(
+                    "Dallar",
+                    format!("{} -> {}", clean(&p.head_branch), clean(&p.base_branch)),
+                ),
+                field("Durum", clean(pr_state_label(&p.state))),
+                field("Son CI durumu", clean(ci_status_label(&p.last_ci_status))),
+                field("Son kontrol", clean(p.last_ci_checked_at.as_deref().unwrap_or("-"))),
+            ];
+            if let Some(s) = &summary {
+                if let Some(name) = &s.failed_step_name {
+                    fields.push(field("Başarısız adım", clean(name)));
+                }
+                if let Some(url) = &s.failed_step_url {
+                    fields.push(field("Başarısız adım bağlantısı", clean(url)));
+                }
+                if let Some(text) = &s.failed_step_summary {
+                    fields.push(field("Başarısız adım özeti", clean(&truncate_report_text(text, 500))));
+                }
+                if let Some(error) = &s.error {
+                    fields.push(field("CI hatası", clean(&truncate_report_text(error, 300))));
+                }
+                if !s.checks.is_empty() {
+                    let names: Vec<String> = s
+                        .checks
+                        .iter()
+                        .map(|c| {
+                            format!(
+                                "{} ({})",
+                                clean(&c.name),
+                                clean(c.conclusion.as_deref().or(c.status.as_deref()).unwrap_or("?"))
+                            )
+                        })
+                        .collect();
+                    fields.push(field("Kontroller", names.join(", ")));
+                }
+            }
+            items.push(ReportItem {
+                title: format!("Pull request #{} - {}", p.number, clean(&p.title)),
+                fields,
+                body: None,
+            });
+        }
+    }
+
+    if !data.auto_plans.is_empty() {
+        let plan_by_id: BTreeMap<&str, &AutoPlanRow> =
+            data.auto_plans.iter().map(|p| (p.id.as_str(), p)).collect();
+        let rows: Vec<Vec<String>> = data
+            .auto_plan_steps
+            .iter()
+            .map(|s: &AutoPlanStepRow| {
+                let plan_label = plan_by_id
+                    .get(s.plan_id.as_str())
+                    .map(|p| {
+                        format!(
+                            "{} ({})",
+                            clean(auto_plan_state_label(&p.state)),
+                            clean(&p.id)
+                        )
+                    })
+                    .unwrap_or_else(|| clean(&s.plan_id));
+                vec![
+                    plan_label,
+                    s.ord.to_string(),
+                    clean(auto_plan_step_kind_label(&s.kind)),
+                    clean(auto_plan_step_state_label(&s.state)),
+                    clean(s.result_summary.as_deref().unwrap_or("-")),
+                    clean(s.error_message.as_deref().unwrap_or("-")),
+                ]
+            })
+            .collect();
+        if let Some(t) = table(
+            "Otomatik seçim planı adımları",
+            &["Plan", "Sıra", "Adım", "Durum", "Sonuç", "Hata"],
+            rows,
+        ) {
+            tables.push(t);
+        }
+        for p in &data.auto_plans {
+            items.push(ReportItem {
+                title: format!(
+                    "Otomatik seçim planı - {}",
+                    clean(auto_plan_state_label(&p.state))
+                ),
+                fields: vec![
+                    field("Plan", clean(&p.id)),
+                    field("Durum", clean(auto_plan_state_label(&p.state))),
+                    field("Temel commit", clean(&p.base_head_sha)),
+                    field(
+                        "Kapatılma nedeni",
+                        clean(p.close_reason.as_deref().unwrap_or("-")),
+                    ),
+                    field("Oluşturulma", clean(&p.created_at)),
+                    field("Kapatılma", clean(p.closed_at.as_deref().unwrap_or("-"))),
+                ],
+                body: None,
+            });
+        }
+    }
+
+    Some(ReportSection {
+        key: SECTION_GIT_CI.to_string(),
+        title: "Git/CI eylemleri".to_string(),
+        items,
+        tables,
+    })
 }

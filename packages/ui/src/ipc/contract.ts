@@ -118,6 +118,28 @@ import {
   type TestsHistoryParams,
   type TestsRunParams,
   type TestsScreenshotParams,
+  type AutoPlan,
+  type AutoPlanEditStepParams,
+  type AutoPlanGenerateParams,
+  type AutoPlanIdParams,
+  type AutoPlanPrepareStepResult,
+  type AutoPlanStep as AutoPlanStepWire,
+  type AutoPlanStepIdParams,
+  type DeviceFlowPoll,
+  type DeviceFlowStart,
+  type GitAuthSetPatParams,
+  type GitAuthStatus,
+  type GitPrepareBranchParams,
+  type GitPrepareCommitParams,
+  type GitPreparePrParams,
+  type GitPreparePushParams,
+  type GitPrepareResult,
+  type GitPrRefreshCiParams,
+  type GitPrsListParams,
+  type GitPrsListResult,
+  type GitStatus,
+  type GitStatusParams,
+  type PullRequestRecord,
 } from '../generated';
 export type * from '../generated';
 export type { DiffLineKind, FixState, RescanOutcome } from './round3Contract';
@@ -195,6 +217,11 @@ export type {
 /** Packages module event names (BE `crates/contract/src/event.rs` constants). */
 export const PACKAGES_UPDATED_EVENT = 'evt.packages.updated';
 export const PACKAGES_PROGRESS_EVENT = 'evt.packages.progress';
+
+/** Git/CI module event names (#21/#22/#23; BE `crates/contract/src/event.rs` constants). */
+export const GIT_UPDATED_EVENT = 'evt.git.updated';
+export const CI_UPDATED_EVENT = 'evt.ci.updated';
+export const AUTO_PLAN_UPDATED_EVENT = 'evt.autoPlan.updated';
 
 /** UI-side narrowed string-literal aliases over the generated `string` fields. */
 export type PackageEcosystem = 'nuget' | 'npm';
@@ -352,5 +379,25 @@ export interface MethodMap {
     params: PackagesFixPrepareAiParams;
     result: UpdateFixPrepareAiResult;
   };
+  'git.status': { params: GitStatusParams; result: GitStatus };
+  'git.prepareBranch': { params: GitPrepareBranchParams; result: GitPrepareResult };
+  'git.prepareCommit': { params: GitPrepareCommitParams; result: GitPrepareResult };
+  'git.preparePush': { params: GitPreparePushParams; result: GitPrepareResult };
+  'git.preparePr': { params: GitPreparePrParams; result: GitPrepareResult };
+  'git.prs.list': { params: GitPrsListParams; result: GitPrsListResult };
+  'git.pr.refreshCi': { params: GitPrRefreshCiParams; result: PullRequestRecord };
+  'git.auth.status': { params: NoParams; result: GitAuthStatus };
+  'git.auth.startDeviceFlow': { params: NoParams; result: DeviceFlowStart };
+  'git.auth.pollDeviceFlow': { params: NoParams; result: DeviceFlowPoll };
+  'git.auth.setPat': { params: GitAuthSetPatParams; result: GitAuthStatus };
+  'git.auth.signOut': { params: NoParams; result: GitAuthStatus };
+  'autoPlan.generate': { params: AutoPlanGenerateParams; result: AutoPlan };
+  'autoPlan.get': { params: AutoPlanIdParams; result: AutoPlan };
+  // BE returns the updated step DTO for editStep/retryStep (not the whole plan).
+  'autoPlan.editStep': { params: AutoPlanEditStepParams; result: AutoPlanStepWire };
+  'autoPlan.prepareStep': { params: AutoPlanStepIdParams; result: AutoPlanPrepareStepResult };
+  'autoPlan.retryStep': { params: AutoPlanStepIdParams; result: AutoPlanStepWire };
+  'autoPlan.rejectAll': { params: AutoPlanIdParams; result: AutoPlan };
+  'autoPlan.close': { params: AutoPlanIdParams; result: AutoPlan };
   'runtime.stopAll': { params: NoParams; result: RuntimeStopAllResult };
 }

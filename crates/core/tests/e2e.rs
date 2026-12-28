@@ -177,7 +177,7 @@ fn app_info_and_bootstrap_report_the_documented_initial_state() {
     let (engine, _sink, _dir) = open_engine("bootstrap");
     let info = ok(engine.call("app.info", json!({})));
     assert_eq!(info["contract_version"], 1);
-    assert_eq!(info["db_schema"], 11);
+    assert_eq!(info["db_schema"], 12);
     assert_eq!(info["app_version"], env!("CARGO_PKG_VERSION"));
     assert_eq!(info["platform"], std::env::consts::OS);
 
@@ -1334,7 +1334,7 @@ fn kb_status_and_offline_guarantee() {
                     "{rel} must not use the keychain crate directly"
                 );
             }
-            if member != "ai" && member != "knowledge" && member != "active" {
+            if member != "ai" && member != "knowledge" && member != "active" && member != "forge" {
                 assert!(
                     !text.contains("reqwest::"),
                     "{rel} must not use the HTTP client directly"
@@ -1396,6 +1396,48 @@ fn kb_status_and_offline_guarantee() {
         "only the two public registry hosts are allowlisted"
     );
 
+    // #21/#22/#23 forge boundary: reqwest lives only in crates/forge/src/github.rs
+    // and the only allowed GitHub endpoints are `api.github.com` plus the two
+    // `github.com/login/*` device-flow endpoints (HTTPS, redirects off). Token
+    // shapes are redacted and nothing in forge logs (no println!/dbg!).
+    for file in rs_files(&root.join("crates/forge/src")) {
+        let rel = file.strip_prefix(&root).unwrap().to_string_lossy().replace('\\', "/");
+        let text = fs::read_to_string(&file).unwrap();
+        if rel != "crates/forge/src/github.rs" {
+            assert!(!text.contains("reqwest"), "{rel} must not reference reqwest");
+            assert!(!text.contains("api.github.com"), "{rel} must not name the GitHub API host");
+            assert!(!text.contains("github.com/login"), "{rel} must not name a GitHub login endpoint");
+        }
+        for forbidden in ["println!", "eprintln!", "dbg!", "print!"] {
+            assert!(!text.contains(forbidden), "{rel} must not log ({forbidden})");
+        }
+    }
+    let github_src = fs::read_to_string(root.join("crates/forge/src/github.rs")).unwrap();
+    assert!(github_src.contains("https://api.github.com"));
+    assert!(github_src.contains("https://github.com/login/device/code"));
+    assert!(github_src.contains("https://github.com/login/oauth/access_token"));
+    assert!(github_src.contains("redirect(reqwest::redirect::Policy::none())"));
+    assert!(github_src.contains("X-GitHub-Api-Version"));
+    assert!(github_src.contains("User-Agent"));
+    assert_eq!(
+        duyarga_forge::github::ALLOWED_HOSTS,
+        &["api.github.com", "github.com"],
+        "only api.github.com and github.com are allowlisted for the forge HTTP client"
+    );
+    assert!(duyarga_forge::github::is_allowed_github_url("https://api.github.com/user"));
+    assert!(duyarga_forge::github::is_allowed_github_url("https://github.com/login/device/code"));
+    assert!(!duyarga_forge::github::is_allowed_github_url("http://api.github.com/user"));
+    assert!(!duyarga_forge::github::is_allowed_github_url("https://github.com/acme/app"));
+    assert!(!duyarga_forge::github::is_allowed_github_url("https://evil.example/api.github.com"));
+    assert!(!duyarga_forge::github::is_allowed_github_url("https://api.github.com.evil.example/user"));
+    let gitcli_src = fs::read_to_string(root.join("crates/forge/src/gitcli.rs")).unwrap();
+    assert!(gitcli_src.contains("GIT_TERMINAL_PROMPT"));
+    assert!(gitcli_src.contains("GIT_ASKPASS"));
+    assert!(gitcli_src.contains("assert_safe_mutation_args"));
+    // The mutation builders never spell a destructive flag outside the guard list.
+    assert!(!gitcli_src.contains("\"--force-with-lease\" =>"));
+    assert!(!gitcli_src.contains("\"push\", \"--force\""));
+    assert!(!gitcli_src.contains("\"commit\", \"--no-verify\""));
     // No shell/fs/http plugin permissions are granted in the Tauri capability file.
     let capability = include_str!("../../app/capabilities/default.json");
     for forbidden in ["shell:", "fs:", "http:", "process:"] {

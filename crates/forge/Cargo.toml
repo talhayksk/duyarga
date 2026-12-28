@@ -1,0 +1,15 @@
+[package]
+name = "duyarga-forge"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+duyarga-contract = { path = "../contract" }
+serde = { workspace = true }
+serde_json = { workspace = true }
+regex = { workspace = true }
+# GitHub REST + device-flow endpoints only (crates/forge/src/github.rs):
+# HTTPS, hosts limited to `api.github.com` and `github.com/login/*`, redirects
+# off, bounded bodies. No other module in this crate references reqwest.
+reqwest = { workspace = true }

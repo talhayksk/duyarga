@@ -46,6 +46,8 @@ import { FindingReportScreen } from '../screens/security/FindingReportScreen';
 import { EvidenceReportScreen } from '../screens/reports/EvidenceReportScreen';
 import { TestsScreen } from '../screens/tests/TestsScreen';
 import { TestDetailScreen } from '../screens/tests/TestDetailScreen';
+import { GitScreen } from '../screens/git/GitScreen';
+import { PrResultScreen } from '../screens/git/PrResultScreen';
 import styles from '../screens/screens.module.css';
 
 /** Forwards core events into the flow store and refreshes affected queries. */
@@ -135,6 +137,17 @@ function EventBridge() {
     const offPackagesUpdated = client.on(PACKAGES_UPDATED_EVENT, invalidatePackages);
     // BE emits `evt.packages.progress {update_id, step, status, inventory_id}` per step.
     const offPackagesProgress = client.on(PACKAGES_PROGRESS_EVENT, invalidatePackages);
+    // Round 11 (#21/#22/#23): git state / CI status / auto-plan changes invalidate the git queries.
+    const invalidateGit = () => {
+      void queryClient.invalidateQueries({ queryKey: ['git-status'] });
+      void queryClient.invalidateQueries({ queryKey: ['git-auth'] });
+      void queryClient.invalidateQueries({ queryKey: ['git-prs'] });
+      void queryClient.invalidateQueries({ queryKey: ['auto-plan'] });
+      void queryClient.invalidateQueries({ queryKey: ['report-preview'] });
+    };
+    const offGitUpdated = client.on(EVENTS.gitUpdated, invalidateGit);
+    const offCiUpdated = client.on(EVENTS.ciUpdated, invalidateGit);
+    const offAutoPlanUpdated = client.on(EVENTS.autoPlanUpdated, invalidateGit);
     return () => {
       offProgress();
       offUpdated();
@@ -147,6 +160,9 @@ function EventBridge() {
       offTestsUpdated();
       offPackagesUpdated();
       offPackagesProgress();
+      offGitUpdated();
+      offCiUpdated();
+      offAutoPlanUpdated();
     };
   }, [client, queryClient]);
 
@@ -231,6 +247,8 @@ function AppRoutes() {
           />
           <Route path="/tests" element={<TestsScreen shell={shell} />} />
           <Route path="/tests/runs/:runId" element={<TestDetailScreen shell={shell} />} />
+          <Route path="/git" element={<GitScreen shell={shell} />} />
+          <Route path="/git/prs/:prId" element={<PrResultScreen shell={shell} />} />
           <Route
             path="/security/packages/updates/:updateId"
             element={<PackageUpdateResultScreen shell={shell} />}

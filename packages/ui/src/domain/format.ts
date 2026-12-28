@@ -37,6 +37,25 @@ export function formatDateTime(iso: string): string {
   return `${p.day}.${p.month}.${p.year} ${p.hour}:${p.minute}`;
 }
 
+/** 2026-12-21T11:32:05Z -> "14:32:05" (Europe/Istanbul, seconds included for CI freshness). */
+export function formatClock(iso: string): string {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return '—';
+  const formatter = new Intl.DateTimeFormat('tr-TR', {
+    timeZone: TIME_ZONE,
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+    hourCycle: 'h23',
+  });
+  const p: Record<string, string> = {};
+  for (const part of formatter.formatToParts(date)) {
+    if (part.type !== 'literal') p[part.type] = part.value;
+  }
+  if (!p.hour) return '—';
+  return `${p.hour}:${p.minute}:${p.second}`;
+}
+
 /** 72000 -> "1 dk 12 sn", 12400 -> "12 sn", 7380000 -> "2 sa 3 dk" */
 export function formatDuration(ms: number | null): string {
   if (ms === null) return '—';

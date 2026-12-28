@@ -1246,6 +1246,13 @@ fn round_six_active_testing_contract() {
         generated_test_id: None,
         test_run_id: None,
         update_id: None,
+        git_action_id: None,
+        pr_id: None,
+        commit_sha: None,
+        pr_number: None,
+        pr_url: None,
+        plan_id: None,
+        step_id: None,
     };
     assert!(serde_json::to_value(&decided).unwrap().get("active_run_id").is_none());
     let decided = ApprovalsDecideResult {
@@ -1254,6 +1261,13 @@ fn round_six_active_testing_contract() {
         generated_test_id: None,
         test_run_id: None,
         update_id: None,
+        git_action_id: None,
+        pr_id: None,
+        commit_sha: None,
+        pr_number: None,
+        pr_url: None,
+        plan_id: None,
+        step_id: None,
     };
     let back: ApprovalsDecideResult =
         serde_json::from_value(serde_json::to_value(&decided).unwrap()).unwrap();
@@ -1801,6 +1815,13 @@ fn round_eight_generated_tests_and_test_fix_contract() {
         generated_test_id: Some("gt-1".into()),
         test_run_id: Some("run-1".into()),
         update_id: None,
+        git_action_id: None,
+        pr_id: None,
+        commit_sha: None,
+        pr_number: None,
+        pr_url: None,
+        plan_id: None,
+        step_id: None,
     };
     let wire = serde_json::to_value(&decided).unwrap();
     assert_eq!(wire["generated_test_id"], "gt-1");
@@ -2328,6 +2349,13 @@ fn round_ten_packages_contract() {
         generated_test_id: None,
         test_run_id: None,
         update_id: Some("upd-1".into()),
+        git_action_id: None,
+        pr_id: None,
+        commit_sha: None,
+        pr_number: None,
+        pr_url: None,
+        plan_id: None,
+        step_id: None,
     };
     let wire = serde_json::to_value(&decided).unwrap();
     assert_eq!(wire["update_id"], "upd-1");
@@ -2352,4 +2380,368 @@ fn round_ten_packages_contract() {
         progress.payload(),
         json!({ "update_id": "upd-1", "step": "build", "status": "running", "inventory_id": "inv-1" })
     );
+}
+
+#[test]
+fn round_eleven_git_ci_autoplan_contract() {
+    // New error codes and their stable wire strings (#21/#22/#23).
+    let cases = [
+        (ErrorCode::GithubNotConnected, "GITHUB_NOT_CONNECTED"),
+        (ErrorCode::GithubAuthFailed, "GITHUB_AUTH_FAILED"),
+        (ErrorCode::GithubAppNotConfigured, "GITHUB_APP_NOT_CONFIGURED"),
+        (ErrorCode::GithubApiError, "GITHUB_API_ERROR"),
+        (ErrorCode::GithubProtectedBranch, "GITHUB_PROTECTED_BRANCH"),
+        (ErrorCode::GithubPrExists, "GITHUB_PR_EXISTS"),
+        (ErrorCode::NotAGitRepo, "NOT_A_GIT_REPO"),
+        (ErrorCode::GitBranchInvalid, "GIT_BRANCH_INVALID"),
+        (ErrorCode::GitCommitFailed, "GIT_COMMIT_FAILED"),
+        (ErrorCode::GitPushFailed, "GIT_PUSH_FAILED"),
+        (ErrorCode::GitNothingToCommit, "GIT_NOTHING_TO_COMMIT"),
+        (ErrorCode::GitActionFailed, "GIT_ACTION_FAILED"),
+        (ErrorCode::AutoSelectDisabled, "AUTO_SELECT_DISABLED"),
+        (ErrorCode::AutoPlanNotFound, "AUTO_PLAN_NOT_FOUND"),
+        (ErrorCode::AutoPlanInvalidState, "AUTO_PLAN_INVALID_STATE"),
+    ];
+    for (code, wire) in cases {
+        assert_eq!(serde_json::to_value(code).unwrap(), json!(wire));
+        assert_eq!(code.code_str(), wire);
+        let parsed: ErrorCode = serde_json::from_value(json!(wire)).unwrap();
+        assert_eq!(parsed, code);
+    }
+
+    // Params parse strictly and validate required fields.
+    let status_params: GitStatusParams = serde_json::from_value(json!({ "workspace_id": "ws-1" })).unwrap();
+    assert_eq!(status_params.workspace_id, "ws-1");
+    assert!(serde_json::from_value::<GitStatusParams>(json!({ "workspace_id": "ws-1", "extra": 1 })).is_err());
+    let commit_params: GitPrepareCommitParams =
+        serde_json::from_value(json!({ "files": ["a.cs", "b.cs"], "message": "fix: x" })).unwrap();
+    assert_eq!(commit_params.files, vec!["a.cs".to_string(), "b.cs".to_string()]);
+    assert_eq!(commit_params.session_id, None);
+    assert!(serde_json::from_value::<GitPrepareCommitParams>(json!({ "files": ["a.cs"] })).is_err());
+    assert!(serde_json::from_value::<GitPreparePrParams>(json!({ "title": "t", "body": "b" })).is_err());
+    let pr_params: GitPreparePrParams = serde_json::from_value(json!({
+        "title": "fix", "body": "body", "include_evidence": true, "session_id": "sess-1"
+    }))
+    .unwrap();
+    assert!(pr_params.include_evidence);
+    assert_eq!(pr_params.session_id.as_deref(), Some("sess-1"));
+    let pat: GitAuthSetPatParams =
+        serde_json::from_value(json!({ "token": "github_pat_test" })).unwrap();
+    assert_eq!(pat.token, "github_pat_test");
+    let gen: AutoPlanGenerateParams = serde_json::from_value(json!({})).unwrap();
+    assert_eq!(gen.session_id, None);
+    let edit: AutoPlanEditStepParams = serde_json::from_value(json!({
+        "step_id": "step-1", "params": { "message": "fix: new" }
+    }))
+    .unwrap();
+    assert_eq!(edit.params.message.as_deref(), Some("fix: new"));
+    assert!(serde_json::from_value::<AutoPlanEditStepParams>(json!({
+        "step_id": "step-1", "params": { "bogus": true }
+    }))
+    .is_err());
+
+    // git.status DTO with nested remote / changes / diff summary.
+    let remote = GitRemote {
+        name: Some("origin".into()),
+        url_sanitized: Some("https://github.com/acme/app".into()),
+        kind: GitRemoteKind::Github,
+        owner: Some("acme".into()),
+        repo: Some("app".into()),
+        host: Some("github.com".into()),
+    };
+    let status = GitStatus {
+        is_repo: true,
+        workspace_id: "ws-1".into(),
+        remote: remote.clone(),
+        branch: Some("main".into()),
+        default_branch: Some("main".into()),
+        is_protected_branch: Some(true),
+        changes: vec![GitChange {
+            path: "src/App.cs".into(),
+            status: GitChangeStatus::Modified,
+            added: Some(3),
+            removed: Some(1),
+        }],
+        diff_summary: Some(GitDiffSummary {
+            files_changed: 1,
+            added: 3,
+            removed: 1,
+        }),
+        suggested_commit_message: Some("chore: Duyarga değişiklikleri".into()),
+        github_connected: false,
+        auto_select_enabled: false,
+        blocked_reason: Some("github_not_connected".into()),
+    };
+    let wire = serde_json::to_value(&status).unwrap();
+    assert_eq!(wire["remote"]["kind"], "github");
+    assert_eq!(wire["changes"][0]["status"], "modified");
+    assert_eq!(wire["is_protected_branch"], true);
+    let back: GitStatus = serde_json::from_value(wire).unwrap();
+    assert_eq!(back, status);
+
+    // Auth / device-flow DTOs.
+    let auth = GitAuthStatus {
+        connected: true,
+        method: Some(GitAuthMethod::Pat),
+        login: Some("octo".into()),
+        app_configured: false,
+    };
+    assert_eq!(serde_json::to_value(&auth).unwrap()["method"], "pat");
+    let start = DeviceFlowStart {
+        user_code: "ABCD-1234".into(),
+        verification_uri: "https://github.com/login/device".into(),
+        expires_in: 900,
+        interval: 5,
+    };
+    let back: DeviceFlowStart = serde_json::from_value(serde_json::to_value(&start).unwrap()).unwrap();
+    assert_eq!(back, start);
+    let poll = DeviceFlowPoll {
+        state: DeviceFlowState::SlowDown,
+        login: None,
+        error_code: Some("slow_down".into()),
+    };
+    let wire = serde_json::to_value(&poll).unwrap();
+    assert_eq!(wire["state"], "slow_down");
+    assert!(wire.get("login").is_none());
+    let poll: DeviceFlowPoll = serde_json::from_value(wire).unwrap();
+    assert_eq!(poll.state, DeviceFlowState::SlowDown);
+
+    // Approval payloads + prepare result.
+    let branch_payload = GitBranchApprovalPayload {
+        kind: "git_branch_create".into(),
+        workspace_id: "ws-1".into(),
+        workspace_name: "App".into(),
+        session_id: "sess-1".into(),
+        name: "feature/x".into(),
+        from_branch: "main".into(),
+        remote: remote.clone(),
+        statements: vec!["stmt".into()],
+    };
+    assert_eq!(serde_json::to_value(&branch_payload).unwrap()["kind"], "git_branch_create");
+    let commit_payload = GitCommitApprovalPayload {
+        kind: "git_commit".into(),
+        workspace_id: "ws-1".into(),
+        workspace_name: "App".into(),
+        session_id: "sess-1".into(),
+        files: vec!["a.cs".into()],
+        changes: status.changes.clone(),
+        branch: "feature/x".into(),
+        message: "fix(guvenlik): XSS (CWE-79)".into(),
+        remote: remote.clone(),
+        diff_summary: GitDiffSummary {
+            files_changed: 1,
+            added: 3,
+            removed: 1,
+        },
+        statements: vec!["stmt".into()],
+    };
+    let back: GitCommitApprovalPayload =
+        serde_json::from_value(serde_json::to_value(&commit_payload).unwrap()).unwrap();
+    assert_eq!(back, commit_payload);
+    let push_payload = GitPushApprovalPayload {
+        kind: "git_push".into(),
+        workspace_id: "ws-1".into(),
+        workspace_name: "App".into(),
+        session_id: "sess-1".into(),
+        branch: "feature/x".into(),
+        remote: remote.clone(),
+        commit_sha: "0123456789abcdef0123456789abcdef01234567".into(),
+        commit_subject: "fix: x".into(),
+        statements: vec!["stmt".into()],
+    };
+    assert_eq!(serde_json::to_value(&push_payload).unwrap()["kind"], "git_push");
+    let pr_payload = GitPrApprovalPayload {
+        kind: "git_pr_create".into(),
+        workspace_id: "ws-1".into(),
+        workspace_name: "App".into(),
+        session_id: "sess-1".into(),
+        title: "fix: x".into(),
+        body: "body".into(),
+        head: "feature/x".into(),
+        base: "main".into(),
+        remote,
+        files: vec!["a.cs".into()],
+        commit_sha: "0123456789abcdef0123456789abcdef01234567".into(),
+        include_evidence: true,
+        evidence_summary: Some("# Rapor".into()),
+        statements: vec!["stmt".into()],
+    };
+    let back: GitPrApprovalPayload =
+        serde_json::from_value(serde_json::to_value(&pr_payload).unwrap()).unwrap();
+    assert_eq!(back, pr_payload);
+    let prepare = GitPrepareResult {
+        approval_id: "ap-1".into(),
+        payload_hash: "f".repeat(64),
+        payload: serde_json::to_value(&commit_payload).unwrap(),
+    };
+    let wire = serde_json::to_value(&prepare).unwrap();
+    assert_eq!(wire["approval_id"], "ap-1");
+    assert_eq!(wire["payload"]["kind"], "git_commit");
+
+    // GitAction + CI summary + PullRequestRecord.
+    let action = GitAction {
+        id: "ga-1".into(),
+        session_id: "sess-1".into(),
+        kind: GitActionKind::Commit,
+        status: GitActionStatus::Succeeded,
+        files: Some(vec!["a.cs".into()]),
+        branch: Some("feature/x".into()),
+        remote: Some("origin".into()),
+        commit_sha: Some("abc1234".into()),
+        pr_number: None,
+        pr_url: None,
+        output_summary: Some("stdout: ok".into()),
+        error_code: None,
+        error_message: None,
+        started_at: "2026-12-28T10:00:00.000Z".into(),
+        finished_at: Some("2026-12-28T10:00:01.000Z".into()),
+    };
+    let wire = serde_json::to_value(&action).unwrap();
+    assert_eq!(wire["kind"], "commit");
+    assert_eq!(wire["status"], "succeeded");
+    assert!(wire.get("pr_number").is_none());
+    let back: GitAction = serde_json::from_value(wire).unwrap();
+    assert_eq!(back, action);
+
+    let summary = CiSummary {
+        overall: CiStatus::Failed,
+        failed_step_name: Some("test".into()),
+        failed_step_url: Some("https://github.com/acme/app/runs/1".into()),
+        failed_step_summary: Some("2 tests failed".into()),
+        checks: vec![CiCheck {
+            name: "test".into(),
+            status: Some("completed".into()),
+            conclusion: Some("failure".into()),
+            url: Some("https://github.com/acme/app/runs/1".into()),
+        }],
+        error: None,
+    };
+    let pr = PullRequestRecord {
+        id: "pr-1".into(),
+        workspace_id: "ws-1".into(),
+        session_id: "sess-1".into(),
+        number: 7,
+        url: "https://github.com/acme/app/pull/7".into(),
+        title: "fix: x".into(),
+        head_branch: "feature/x".into(),
+        base_branch: "main".into(),
+        state: "open".into(),
+        last_ci_status: CiStatus::Failed,
+        last_ci_checked_at: Some("2026-12-28T10:05:00.000Z".into()),
+        last_ci_summary: Some(summary),
+    };
+    let wire = serde_json::to_value(&pr).unwrap();
+    assert_eq!(wire["number"], 7);
+    assert_eq!(wire["last_ci_status"], "failed");
+    assert_eq!(wire["last_ci_summary"]["failed_step_name"], "test");
+    let back: PullRequestRecord = serde_json::from_value(wire).unwrap();
+    assert_eq!(back, pr);
+
+    // AutoPlan + AutoPlanStep + prepareStep result.
+    let step = AutoPlanStep {
+        id: "step-1".into(),
+        ord: 1,
+        kind: AutoPlanStepKind::BranchCreate,
+        params: AutoPlanStepParams {
+            branch: Some("duzeltme/duy-001-xss".into()),
+            ..Default::default()
+        },
+        params_edited: false,
+        state: AutoPlanStepState::AwaitingApproval,
+        approval_id: None,
+        git_action_id: None,
+        error_message: None,
+        result_summary: None,
+    };
+    let plan = AutoPlan {
+        id: "plan-1".into(),
+        session_id: "sess-1".into(),
+        workspace_id: "ws-1".into(),
+        state: AutoPlanState::Proposed,
+        base_head_sha: "abc1234".into(),
+        created_at: "2026-12-28T10:00:00.000Z".into(),
+        closed_at: None,
+        close_reason: None,
+        steps: vec![step.clone()],
+    };
+    let wire = serde_json::to_value(&plan).unwrap();
+    assert_eq!(wire["state"], "proposed");
+    assert_eq!(wire["steps"][0]["kind"], "branch_create");
+    assert_eq!(wire["steps"][0]["state"], "awaiting_approval");
+    let back: AutoPlan = serde_json::from_value(wire).unwrap();
+    assert_eq!(back, plan);
+    let prepared = AutoPlanPrepareStepResult {
+        approval_id: "ap-2".into(),
+        step_id: "step-1".into(),
+        plan_id: "plan-1".into(),
+        kind: AutoPlanStepKind::BranchCreate,
+        payload_hash: "a".repeat(64),
+        payload: serde_json::to_value(&branch_payload).unwrap(),
+    };
+    let wire = serde_json::to_value(&prepared).unwrap();
+    assert_eq!(wire["kind"], "branch_create");
+    assert_eq!(wire["payload"]["statements"][0], "stmt");
+
+    // ApprovalsDecideResult additive git fields are omitted when absent.
+    let decided = ApprovalsDecideResult {
+        approval: Approval {
+            approval_id: "ap-3".into(),
+            session_id: Some("sess-1".into()),
+            kind: "git_push".into(),
+            subject_type: "workspace".into(),
+            subject_id: "ws-1".into(),
+            status: "executed".into(),
+            payload: serde_json::to_value(&push_payload).unwrap(),
+            payload_hash: "b".repeat(64),
+            confirmations: None,
+            client_request_id: None,
+            requested_at: "2026-12-28T10:00:00.000Z".into(),
+            decided_at: Some("2026-12-28T10:00:01.000Z".into()),
+            decided_by: Some("yerel kullanıcı".into()),
+            executed_at: Some("2026-12-28T10:00:02.000Z".into()),
+            invalidated_reason: None,
+            result: Some(serde_json::to_value(&action).unwrap()),
+            generated_test_id: None,
+            test_run_id: None,
+        },
+        active_run_id: None,
+        generated_test_id: None,
+        test_run_id: None,
+        update_id: None,
+        git_action_id: Some("ga-1".into()),
+        pr_id: None,
+        commit_sha: Some("abc1234".into()),
+        pr_number: None,
+        pr_url: None,
+        plan_id: None,
+        step_id: None,
+    };
+    let wire = serde_json::to_value(&decided).unwrap();
+    assert_eq!(wire["git_action_id"], "ga-1");
+    assert_eq!(wire["commit_sha"], "abc1234");
+    assert!(wire.get("pr_id").is_none());
+    assert!(wire.get("plan_id").is_none());
+    let back: ApprovalsDecideResult = serde_json::from_value(wire).unwrap();
+    assert_eq!(back, decided);
+
+    // Events: evt.git.updated, evt.ci.updated, evt.autoPlan.updated.
+    assert_eq!(Event::GIT_UPDATED, "evt.git.updated");
+    assert_eq!(Event::CI_UPDATED, "evt.ci.updated");
+    assert_eq!(Event::AUTOPLAN_UPDATED, "evt.autoPlan.updated");
+    let git_event = Event::GitUpdated(GitUpdatedEvent {
+        workspace_id: "ws-1".into(),
+    });
+    assert_eq!(git_event.name(), "evt.git.updated");
+    assert_eq!(git_event.payload(), json!({ "workspace_id": "ws-1" }));
+    let ci_event = Event::CiUpdated(CiUpdatedEvent {
+        pr_id: "pr-1".into(),
+        last_ci_status: CiStatus::Passed,
+    });
+    assert_eq!(ci_event.name(), "evt.ci.updated");
+    assert_eq!(ci_event.payload(), json!({ "pr_id": "pr-1", "last_ci_status": "passed" }));
+    let plan_event = Event::AutoPlanUpdated(AutoPlanUpdatedEvent {
+        plan_id: "plan-1".into(),
+    });
+    assert_eq!(plan_event.name(), "evt.autoPlan.updated");
+    assert_eq!(plan_event.payload(), json!({ "plan_id": "plan-1" }));
 }
