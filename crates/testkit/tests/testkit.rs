@@ -20,7 +20,8 @@ use duyarga_testkit::model::{
 };
 use duyarga_testkit::sidecar::{
     map_e2e_result, map_error_reason, map_run_result, notification_line, parse_e2e_discovery, parse_hello, parse_line,
-    request_line, resolve_runner_path, Incoming, RunnerEvent, SidecarHello, SidecarStatus, SIDECAR_PROTOCOL,
+    request_line, resolve_runner_path, strip_verbatim_path, Incoming, RunnerEvent, SidecarHello, SidecarStatus,
+    SIDECAR_PROTOCOL,
 };
 use duyarga_testkit::trx::{
     decode_xml_entities, extract_location_from_stack, format_build_errors, map_trx_outcome, parse_build_errors,
@@ -974,20 +975,101 @@ fn runner_path_resolution_prefers_env_then_dev_layout_then_packaged() {
     // 3) Packaged layout: <exe_dir>/runner/runner.js.
     let packaged = exe_dir.join("runner").join("runner.js");
     write_file(&packaged, "// packaged");
+    let resolved_packaged = resolve_runner_path(&exe_dir, None).unwrap();
     assert_eq!(
-        resolve_runner_path(&exe_dir, None).unwrap(),
-        packaged.canonicalize().unwrap()
+        resolved_packaged,
+        node_loadable(packaged.canonicalize().unwrap()),
+        "resolved path is the canonical path without a Windows verbatim prefix"
     );
+    assert!(resolved_packaged.is_absolute());
+    assert!(resolved_packaged.is_file());
+    assert_eq!(
+        resolved_packaged.file_name().and_then(|n| n.to_str()),
+        Some("runner.js")
+    );
+    if cfg!(windows) {
+        assert!(
+            !resolved_packaged.to_string_lossy().starts_with(r"\\?\"),
+            "Node 22 cannot load a verbatim path: {}",
+            resolved_packaged.display()
+        );
+    }
     // 4) Development layout: <exe_dir>/../../packages/runner/runner.js wins over packaged.
     let dev_root = temp_dir("runner-dev");
     let dev_exe = dev_root.join("target").join("debug");
     std::fs::create_dir_all(&dev_exe).unwrap();
     let dev_runner = dev_root.join("packages").join("runner").join("runner.js");
     write_file(&dev_runner, "// dev");
+    let resolved_dev = resolve_runner_path(&dev_exe, None).unwrap();
+    assert_eq!(resolved_dev, node_loadable(dev_runner.canonicalize().unwrap()));
+    assert!(resolved_dev.is_absolute());
+    assert!(resolved_dev.is_file());
+    assert_eq!(resolved_dev.file_name().and_then(|n| n.to_str()), Some("runner.js"));
+    if cfg!(windows) {
+        assert!(
+            !resolved_dev.to_string_lossy().starts_with(r"\\?\"),
+            "Node 22 cannot load a verbatim path: {}",
+            resolved_dev.display()
+        );
+    }
+}
+
+/// Expected form of a canonicalised path on the current platform: Windows
+/// `canonicalize()` returns `\\?\...`, which is stripped before `node` sees it.
+fn node_loadable(path: PathBuf) -> PathBuf {
+    if cfg!(windows) {
+        PathBuf::from(strip_verbatim_path(&path.to_string_lossy()))
+    } else {
+        path
+    }
+}
+
+#[test]
+fn verbatim_windows_prefix_is_stripped_from_runner_paths() {
+    // Drive-letter verbatim path -> plain drive path.
     assert_eq!(
-        resolve_runner_path(&dev_exe, None).unwrap(),
-        dev_runner.canonicalize().unwrap()
+        strip_verbatim_path(r"\\?\D:\a\b\runner.js"),
+        r"D:\a\b\runner.js"
     );
+    // UNC verbatim path -> plain UNC path.
+    assert_eq!(
+        strip_verbatim_path(r"\\?\UNC\srv\share\runner.js"),
+        r"\\srv\share\runner.js"
+    );
+    // Already-normal Windows paths are unchanged.
+    assert_eq!(strip_verbatim_path(r"D:\a\b"), r"D:\a\b");
+    // POSIX-like paths are unchanged (and non-Windows never gets a verbatim prefix).
+    assert_eq!(strip_verbatim_path("/a/b"), "/a/b");
+    assert_eq!(strip_verbatim_path("relative/runner.js"), "relative/runner.js");
+    // Degenerate prefixes with nothing after them stay untouched.
+    assert_eq!(strip_verbatim_path(r"\\?\"), r"\\?\");
+    assert_eq!(strip_verbatim_path(r"\\?\UNC\"), r"\\?\UNC\");
+    // A double-verbatim-looking string is stripped once only.
+    assert_eq!(strip_verbatim_path(r"\\?\D:\a"), r"D:\a");
+}
+
+#[test]
+fn env_override_path_is_returned_node_loadable() {
+    let exe_dir = temp_dir("runner-override-exe");
+    let override_path = temp_dir("runner-override-env").join("runner.js");
+    write_file(&override_path, "// override");
+    let resolved = resolve_runner_path(&exe_dir, Some(&override_path)).unwrap();
+    assert_eq!(resolved, override_path);
+    assert_eq!(resolved.file_name().and_then(|n| n.to_str()), Some("runner.js"));
+
+    if cfg!(windows) {
+        // An override written as a verbatim path is normalised too, so the
+        // automatic and override branches behave the same for `node`.
+        let verbatim = PathBuf::from(format!(r"\\?\{}", override_path.display()));
+        let resolved = resolve_runner_path(&exe_dir, Some(&verbatim)).unwrap();
+        assert!(
+            !resolved.to_string_lossy().starts_with(r"\\?\"),
+            "verbatim override must be stripped: {}",
+            resolved.display()
+        );
+        assert!(resolved.is_file());
+        assert!(resolved.ends_with("runner.js"));
+    }
 }
 
 // ---------------------------------------------------------------------------

@@ -338,12 +338,43 @@ fn map_run_result_for(result: &Value, framework: duyarga_contract::vocab::TestFr
     }
 }
 
+/// Strips a Windows verbatim (`\\?\`) path prefix so the path can be handed to
+/// `node` (BUG-R9-01: Node 22 cannot load `\\?\D:\...\runner.js` as a script
+/// and fails with `EISDIR: lstat 'D:'`). `\\?\D:\a` becomes `D:\a` and
+/// `\\?\UNC\srv\share\a` becomes `\\srv\share\a`; every other string is
+/// returned unchanged. Pure string helper; callers apply it on Windows only
+/// (see `node_usable_path`).
+pub fn strip_verbatim_path(raw: &str) -> String {
+    if let Some(rest) = raw.strip_prefix(r"\\?\UNC\") {
+        if !rest.is_empty() {
+            return format!(r"\\{rest}");
+        }
+    } else if let Some(rest) = raw.strip_prefix(r"\\?\") {
+        if !rest.is_empty() {
+            return rest.to_string();
+        }
+    }
+    raw.to_string()
+}
+
+/// Windows `canonicalize()` returns a verbatim path (`\\?\D:\...`); strip the
+/// prefix before the path is passed to `node` as an argument. No-op elsewhere.
+fn node_usable_path(path: PathBuf) -> PathBuf {
+    if cfg!(windows) {
+        PathBuf::from(strip_verbatim_path(&path.to_string_lossy()))
+    } else {
+        path
+    }
+}
+
 /// Resolves `runner.js`: `DUYARGA_RUNNER_PATH` → `<exe_dir>/../../packages/runner/runner.js`
 /// (development layout) → `<exe_dir>/runner/runner.js` (packaged layout, #29 later).
+/// Every returned path is node-loadable: on Windows the verbatim prefix that
+/// `canonicalize()` produces is stripped (BUG-R9-01).
 pub fn resolve_runner_path(exe_dir: &Path, env_override: Option<&Path>) -> Result<PathBuf, TestkitError> {
     if let Some(path) = env_override {
         if path.is_file() {
-            return Ok(path.to_path_buf());
+            return Ok(node_usable_path(path.to_path_buf()));
         }
         return Err(TestkitError::new(
             TestkitErrorKind::RunnerMissing,
@@ -352,11 +383,11 @@ pub fn resolve_runner_path(exe_dir: &Path, env_override: Option<&Path>) -> Resul
     }
     let dev = exe_dir.join("..").join("..").join("packages").join("runner").join("runner.js");
     if dev.is_file() {
-        return Ok(dev.canonicalize().unwrap_or(dev));
+        return Ok(node_usable_path(dev.canonicalize().unwrap_or(dev)));
     }
     let packaged = exe_dir.join("runner").join("runner.js");
     if packaged.is_file() {
-        return Ok(packaged.canonicalize().unwrap_or(packaged));
+        return Ok(node_usable_path(packaged.canonicalize().unwrap_or(packaged)));
     }
     Err(TestkitError::new(
         TestkitErrorKind::RunnerMissing,
