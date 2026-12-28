@@ -23,6 +23,11 @@ import type {
   ModulesAvailability,
   RulePackStatus,
   GeneratedTestFile,
+  PackageInventory,
+  PackageInventoryItem,
+  PackageUpdateApprovalPayload,
+  PackageUpdatePlanFile,
+  PackageUpdatePlanItem,
   SkippedFile,
   TestFlowSelection,
   TestGenerateSelection,
@@ -2134,5 +2139,632 @@ export function buildTestFixProposal(args: {
     filePath: TEST_FIX_SERVICE_FILE,
     fileBefore: TEST_FIX_SERVICE_BEFORE,
     fileAfter: after,
+  };
+}
+
+/* ------------------------------------------------------------------ */
+/* Round 10 (#18/#19/#20): package inventory, update, update fix mock   */
+/* ------------------------------------------------------------------ */
+
+export type MockPackageInventoryPreset =
+  | 'dotnet_angular'
+  | 'sdk_missing'
+  | 'sdk_mismatch'
+  | 'empty'
+  | 'dotnet_only'
+  | 'npm_only';
+
+/** Round 10: deterministic package-update outcomes for E-28 tests / preview. */
+export type MockPackageUpdateOutcome =
+  | 'verified'
+  | 'verified_no_tests'
+  | 'unverified_build'
+  | 'unverified_test'
+  | 'unverified_skipped'
+  | 'failed'
+  | 'cancelled';
+
+/** Round 10: deterministic post-update AI fix proposal variants (E-29). */
+export type MockPackageFixGuard = 'ok' | 'expectation' | 'blocked';
+
+const SIPAIRS_CSPROJ = 'src/Siparis.Api/Siparis.Api.csproj';
+const SIPAIRS_SERVICE_FILE = 'src/Siparis.Api/Services/OrderJsonMapper.cs';
+const SIPAIRS_SERVICE_UPDATE_BEFORE = [
+  'public sealed class OrderImportService',
+  '{',
+  '    public ImportResult Import(string json)',
+  '    {',
+  '        var payload = JObject.Parse(json);',
+  '        var order = payload.ToObject<OrderDto>();',
+  '        return ImportResult.Ok(order);',
+  '    }',
+  '}',
+].join('\n');
+const SIPAIRS_SERVICE_UPDATE_AFTER = [
+  'public sealed class OrderImportService',
+  '{',
+  '    private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);',
+  '',
+  '    public ImportResult Import(string json)',
+  '    {',
+  '        var payload = JsonSerializer.Deserialize<OrderDto>(json, JsonOptions);',
+  '        return ImportResult.Ok(payload);',
+  '    }',
+  '}',
+].join('\n');
+
+function packageAdvisory(args: {
+  osvId: string;
+  cveIds: string[];
+  summary: string;
+  severity: PackageInventoryItem['advisories'][number]['severity'];
+  cvssScore: number | null;
+  cvssVector?: string | null;
+  kev: boolean | null;
+  epssScore: number | null;
+  fixedVersions: string[];
+}): PackageInventoryItem['advisories'][number] {
+  return {
+    id: `adv-${args.osvId}`,
+    osv_id: args.osvId,
+    aliases: [...args.cveIds],
+    cve_ids: [...args.cveIds],
+    summary: args.summary,
+    severity: args.severity,
+    severity_source: args.cvssScore !== null ? 'cvss' : 'unknown',
+    ...(args.cvssScore !== null ? { cvss_score: args.cvssScore } : {}),
+    ...(args.cvssVector ? { cvss_vector: args.cvssVector } : {}),
+    kev: args.kev,
+    ...(args.epssScore !== null ? { epss_score: args.epssScore } : {}),
+    fixed_versions: [...args.fixedVersions],
+    kb_snapshot_version: KB_SNAPSHOT_VERSION,
+    knowledge: 'known',
+  };
+}
+
+function dotnetPackageItems(): PackageInventoryItem[] {
+  const newtonsoftAdvisory = packageAdvisory({
+    osvId: 'GHSA-5crp-9r3c-p9vr',
+    cveIds: ['CVE-2024-21907'],
+    summary: "Newtonsoft.Json 13.0.1 öncesi yüksek bellek tüketimine yol açan derin iç içe JSON (DoS).",
+    severity: 'high',
+    cvssScore: 7.5,
+    cvssVector: 'CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:H',
+    kev: false,
+    epssScore: 0.004,
+    fixedVersions: ['13.0.1'],
+  });
+  return [
+    {
+      id: 'inv-item-dotnet-newtonsoft',
+      ecosystem: 'nuget',
+      name: 'Newtonsoft.Json',
+      installed_version: '12.0.3',
+      requested_range: '12.0.3',
+      is_direct: true,
+      is_dev: false,
+      latest_version: '13.0.3',
+      latest_source: 'registry',
+      proposed_version: '13.0.3',
+      update_type: 'major',
+      is_outdated: true,
+      advisory_count: 1,
+      source_file: SIPAIRS_CSPROJ,
+      dependency_kind: 'PackageReference',
+      knowledge: 'known',
+      advisories: [newtonsoftAdvisory],
+    },
+    {
+      id: 'inv-item-dotnet-sqlclient',
+      ecosystem: 'nuget',
+      name: 'Microsoft.Data.SqlClient',
+      installed_version: '5.1.1',
+      requested_range: '5.1.1',
+      is_direct: true,
+      is_dev: false,
+      latest_version: '5.1.6',
+      latest_source: 'registry',
+      proposed_version: '5.1.6',
+      update_type: 'patch',
+      is_outdated: true,
+      advisory_count: 0,
+      source_file: SIPAIRS_CSPROJ,
+      dependency_kind: 'PackageReference',
+      knowledge: 'known',
+      advisories: [],
+    },
+    {
+      id: 'inv-item-dotnet-system-text-json',
+      ecosystem: 'nuget',
+      name: 'System.Text.Json',
+      installed_version: '8.0.0',
+      requested_range: '8.0.0',
+      is_direct: true,
+      is_dev: false,
+      latest_version: '8.0.5',
+      latest_source: 'kb',
+      proposed_version: '8.0.5',
+      update_type: 'patch',
+      is_outdated: true,
+      advisory_count: 0,
+      source_file: SIPAIRS_CSPROJ,
+      dependency_kind: 'PackageReference',
+      knowledge: 'unknown',
+      advisories: [],
+    },
+    {
+      id: 'inv-item-dotnet-serilog',
+      ecosystem: 'nuget',
+      name: 'Serilog',
+      installed_version: '3.1.1',
+      requested_range: '3.1.1',
+      is_direct: true,
+      is_dev: false,
+      latest_version: '4.0.0',
+      latest_source: 'registry',
+      proposed_version: '3.1.2',
+      update_type: 'patch',
+      is_outdated: true,
+      advisory_count: 0,
+      source_file: SIPAIRS_CSPROJ,
+      dependency_kind: 'PackageReference',
+      knowledge: 'known',
+      advisories: [],
+    },
+  ];
+}
+
+function npmPackageItems(): PackageInventoryItem[] {
+  const lodashAdvisory = packageAdvisory({
+    osvId: 'GHSA-p6mc-m468-83gw',
+    cveIds: ['CVE-2020-8203'],
+    summary: 'lodash zipObjectDeep prototip kirliliğine (prototype pollution) yol açıyor.',
+    severity: 'high',
+    cvssScore: 7.4,
+    cvssVector: 'CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:N/I:H/A:N',
+    kev: null,
+    epssScore: null,
+    fixedVersions: ['4.17.19'],
+  });
+  const devkitAdvisory = packageAdvisory({
+    osvId: 'GHSA-7h2x-4v3q-9c2m',
+    cveIds: ['CVE-2024-12345'],
+    summary: '@angular-devkit/build-angular geliştirme sunucusunda uzaktan kod çalıştırma.',
+    severity: 'critical',
+    cvssScore: 9.8,
+    cvssVector: 'CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H',
+    kev: true,
+    epssScore: 0.45,
+    fixedVersions: ['16.2.14'],
+  });
+  return [
+    {
+      id: 'inv-item-npm-angular-core',
+      ecosystem: 'npm',
+      name: '@angular/core',
+      installed_version: '16.2.0',
+      requested_range: '^16.2.0',
+      is_direct: true,
+      is_dev: false,
+      latest_version: '17.3.12',
+      latest_source: 'registry',
+      proposed_version: '17.3.12',
+      update_type: 'major',
+      is_outdated: true,
+      advisory_count: 0,
+      source_file: 'package.json',
+      dependency_kind: 'dependencies',
+      knowledge: 'known',
+      advisories: [],
+    },
+    {
+      id: 'inv-item-npm-lodash',
+      ecosystem: 'npm',
+      name: 'lodash',
+      installed_version: '4.17.15',
+      requested_range: '4.17.15',
+      is_direct: true,
+      is_dev: false,
+      latest_version: '4.17.21',
+      latest_source: 'registry',
+      proposed_version: '4.17.21',
+      update_type: 'patch',
+      is_outdated: true,
+      advisory_count: 1,
+      source_file: 'package.json',
+      dependency_kind: 'dependencies',
+      knowledge: 'known',
+      advisories: [lodashAdvisory],
+    },
+    {
+      id: 'inv-item-npm-devkit',
+      ecosystem: 'npm',
+      name: '@angular-devkit/build-angular',
+      installed_version: '16.2.0',
+      requested_range: '^16.2.0',
+      is_direct: true,
+      is_dev: true,
+      latest_version: '16.2.14',
+      latest_source: 'registry',
+      proposed_version: '16.2.14',
+      update_type: 'patch',
+      is_outdated: true,
+      advisory_count: 1,
+      source_file: 'package.json',
+      dependency_kind: 'devDependencies',
+      knowledge: 'known',
+      advisories: [devkitAdvisory],
+    },
+    {
+      id: 'inv-item-npm-tslib',
+      ecosystem: 'npm',
+      name: 'tslib',
+      installed_version: '2.6.2',
+      requested_range: '^2.6.2',
+      is_direct: true,
+      is_dev: false,
+      latest_version: '2.6.2',
+      latest_source: 'registry',
+      update_type: 'none',
+      is_outdated: false,
+      advisory_count: 0,
+      source_file: 'package.json',
+      dependency_kind: 'dependencies',
+      knowledge: 'known',
+      advisories: [],
+    },
+  ];
+}
+
+/**
+ * Deterministic package inventory for the sample workspace (.NET 8 + Angular 16):
+ *  - .NET: Newtonsoft.Json (major + CVE/KEV: hayır/EPSS %0,4), Microsoft.Data.SqlClient
+ *    (patch, out of date), System.Text.Json (patch via KB, knowledge unknown),
+ *    Serilog (patch).
+ *  - Angular: @angular/core (major), lodash (patch + CVE with KEV/EPSS unknown),
+ *    @angular-devkit/build-angular (patch + critical CVE with KEV + EPSS %45,0),
+ *    tslib (up to date).
+ * SDK guidance: ok / missing / mismatch presets are selected by the caller.
+ */
+export function buildPackageInventory(args: {
+  inventoryId: string;
+  sessionId: string;
+  workspaceId: string;
+  createdAt: string;
+  preset?: MockPackageInventoryPreset;
+}): PackageInventory {
+  const preset = args.preset ?? 'dotnet_angular';
+  const dotnetItems =
+    preset === 'empty' || preset === 'npm_only' ? [] : dotnetPackageItems();
+  const npmItems = preset === 'empty' || preset === 'dotnet_only' ? [] : npmPackageItems();
+  const items = [...dotnetItems, ...npmItems];
+  const hasDotnet = preset !== 'empty' && preset !== 'npm_only';
+  const hasAngular = preset !== 'empty' && preset !== 'dotnet_only';
+  let sdkGuidance: PackageInventory['sdk_guidance'] = {
+    status: 'ok',
+    message: 'Proje .NET 8.0 istiyor; makinede SDK 8.0.404 kurulu.',
+  };
+  let dotnetSdk: PackageInventory['dotnet_sdk'] = { installed_sdks: [], installed_runtimes: [] };
+  if (hasDotnet) {
+    if (preset === 'sdk_missing') {
+      dotnetSdk = {
+        global_json_pin: '8.0.404',
+        installed_sdks: ['9.0.100 [C:\\Program Files\\dotnet\\sdk]'],
+        installed_runtimes: ['Microsoft.NETCore.App 9.0.0 [C:\\Program Files\\dotnet]'],
+      };
+      sdkGuidance = {
+        status: 'missing',
+        message: 'Proje .NET 8.0 istiyor; bu makinede .NET 8 SDK bulunamadı.',
+        guidance: ".NET 8 SDK'yı kurun veya güncelleyin.",
+      };
+    } else if (preset === 'sdk_mismatch') {
+      dotnetSdk = {
+        global_json_pin: '8.0.404',
+        installed_sdks: ['8.0.404 [C:\\Program Files\\dotnet\\sdk]'],
+        installed_runtimes: ['Microsoft.NETCore.App 8.0.4 [C:\\Program Files\\dotnet]'],
+      };
+      sdkGuidance = {
+        status: 'mismatch',
+        message: 'Proje .NET 8.0.8 istiyor; bu makinede 8.0.404 var.',
+        guidance: ".NET 8 SDK'yı kurun veya güncelleyin.",
+      };
+    } else {
+      dotnetSdk = {
+        global_json_pin: '8.0.404',
+        installed_sdks: ['8.0.404 [C:\\Program Files\\dotnet\\sdk]', '9.0.100 [C:\\Program Files\\dotnet\\sdk]'],
+        installed_runtimes: [
+          'Microsoft.NETCore.App 8.0.8 [C:\\Program Files\\dotnet]',
+          'Microsoft.AspNetCore.App 8.0.8 [C:\\Program Files\\dotnet]',
+        ],
+      };
+      sdkGuidance = {
+        status: 'ok',
+        message: 'Proje .NET 8.0 istiyor; makinede SDK 8.0.404 kurulu.',
+      };
+    }
+  }
+  return {
+    id: args.inventoryId,
+    session_id: args.sessionId,
+    workspace_id: args.workspaceId,
+    state: 'complete',
+    dotnet_tfm: hasDotnet ? [{ project: SIPAIRS_CSPROJ, tfms: ['net8.0'] }] : [],
+    dotnet_sdk: dotnetSdk,
+    sdk_guidance: sdkGuidance,
+    ...(hasAngular ? { angular_version: '16.2.0' } : {}),
+    lockfiles: [
+      ...(hasDotnet ? [SIPAIRS_CSPROJ, 'packages.lock.json'] : []),
+      ...(hasAngular ? ['package.json', 'package-lock.json'] : []),
+    ],
+    summary: {
+      total_items: items.length,
+      vuln_items: items.filter((item) => item.advisory_count > 0).length,
+      outdated_items: items.filter(
+        (item) =>
+          item.proposed_version !== undefined &&
+          item.proposed_version !== item.installed_version &&
+          item.update_type !== 'none',
+      ).length,
+    },
+    created_at: args.createdAt,
+    items,
+  };
+}
+
+/** Deterministic plan steps shown in E-27 (labels come from the payload). */
+export const PACKAGE_APPROVAL_STEPS: readonly string[] = [
+  'Geri dönüş noktası',
+  'Bağımlılık dosyaları',
+  'Geri yükleme',
+  'Derleme',
+  'Mevcut testler',
+  'Sonuç',
+];
+
+/** Files edited for a package update: csproj (+lock) for NuGet, package.json (+lock) for npm. */
+export function packageUpdateFiles(
+  items: readonly Pick<PackageUpdatePlanItem, 'ecosystem'>[],
+): PackageUpdatePlanFile[] {
+  const files: PackageUpdatePlanFile[] = [];
+  const hasNuget = items.some((item) => item.ecosystem === 'nuget');
+  const hasNpm = items.some((item) => item.ecosystem === 'npm');
+  if (hasNuget) {
+    files.push({ path: SIPAIRS_CSPROJ, change_type: 'modify' });
+    files.push({ path: 'packages.lock.json', change_type: 'modify' });
+  }
+  if (hasNpm) {
+    files.push({ path: 'package.json', change_type: 'modify' });
+    files.push({ path: 'package-lock.json', change_type: 'modify' });
+  }
+  return files;
+}
+
+/**
+ * Deterministic unified diff for a package update (one section per changed
+ * dependency file) — used by E-28's B-02 diff viewer and the report.
+ */
+export function buildPackageUpdateDiff(items: readonly PackageUpdatePlanItem[]): string {
+  const sections: string[] = [];
+  const nuget = items.filter((item) => item.ecosystem === 'nuget');
+  const npm = items.filter((item) => item.ecosystem === 'npm');
+  if (nuget.length > 0) {
+    const removedLines = nuget.map(
+      (item) =>
+        `    <PackageReference Include="${item.package}" Version="${item.from_version ?? '0.0.0'}" />`,
+    );
+    const addedLines = nuget.map(
+      (item) =>
+        `    <PackageReference Include="${item.package}" Version="${item.to_version}" />`,
+    );
+    const body = (sign: string, lines: string[]): string[] => lines.map((line) => `${sign}${line}`);
+    sections.push(
+      [
+        `--- a/${SIPAIRS_CSPROJ}`,
+        `+++ b/${SIPAIRS_CSPROJ}`,
+        `@@ -1,${removedLines.length + 2} +1,${addedLines.length + 2} @@`,
+        ' <Project Sdk="Microsoft.NET.Sdk.Web">',
+        '   <ItemGroup>',
+        ...body('-', removedLines),
+        ...body('+', addedLines),
+        '   </ItemGroup>',
+        '</Project>',
+      ].join('\n'),
+    );
+    sections.push(
+      [
+        '--- a/packages.lock.json',
+        '+++ b/packages.lock.json',
+        '@@ -1,4 +1,4 @@',
+        '-      "resolved": "' + (nuget[0]?.from_version ?? '0.0.0') + '"',
+        '+      "resolved": "' + (nuget[0]?.to_version ?? '0.0.0') + '"',
+        '     }',
+      ].join('\n'),
+    );
+  }
+  if (npm.length > 0) {
+    const removedJson = npm.map(
+      (item) => `    "${item.package}": "${item.from_version ?? '0.0.0'}",`,
+    );
+    const addedJson = npm.map((item) => `    "${item.package}": "${item.to_version}",`);
+    sections.push(
+      [
+        '--- a/package.json',
+        '+++ b/package.json',
+        '@@ -1,4 +1,4 @@',
+        '   "dependencies": {',
+        ...removedJson.map((line) => `-${line}`),
+        ...addedJson.map((line) => `+${line}`),
+        '   }',
+      ].join('\n'),
+    );
+    sections.push(
+      [
+        '--- a/package-lock.json',
+        '+++ b/package-lock.json',
+        '@@ -1,4 +1,4 @@',
+        '-    "version": "' + (npm[0]?.from_version ?? '0.0.0') + '"',
+        '+    "version": "' + (npm[0]?.to_version ?? '0.0.0') + '"',
+      ].join('\n'),
+    );
+  }
+  return sections.join('\n');
+}
+
+export function buildPackageApprovalPayload(args: {
+  updateId: string;
+  inventoryId: string;
+  items: PackageUpdatePlanItem[];
+  files: PackageUpdatePlanFile[];
+  hasMajor: boolean;
+}): PackageUpdateApprovalPayload {
+  return {
+    update_id: args.updateId,
+    inventory_id: args.inventoryId,
+    items: args.items,
+    files: args.files,
+    has_major: args.hasMajor,
+    steps: [...PACKAGE_APPROVAL_STEPS],
+    reversibility_note:
+      'Geri alınabilir: güncelleme öncesi geri dönüş noktası oluşturulur; tek işlemle geri dönebilirsiniz.',
+    statements: [
+      'Yalnız listelenen paketler ve bağımlılık dosyaları değişir; başka dosyaya dokunulmaz.',
+      'Güncelleme öncesi geri dönüş noktası oluşturulur; tek işlemle geri dönebilirsiniz.',
+    ],
+  };
+}
+
+export const PACKAGE_FIX_SERVICE_FILE = SIPAIRS_SERVICE_FILE;
+export const PACKAGE_FIX_SERVICE_BEFORE = SIPAIRS_SERVICE_UPDATE_BEFORE;
+export const PACKAGE_FIX_SERVICE_AFTER = SIPAIRS_SERVICE_UPDATE_AFTER;
+
+/**
+ * Deterministic post-update AI fix proposal (`origin = ai_update_fix`):
+ *  - ok: OrderImportService switched to System.Text.Json (1 file);
+ *  - expectation: also edits a test expectation (requires a confirmation);
+ *  - blocked: tries to remove a test (guard blocks; never applicable).
+ */
+export function buildPackageFixProposal(args: {
+  fixId: string;
+  sessionId: string;
+  aiCallId: string;
+  updateId: string;
+  createdAt: string;
+  guard: MockPackageFixGuard;
+}): {
+  detail: FixDetail;
+  filePath: string;
+  fileBefore: string;
+  fileAfter: string;
+} {
+  const { diff, added, removed } = buildUnifiedDiff(
+    SIPAIRS_SERVICE_UPDATE_BEFORE.split('\n'),
+    SIPAIRS_SERVICE_UPDATE_AFTER.split('\n'),
+  );
+  const guardResult =
+    args.guard === 'blocked'
+      ? 'blocked_test_removal_or_skip'
+      : args.guard === 'expectation'
+        ? 'expectation_requires_confirm'
+        : 'ok';
+  const files: FixDetail['files'] =
+    args.guard === 'blocked'
+      ? [
+          {
+            path: 'tests/Siparis.Api.Tests/OrderImportServiceTests.cs',
+            change_type: 'modify',
+            added: 0,
+            removed: 14,
+            is_test_file: true,
+            diff: [
+              '--- a/tests/Siparis.Api.Tests/OrderImportServiceTests.cs',
+              '+++ b/tests/Siparis.Api.Tests/OrderImportServiceTests.cs',
+              '@@ -1,14 +1,0 @@',
+              '-    [Fact]',
+              '-    public async Task Import_Json_Dosyasi_Siparis_Uretir()',
+              '-    {',
+              '-        var response = await _client.PostAsync("/api/siparisler/ice-aktar", content);',
+              '-        Assert.Equal(201, response.StatusCode);',
+              '-    }',
+            ].join('\n'),
+          },
+        ]
+      : args.guard === 'expectation'
+        ? [
+            {
+              path: SIPAIRS_SERVICE_FILE,
+              change_type: 'modify',
+              added,
+              removed,
+              is_test_file: false,
+              diff,
+            },
+            {
+              path: 'tests/Siparis.Api.Tests/OrderImportServiceTests.cs',
+              change_type: 'modify',
+              added: 1,
+              removed: 1,
+              is_test_file: true,
+              diff: [
+                '--- a/tests/Siparis.Api.Tests/OrderImportServiceTests.cs',
+                '+++ b/tests/Siparis.Api.Tests/OrderImportServiceTests.cs',
+                '@@ -45,3 +45,3 @@',
+                '-        Assert.Equal(201, response.StatusCode);',
+                '+        Assert.Equal(200, response.StatusCode);',
+                '     }',
+              ].join('\n'),
+            },
+          ]
+        : [
+            {
+              path: SIPAIRS_SERVICE_FILE,
+              change_type: 'modify',
+              added,
+              removed,
+              is_test_file: false,
+              diff,
+            },
+          ];
+  const detail: FixDetail = {
+    fix_id: args.fixId,
+    session_id: args.sessionId,
+    finding_id: null,
+    ai_call_id: args.aiCallId,
+    approval_id: null,
+    origin: 'ai_update_fix',
+    state: 'proposed',
+    summary: 'Newtonsoft.Json 13.x sonrası JObject.ToObject yerine System.Text.Json kullanılıyor',
+    files,
+    summary_added: files.reduce((sum, f) => sum + f.added, 0),
+    summary_removed: files.reduce((sum, f) => sum + f.removed, 0),
+    guard_result: guardResult,
+    touches_tests: args.guard !== 'ok',
+    test_expectation_changed: args.guard === 'expectation',
+    base_manifest: files.map((f) => ({
+      path: f.path,
+      sha256: fixtureSha(
+        f.path === SIPAIRS_SERVICE_FILE ? SIPAIRS_SERVICE_UPDATE_BEFORE : 'test-source',
+      ),
+    })),
+    snapshot_id: null,
+    rescan_scan_id: null,
+    rescan_outcome: null,
+    created_at: args.createdAt,
+    applied_at: null,
+    reverted_at: null,
+    invalidated_reason: null,
+    own_proposal_text: null,
+    root_cause:
+      'Newtonsoft.Json 13.x, JObject.ToObject<T>() uzantı metodunu kaldırdı. OrderImportService içindeki JSON ayrıştırma System.Text.Json ile değiştirildiğinde derleme hatası ortadan kalkar.',
+    test_result_id: null,
+    rerun_run_id: null,
+    rerun_outcome: null,
+    rerun_note: null,
+    update_id: args.updateId,
+  };
+  return {
+    detail,
+    filePath: SIPAIRS_SERVICE_FILE,
+    fileBefore: SIPAIRS_SERVICE_UPDATE_BEFORE,
+    fileAfter: SIPAIRS_SERVICE_UPDATE_AFTER,
   };
 }

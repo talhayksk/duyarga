@@ -213,6 +213,7 @@ fn empty_data() -> SessionReportData {
         test_runs: Vec::new(),
         test_results: Vec::new(),
         generated_tests: Vec::new(),
+        updates: Vec::new(),
     }
 }
 

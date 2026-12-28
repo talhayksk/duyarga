@@ -10,6 +10,7 @@ pub mod findings;
 pub mod fixes;
 pub mod generated;
 pub mod kb;
+pub mod packages;
 pub mod reports;
 pub mod scans;
 pub mod sessions;

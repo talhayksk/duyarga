@@ -21,7 +21,10 @@ use duyarga_active::{CancellationToken, Connectivity};
 use duyarga_contract::event::Event;
 use duyarga_contract::vocab::CliAgentId;
 use duyarga_contract::{ApiError, EventSink, Response};
-use duyarga_core::{ActiveRuntime, AiRuntime, Engine, EngineConfig, TestRuntime};
+use duyarga_core::{ActiveRuntime, AiRuntime, Engine, EngineConfig, PackageRuntime, TestRuntime};
+use duyarga_packages::inventory::DotnetProbe;
+use duyarga_packages::registry::{RegistryError, RegistryErrorKind, RegistryFetcher};
+use duyarga_packages::runner::{PackageProcessRunner, ProcessError, ProcessErrorKind, ProcessOutput};
 use duyarga_knowledge::devtools::MemoryFetcher;
 use duyarga_knowledge::feeds::RULE_PACK_CHANNEL_BASE_URL;
 use duyarga_store::repos::{ai as ai_repo, approvals, fixes as fixes_repo, snapshots};
@@ -597,6 +600,9 @@ pub struct TestEnv {
     pub active_online: Arc<FakeConnectivity>,
     pub dotnet: Arc<FakeDotnetRunner>,
     pub sidecar: Arc<FakeSidecar>,
+    pub registry: Arc<FakeRegistryFetcher>,
+    pub process: Arc<FakePackageProcessRunner>,
+    pub dotnet_probe: Arc<FakeDotnetProbe>,
 }
 
 impl Drop for TestEnv {
@@ -625,7 +631,7 @@ impl TestEnv {
         let sink = Arc::new(TestSink::default());
         let transport = Arc::new(FakeTransport::new());
         let secrets = Arc::new(MemorySecretStore::new());
-        let probe = Arc::new(FakeEndpointProbe::new());
+        let probe_ai = Arc::new(FakeEndpointProbe::new());
         let cli = Arc::new(FakeCliExecutor::new());
         let active_transport = Arc::new(FakeActiveTransport::new());
         let active_resolver = Arc::new(FakeActiveResolver::new());
@@ -647,15 +653,24 @@ impl TestEnv {
             dotnet: dotnet.clone(),
             sidecar: sidecar.clone(),
         });
+        let registry = Arc::new(FakeRegistryFetcher::new());
+        let process = Arc::new(FakePackageProcessRunner::new());
+        let probe = Arc::new(FakeDotnetProbe::new());
+        let package_runtime = Arc::new(PackageRuntime {
+            registry: registry.clone(),
+            runner: process.clone(),
+            probe: probe.clone(),
+        });
         let engine = Arc::new(Self::open_engine_with(
             &data_dir,
             &sink,
             &transport,
             &secrets,
-            &probe,
+            &probe_ai,
             &cli,
             active_runtime,
             test_runtime,
+            package_runtime,
         ));
         Self {
             data_dir,
@@ -665,7 +680,7 @@ impl TestEnv {
             sink,
             transport,
             secrets,
-            probe,
+            probe: probe_ai,
             cli,
             active_transport,
             active_resolver,
@@ -675,7 +690,19 @@ impl TestEnv {
             active_online,
             dotnet,
             sidecar,
+            registry,
+            process,
+            dotnet_probe: probe,
         }
+    }
+
+    /// Fresh `PackageRuntime` sharing the same fakes (for `reopen`).
+    pub fn package_runtime(&self) -> Arc<PackageRuntime> {
+        Arc::new(PackageRuntime {
+            registry: self.registry.clone(),
+            runner: self.process.clone(),
+            probe: self.dotnet_probe.clone(),
+        })
     }
 
     /// Re-opens the engine on the same data dir with the same fakes (simulates
@@ -698,6 +725,7 @@ impl TestEnv {
             &self.cli,
             active_runtime,
             self.test_runtime(),
+            self.package_runtime(),
         ))
     }
 
@@ -740,7 +768,22 @@ impl TestEnv {
             dotnet: Arc::new(FakeDotnetRunner::new()),
             sidecar: Arc::new(FakeSidecar::new()),
         });
-        Self::open_engine_with(data_dir, sink, transport, secrets, &probe, &cli, active_runtime, test_runtime)
+        let package_runtime = Arc::new(PackageRuntime {
+            registry: Arc::new(FakeRegistryFetcher::new()),
+            runner: Arc::new(FakePackageProcessRunner::new()),
+            probe: Arc::new(FakeDotnetProbe::new()),
+        });
+        Self::open_engine_with(
+            data_dir,
+            sink,
+            transport,
+            secrets,
+            &probe,
+            &cli,
+            active_runtime,
+            test_runtime,
+            package_runtime,
+        )
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -753,6 +796,7 @@ impl TestEnv {
         cli: &Arc<FakeCliExecutor>,
         active_runtime: Arc<ActiveRuntime>,
         test_runtime: Arc<TestRuntime>,
+        package_runtime: Arc<PackageRuntime>,
     ) -> Engine {
         let fetcher = Arc::new(MemoryFetcher::new());
         let config = EngineConfig {
@@ -761,7 +805,7 @@ impl TestEnv {
             channel_base: RULE_PACK_CHANNEL_BASE_URL.to_string(),
             started_at: Utc::now(),
         };
-        Engine::open_with_test_runtimes(
+        Engine::open_with_all_runtimes(
             data_dir,
             sink.clone(),
             config,
@@ -773,6 +817,7 @@ impl TestEnv {
             },
             active_runtime,
             test_runtime,
+            package_runtime,
         )
         .expect("engine opens")
     }
@@ -808,6 +853,13 @@ impl TestEnv {
         let guard = db.conn();
         let row = snapshots::get(&guard, id).unwrap().expect("snapshot row exists");
         row
+    }
+
+    /// All fixes linked to a package update (`origin='ai_update_fix'`), oldest first.
+    pub fn fix_list_for_update(&self, update_id: &str) -> Vec<FixRow> {
+        let db = self.db();
+        let guard = db.conn();
+        fixes_repo::list_for_update(&guard, update_id).unwrap()
     }
 }
 
@@ -1227,6 +1279,218 @@ impl RunnerClient for FakeSidecar {
                     error_message: None,
                 })
             }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// #18/#19 package fakes (registry, process runner)
+// ---------------------------------------------------------------------------
+
+/// Scripted registry lookup: `(ecosystem, name) -> latest version`.
+#[derive(Default)]
+pub struct FakeRegistryFetcher {
+    latest: Mutex<HashMap<(String, String), Result<String, RegistryError>>>,
+    calls: Mutex<Vec<(String, String)>>,
+}
+
+impl FakeRegistryFetcher {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn set_latest(&self, ecosystem: &str, name: &str, version: &str) {
+        self.latest
+            .lock()
+            .unwrap()
+            .insert((ecosystem.to_string(), name.to_string()), Ok(version.to_string()));
+    }
+
+    pub fn set_offline(&self, ecosystem: &str, name: &str) {
+        self.latest.lock().unwrap().insert(
+            (ecosystem.to_string(), name.to_string()),
+            Err(RegistryError::new(RegistryErrorKind::Network, "offline (fake)")),
+        );
+    }
+
+    pub fn calls(&self) -> Vec<(String, String)> {
+        self.calls.lock().unwrap().clone()
+    }
+}
+
+impl RegistryFetcher for FakeRegistryFetcher {
+    fn latest_version(&self, ecosystem: &str, name: &str) -> Result<String, RegistryError> {
+        self.calls.lock().unwrap().push((ecosystem.to_string(), name.to_string()));
+        self.latest
+            .lock()
+            .unwrap()
+            .get(&(ecosystem.to_string(), name.to_string()))
+            .cloned()
+            .unwrap_or_else(|| {
+                Err(RegistryError::new(
+                    RegistryErrorKind::Network,
+                    "registry unreachable (fake default)",
+                ))
+            })
+    }
+}
+
+/// One recorded `(program, args, cwd)` invocation of the package process runner.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProcessCall {
+    pub program: String,
+    pub args: Vec<String>,
+    pub cwd: PathBuf,
+}
+
+/// Scripted `PackageProcessRunner`: matches on `(program, args)`, defaults to a
+/// successful empty run; never spawns a real process.
+#[derive(Default)]
+pub struct FakePackageProcessRunner {
+    replies: Mutex<HashMap<String, Result<ProcessOutput, ProcessError>>>,
+    calls: Mutex<Vec<ProcessCall>>,
+}
+
+fn process_key(program: &str, args: &[String]) -> String {
+    format!("{} {}", program, args.join(" "))
+}
+
+impl FakePackageProcessRunner {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn set_reply(&self, program: &str, args: &[&str], reply: Result<ProcessOutput, ProcessError>) {
+        let args: Vec<String> = args.iter().map(|s| s.to_string()).collect();
+        self.replies
+            .lock()
+            .unwrap()
+            .insert(process_key(program, &args), reply);
+    }
+
+    pub fn set_success(&self, program: &str, args: &[&str]) {
+        self.set_reply(program, args, Ok(ok_output()));
+    }
+
+    pub fn clear_reply(&self, program: &str, args: &[&str]) {
+        let args: Vec<String> = args.iter().map(|s| s.to_string()).collect();
+        self.replies.lock().unwrap().remove(&process_key(program, &args));
+    }
+
+    pub fn set_failure(&self, program: &str, args: &[&str], stderr: &str) {
+        self.set_reply(
+            program,
+            args,
+            Ok(ProcessOutput {
+                success: false,
+                exit_code: Some(1),
+                stdout: String::new(),
+                stderr: stderr.to_string(),
+            }),
+        );
+    }
+
+    pub fn set_missing(&self, program: &str, args: &[&str]) {
+        let args: Vec<String> = args.iter().map(|s| s.to_string()).collect();
+        self.set_reply(
+            program,
+            &args.iter().map(|s| s.as_str()).collect::<Vec<_>>(),
+            Err(ProcessError::new(ProcessErrorKind::NotFound, format!("{program} not found"))),
+        );
+    }
+
+    pub fn set_timeout(&self, program: &str, args: &[&str]) {
+        self.set_reply(
+            program,
+            args,
+            Err(ProcessError::new(ProcessErrorKind::Timeout, format!("{program} timed out"))),
+        );
+    }
+
+    pub fn calls(&self) -> Vec<ProcessCall> {
+        self.calls.lock().unwrap().clone()
+    }
+
+    pub fn call_keys(&self) -> Vec<String> {
+        self.calls
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|c| format!("{} {}", c.program, c.args.join(" ")))
+            .collect()
+    }
+
+    pub fn clear(&self) {
+        self.calls.lock().unwrap().clear();
+    }
+}
+
+pub fn ok_output() -> ProcessOutput {
+    ProcessOutput {
+        success: true,
+        exit_code: Some(0),
+        stdout: String::new(),
+        stderr: String::new(),
+    }
+}
+
+impl PackageProcessRunner for FakePackageProcessRunner {
+    fn run(
+        &self,
+        program: &str,
+        args: &[String],
+        cwd: &Path,
+        _timeout_secs: u64,
+    ) -> Result<ProcessOutput, ProcessError> {
+        self.calls.lock().unwrap().push(ProcessCall {
+            program: program.to_string(),
+            args: args.to_vec(),
+            cwd: cwd.to_path_buf(),
+        });
+        let key = process_key(program, args);
+        match self.replies.lock().unwrap().get(&key) {
+            Some(reply) => reply.clone(),
+            None => Ok(ok_output()),
+        }
+    }
+}
+/// Mutable fake for the machine-level .NET probe (`dotnet --list-sdks` /
+/// `--list-runtimes`); tests set the lines before refreshing an inventory.
+#[derive(Default)]
+pub struct FakeDotnetProbe {
+    sdks: Mutex<Vec<String>>,
+    runtimes: Mutex<Vec<String>>,
+    error: Mutex<Option<String>>,
+}
+
+impl FakeDotnetProbe {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn set(&self, sdks: &[&str], runtimes: &[&str]) {
+        *self.sdks.lock().unwrap() = sdks.iter().map(|s| s.to_string()).collect();
+        *self.runtimes.lock().unwrap() = runtimes.iter().map(|s| s.to_string()).collect();
+        *self.error.lock().unwrap() = None;
+    }
+
+    pub fn set_error(&self, err: Option<&str>) {
+        *self.error.lock().unwrap() = err.map(|s| s.to_string());
+    }
+}
+
+impl DotnetProbe for FakeDotnetProbe {
+    fn list_sdks(&self) -> Result<Vec<String>, String> {
+        match self.error.lock().unwrap().clone() {
+            Some(err) => Err(err),
+            None => Ok(self.sdks.lock().unwrap().clone()),
+        }
+    }
+
+    fn list_runtimes(&self) -> Result<Vec<String>, String> {
+        match self.error.lock().unwrap().clone() {
+            Some(err) => Err(err),
+            None => Ok(self.runtimes.lock().unwrap().clone()),
         }
     }
 }

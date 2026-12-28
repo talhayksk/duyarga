@@ -1282,6 +1282,7 @@ describe('round 3 adapters (#06 decisions, #07 AI key/context, #08 fix/diff)', (
       findingStatus: 'verified',
       generatedTestId: null,
       testRunId: null,
+      updateId: null,
     });
     expect(
       toApprovalDecisionView({

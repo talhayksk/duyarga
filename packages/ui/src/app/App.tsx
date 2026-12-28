@@ -10,7 +10,7 @@ import type {
   TestsUpdatedEvent,
   Transport,
 } from '../ipc/contract';
-import { EVENTS } from '../ipc/contract';
+import { EVENTS, PACKAGES_PROGRESS_EVENT, PACKAGES_UPDATED_EVENT } from '../ipc/contract';
 import { createIpcBundle, MockTransport } from '../ipc';
 import { IpcClient } from '../ipc/client';
 import { browserNativeBridge, type NativeBridge } from '../ipc/native';
@@ -19,6 +19,7 @@ import { resetKbStore, useKbStore } from '../state/kbStore';
 import { resetFixFlowStore } from '../state/fixFlowStore';
 import { resetTestGenStore } from '../state/testGenStore';
 import { resetTestFixStore } from '../state/testFixStore';
+import { resetPackageFixStore } from '../state/packageUpdateStore';
 import { resetActiveStore, useActiveStore } from '../state/activeStore';
 import { resetTestsStore, useTestsStore } from '../state/testsStore';
 import { toKbUpdatedEvent } from '../ipc/adapters';
@@ -38,6 +39,7 @@ import { SecurityScreen } from '../screens/security/SecurityScreen';
 import { ActiveRunApprovalScreen } from '../screens/security/ActiveRunApprovalScreen';
 import { ActiveRunRunningScreen } from '../screens/security/ActiveRunRunningScreen';
 import { ActiveRunResultScreen } from '../screens/security/ActiveRunResultScreen';
+import { PackageUpdateResultScreen } from '../screens/security/PackageUpdateResultScreen';
 import { ScanRunningScreen } from '../screens/security/ScanRunningScreen';
 import { ScanSummaryScreen } from '../screens/security/ScanSummaryScreen';
 import { FindingReportScreen } from '../screens/security/FindingReportScreen';
@@ -123,6 +125,16 @@ function EventBridge() {
       void queryClient.invalidateQueries({ queryKey: ['tests-history'] });
       void queryClient.invalidateQueries({ queryKey: ['report-preview'] });
     });
+    // Round 10 (#18/#19/#20): packages inventory / update rows changed.
+    const invalidatePackages = () => {
+      void queryClient.invalidateQueries({ queryKey: ['package-inventory'] });
+      void queryClient.invalidateQueries({ queryKey: ['package-update'] });
+      void queryClient.invalidateQueries({ queryKey: ['package-update-fix'] });
+      void queryClient.invalidateQueries({ queryKey: ['report-preview'] });
+    };
+    const offPackagesUpdated = client.on(PACKAGES_UPDATED_EVENT, invalidatePackages);
+    // BE emits `evt.packages.progress {update_id, step, status, inventory_id}` per step.
+    const offPackagesProgress = client.on(PACKAGES_PROGRESS_EVENT, invalidatePackages);
     return () => {
       offProgress();
       offUpdated();
@@ -133,6 +145,8 @@ function EventBridge() {
       offActiveUpdated();
       offTestsProgress();
       offTestsUpdated();
+      offPackagesUpdated();
+      offPackagesProgress();
     };
   }, [client, queryClient]);
 
@@ -217,6 +231,10 @@ function AppRoutes() {
           />
           <Route path="/tests" element={<TestsScreen shell={shell} />} />
           <Route path="/tests/runs/:runId" element={<TestDetailScreen shell={shell} />} />
+          <Route
+            path="/security/packages/updates/:updateId"
+            element={<PackageUpdateResultScreen shell={shell} />}
+          />
           <Route path="/security/running" element={<ScanRunningScreen shell={shell} />} />
           <Route path="/security/summary" element={<ScanSummaryScreen shell={shell} />} />
           <Route path="/security/report" element={<FindingReportScreen shell={shell} />} />
@@ -254,6 +272,7 @@ export function App({ transport, native }: AppProps = {}) {
     resetFixFlowStore();
     resetTestGenStore();
     resetTestFixStore();
+    resetPackageFixStore();
     resetActiveStore();
     resetTestsStore();
     if (transport) {

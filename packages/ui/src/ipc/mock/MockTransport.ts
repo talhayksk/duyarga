@@ -155,6 +155,20 @@ import type {
   TestWriteFile,
   GeneratedTest,
   GeneratedTestFile,
+  PackageInventory,
+  PackagesInventoryGetParams,
+  PackagesInventoryLatestParams,
+  PackagesInventoryRefreshParams,
+  PackageUpdate,
+  PackagesFixPrepareAiParams,
+  UpdateFixPrepareAiResult,
+  PackagesUpdateIdParams,
+  PackageUpdatePlanItem,
+  PackagesPrepareUpdateParams,
+  PackageUpdatePrepareResult,
+  PackageUpdateStep,
+  PackageUpdateStepStatus,
+  PackageUpdateTestSummary,
   Workspace,
   WorkspaceChooseResult,
   WorkspaceDetection,
@@ -162,7 +176,13 @@ import type {
   WorkspacePathParams,
   WorkspaceSetActiveParams,
 } from '../contract';
-import { ACTIVE_STATEMENT_VERSION, EVENTS, PRIVACY_TEXT_ID, PRIVACY_TEXT_VERSION } from '../contract';
+import {
+  ACTIVE_STATEMENT_VERSION,
+  EVENTS,
+  PACKAGES_UPDATED_EVENT,
+  PRIVACY_TEXT_ID,
+  PRIVACY_TEXT_VERSION,
+} from '../contract';
 import {
   buildReportFileStem,
   fileNameFromPath,
@@ -177,7 +197,17 @@ import {
   formatFindingLocation,
 } from '../../domain/labels';
 import { contextDestinationLabel, decisionOptionLabel } from '../../domain/decisions';
-import { FIX_STATE_LABELS, fixationOutcomeLabel } from '../adapters';
+import {
+  FIX_STATE_LABELS,
+  fixationOutcomeLabel,
+  toFixProposalView,
+  toPackageUpdateView,
+} from '../adapters';
+import {
+  formatTestSummary,
+  formatUpdateItemChange,
+  packageResultCopy,
+} from '../../domain/packages';
 import {
   ACTIVE_CHECK_CLASSES,
   activeCheckClassLabel,
@@ -209,6 +239,17 @@ import {
   E2E_TEST_PLAN,
   FIRST_SCAN_ID,
   FIRST_SESSION_ID,
+  PACKAGE_FIX_SERVICE_BEFORE,
+  PACKAGE_FIX_SERVICE_FILE,
+  buildPackageApprovalPayload,
+  buildPackageFixProposal,
+  buildPackageInventory,
+  buildPackageUpdateDiff,
+  fixtureSha,
+  packageUpdateFiles,
+  type MockPackageFixGuard,
+  type MockPackageInventoryPreset,
+  type MockPackageUpdateOutcome,
   MOCK_CLI_AGENTS,
   MOCK_LOCAL_CANDIDATES,
   MOCK_LOCAL_OLLAMA,
@@ -247,6 +288,12 @@ import {
   updatedKbStatus,
   workspaceFromDetection,
   type FolderSpec,
+} from './fixtures';
+
+export type {
+  MockPackageFixGuard,
+  MockPackageInventoryPreset,
+  MockPackageUpdateOutcome,
 } from './fixtures';
 
 export interface MockTransportOptions {
@@ -312,7 +359,7 @@ interface MockAiKey {
 interface MockAiCall {
   ai_call_id: string;
   finding_id: string | null;
-  purpose: 'finding_fix' | 'generate_tests' | 'test_fix';
+  purpose: 'finding_fix' | 'generate_tests' | 'test_fix' | 'update_fix';
   provider: string;
   model: string;
   status: string;
@@ -332,6 +379,8 @@ interface MockAiCall {
   generated_test_id: string | null;
   /** #16: failed test result a `test_fix` call belongs to. */
   test_result_id: string | null;
+  /** #20: unverified package update an `update_fix` call belongs to. */
+  update_id: string | null;
 }
 
 interface MockFix {
@@ -344,6 +393,29 @@ interface MockFix {
   fileAfter?: string;
   /** #16: single-test rerun run id of a test fix (also on detail.rerun_run_id). */
   testRerunRunId?: string | null;
+  /** #20: package update id of an `ai_update_fix` proposal. */
+  updateId?: string | null;
+}
+
+/** #18/#19/#20: one package inventory row bound to a workspace. */
+interface MockPackageInventoryRecord {
+  inventory: PackageInventory;
+  workspaceId: string;
+}
+
+/** #19/#20: internal package update row with its deterministic step plan. */
+interface MockPackageUpdateRecord {
+  update: PackageUpdate;
+  sessionId: string;
+  workspaceId: string;
+  approvalId: string;
+  outcome: MockPackageUpdateOutcome;
+  finalSteps: PackageUpdateStep[];
+  nextIdx: number;
+  fixId: string | null;
+  fixOutcome: 'verified' | 'still_open' | 'unverified' | null;
+  fixFinalSteps: PackageUpdateStep[];
+  fixNextIdx: number;
 }
 
 type MockApprovalStatus =
@@ -358,8 +430,8 @@ type MockApprovalStatus =
 interface MockApproval {
   approval_id: string;
   session_id: string | null;
-  kind: 'fix_apply' | 'active_run' | 'test_write';
-  subject_type: 'fix' | 'active_run' | 'generated_test';
+  kind: 'fix_apply' | 'active_run' | 'test_write' | 'package_update';
+  subject_type: 'fix' | 'active_run' | 'generated_test' | 'package_update';
   subject_id: string;
   status: MockApprovalStatus;
   payload: Record<string, unknown>;
@@ -630,6 +702,20 @@ export class MockTransport {
   private nextTestFixGuard: MockTestFixGuard = 'ok';
   private testFixSeq = 0;
 
+  /* Round 10 (#18/#19/#20): package inventories, updates, update fixes. */
+  private packageInventories: MockPackageInventoryRecord[] = [];
+  private packageInventoryPreset: MockPackageInventoryPreset = 'dotnet_angular';
+  private packageInventorySeq = 0;
+  private packageUpdateRecords: MockPackageUpdateRecord[] = [];
+  private packageUpdateOutcomeQueue: MockPackageUpdateOutcome[] = [];
+  private packageContextChangeQueue: boolean[] = [];
+  private packageRevertConflictQueue: boolean[] = [];
+  private packageUpdateSeq = 0;
+  private nextPackageFixGuard: MockPackageFixGuard = 'ok';
+  private packageFixOutcomeQueue: Array<'verified' | 'still_open' | 'unverified'> = [];
+  private packageFixSeq = 0;
+  private packageTimer: ReturnType<typeof setInterval> | null = null;
+
   /* Round 4 (#10) state: evidence report exports + simulated file system + format support. */
   private reportExports: ReportExportResult[] = [];
   private reportFiles = new Map<string, string>();
@@ -736,6 +822,7 @@ export class MockTransport {
     this.clearRescanTimer();
     this.clearActiveTimer();
     this.clearTestsTimer();
+    this.clearPackageTimer();
   }
 
   /**
@@ -1182,6 +1269,86 @@ export class MockTransport {
     }
   }
 
+  /* ------------- Round 10 test / preview controls (#18-#20) ------------- */
+
+  /** Selects the inventory preset used by the next `packages.inventory.refresh`. */
+  setPackageInventoryPreset(preset: MockPackageInventoryPreset): void {
+    this.packageInventoryPreset = preset;
+  }
+
+  /** Drops stored inventories so `packages.inventory.latest` returns none (E-26 empty state). */
+  clearPackageInventories(): void {
+    this.packageInventories = [];
+  }
+
+  /** Queues the outcome of the next package update (default `verified`). */
+  queuePackageUpdateOutcome(outcome: MockPackageUpdateOutcome): void {
+    this.packageUpdateOutcomeQueue.push(outcome);
+  }
+
+  /** Queues a file-change context before the next package update approval (`APPROVAL_CONTEXT_CHANGED`). */
+  queuePackageContextChange(): void {
+    this.packageContextChangeQueue.push(true);
+  }
+
+  /** Makes the next `packages.update.revert` fail with `UPDATE_REVERT_CONFLICT`. */
+  queuePackageRevertConflict(): void {
+    this.packageRevertConflictQueue.push(true);
+  }
+
+  /** Marks the next post-update AI fix proposal as expectation-changing or guard-blocked. */
+  setNextPackageFixGuard(guard: MockPackageFixGuard): void {
+    this.nextPackageFixGuard = guard;
+  }
+
+  /** Queues the outcome of the next post-update AI fix rerun (default `verified`). */
+  queuePackageFixOutcome(outcome: 'verified' | 'still_open' | 'unverified'): void {
+    this.packageFixOutcomeQueue.push(outcome);
+  }
+
+  /** Advances the running package update by one step (and emits `evt.packages.updated`). */
+  advancePackageUpdate(): void {
+    const record = this.packageUpdateRecords.find((item) => item.update.state === 'running');
+    if (!record) return;
+    if (record.update.fix_id) {
+      this.advancePackageFixRecord(record);
+      return;
+    }
+    const finalStep = record.finalSteps[record.nextIdx];
+    if (!finalStep) {
+      this.finalizePackageUpdate(record);
+      return;
+    }
+    record.update.steps = record.update.steps.map((step) =>
+      step.step === finalStep.step
+        ? {
+            step: step.step,
+            status: finalStep.status,
+            ...(finalStep.message !== undefined ? { message: finalStep.message } : {}),
+          }
+        : step,
+    );
+    record.nextIdx += 1;
+    const next = record.finalSteps[record.nextIdx];
+    if (!next) {
+      this.finalizePackageUpdate(record);
+      return;
+    }
+    record.update.steps = record.update.steps.map((step) =>
+      step.step === next.step ? { step: step.step, status: 'running' } : step,
+    );
+    this.emit(PACKAGES_UPDATED_EVENT, { inventory_id: record.update.inventory_id });
+  }
+
+  /** Advances the running package update until it settles (deterministic, bounded). */
+  advancePackageUpdateAll(maxSteps = 50): void {
+    for (let i = 0; i < maxSteps; i += 1) {
+      const running = this.packageUpdateRecords.some((item) => item.update.state === 'running');
+      if (!running) return;
+      this.advancePackageUpdate();
+    }
+  }
+
   /** Current persisted status of one finding (tests). */
   getFindingStatus(findingId: string): string | null {
     for (const findings of this.sessions.values()) {
@@ -1467,6 +1634,20 @@ export class MockTransport {
         return this.testsGenerateGet(params as unknown as TestsGenerateGetParams);
       case 'tests.fix.prepareAi':
         return this.testsFixPrepareAi(params as unknown as TestsFixPrepareAiParams);
+      case 'packages.inventory.refresh':
+        return this.packageInventoryRefresh(params as unknown as PackagesInventoryRefreshParams);
+      case 'packages.inventory.latest':
+        return this.packageInventoryLatest(params as unknown as PackagesInventoryLatestParams);
+      case 'packages.inventory.get':
+        return this.packageInventoryGet(params as unknown as PackagesInventoryGetParams);
+      case 'packages.prepareUpdate':
+        return this.packagePrepareUpdate(params as unknown as PackagesPrepareUpdateParams);
+      case 'packages.update.get':
+        return this.packageUpdateGet(params as unknown as PackagesUpdateIdParams);
+      case 'packages.update.revert':
+        return this.packageUpdateRevert(params as unknown as PackagesUpdateIdParams);
+      case 'packages.fix.prepareAi':
+        return this.packageFixPrepareAi(params as unknown as PackagesFixPrepareAiParams);
       case 'runtime.stopAll':
         return this.stopAll();
       default:
@@ -2539,6 +2720,7 @@ export class MockTransport {
       selection: null,
       generated_test_id: null,
       test_result_id: null,
+      update_id: null,
     };
     const key = this.aiKey;
     const providerLabel = this.aiCallProviderLabel(key);
@@ -2611,6 +2793,7 @@ export class MockTransport {
     }
     if (call.purpose === 'generate_tests') return this.approveGenerateTestsCall(call);
     if (call.purpose === 'test_fix') return this.approveTestFixCall(call);
+    if (call.purpose === 'update_fix') return this.approveUpdateFixCall(call);
     const target = call.finding_id !== null ? this.findFinding(call.finding_id) : null;
     if (!target) {
       call.status = 'failed';
@@ -2870,6 +3053,7 @@ export class MockTransport {
       selection: normalizedSelection,
       generated_test_id: null,
       test_result_id: null,
+      update_id: null,
     };
     this.aiCalls.push(call);
     const providerLabel = this.aiCallProviderLabel(key);
@@ -3024,6 +3208,7 @@ export class MockTransport {
       selection: normalizedSelection,
       generated_test_id: null,
       test_result_id: null,
+      update_id: null,
     };
     this.aiCalls.push(call);
     const providerLabel = this.aiCallProviderLabel(key);
@@ -3283,6 +3468,7 @@ export class MockTransport {
       selection: null,
       generated_test_id: null,
       test_result_id: testResultId,
+      update_id: null,
     };
     this.aiCalls.push(call);
     const providerLabel = this.aiCallProviderLabel(key);
@@ -3382,6 +3568,654 @@ export class MockTransport {
     };
   }
 
+  /* ------------- Round 10: package inventory/update/fix (#18-#20) ------------- */
+
+  private packageInventoryRecord(inventoryId: string): MockPackageInventoryRecord | null {
+    return this.packageInventories.find((item) => item.inventory.id === inventoryId) ?? null;
+  }
+
+  private packageUpdateRecord(updateId: string): MockPackageUpdateRecord | null {
+    return this.packageUpdateRecords.find((item) => item.update.id === updateId) ?? null;
+  }
+
+  private packageInventoryLatest(
+    _p: PackagesInventoryLatestParams,
+  ): { inventory: PackageInventory | null } {
+    this.requireConsent();
+    const ws = this.activeWorkspace();
+    const wsId = ws?.id ?? null;
+    const matching = this.packageInventories.filter(
+      (item) => wsId === null || item.workspaceId === wsId,
+    );
+    const latest = matching[matching.length - 1];
+    return latest ? { inventory: clone(latest.inventory) } : { inventory: null };
+  }
+
+  private packageInventoryRefresh(
+    p: PackagesInventoryRefreshParams,
+  ): { inventory: PackageInventory } {
+    this.requireConsent();
+    const ws = this.activeWorkspace();
+    if (!ws) throw mockError('NO_ACTIVE_WORKSPACE', 'No active workspace is selected.');
+    const sessionId =
+      typeof p.session_id === 'string' && p.session_id.trim() !== ''
+        ? p.session_id.trim()
+        : this.ensureActiveSession(ws);
+    const inventory = buildPackageInventory({
+      inventoryId: `inv-${++this.packageInventorySeq}`,
+      sessionId,
+      workspaceId: ws.id,
+      createdAt: this.nowIso(),
+      preset: this.packageInventoryPreset,
+    });
+    this.packageInventories.push({ inventory, workspaceId: ws.id });
+    this.emit(PACKAGES_UPDATED_EVENT, { inventory_id: inventory.id });
+    return { inventory: clone(inventory) };
+  }
+
+  private packageInventoryGet(p: PackagesInventoryGetParams): { inventory: PackageInventory } {
+    this.requireConsent();
+    const id = typeof p.inventory_id === 'string' ? p.inventory_id : '';
+    const record = this.packageInventoryRecord(id);
+    if (!record) throw mockError('INVENTORY_NOT_FOUND', `No package inventory with id ${id}`, {
+      inventory_id: id,
+    });
+    return { inventory: clone(record.inventory) };
+  }
+
+  private packagePrepareUpdate(p: PackagesPrepareUpdateParams): PackageUpdatePrepareResult {
+    this.requireConsent();
+    const inventoryId = typeof p.inventory_id === 'string' ? p.inventory_id : '';
+    const record = this.packageInventoryRecord(inventoryId);
+    if (!record) {
+      throw mockError('INVENTORY_NOT_FOUND', `No package inventory with id ${inventoryId}`, {
+        inventory_id: inventoryId,
+      });
+    }
+    const inventory = record.inventory;
+    const rawItems = Array.isArray(p.items) ? p.items : [];
+    if (rawItems.length === 0) throw paramError('items');
+    const planItems: PackageUpdatePlanItem[] = [];
+    const seen = new Set<string>();
+    for (const raw of rawItems) {
+      const itemId = typeof raw?.inventory_item_id === 'string' ? raw.inventory_item_id : '';
+      const toVersion = typeof raw?.to_version === 'string' ? raw.to_version.trim() : '';
+      if (itemId === '' || toVersion === '') throw paramError('items');
+      if (seen.has(itemId)) continue;
+      seen.add(itemId);
+      const item = inventory.items.find((entry) => entry.id === itemId);
+      if (!item) {
+        throw mockError('INVALID_PARAMS', `Unknown inventory item ${itemId}`, {
+          field: 'items',
+          inventory_item_id: itemId,
+        });
+      }
+      planItems.push({
+        inventory_item_id: itemId,
+        package: item.name,
+        ecosystem: item.ecosystem,
+        from_version: item.installed_version ?? '0.0.0',
+        to_version: toVersion,
+        update_type: item.update_type,
+      });
+    }
+    const ws = this.activeWorkspace();
+    const sessionId = inventory.session_id || (ws ? this.ensureActiveSession(ws) : '');
+    if (!ws) throw mockError('NO_ACTIVE_WORKSPACE', 'No active workspace is selected.');
+
+    const updateId = `update-${++this.packageUpdateSeq}`;
+    const filesRef = packageUpdateFiles(planItems);
+    const hasMajor = planItems.some((item) => item.update_type === 'major');
+    const payload = buildPackageApprovalPayload({
+      updateId,
+      inventoryId,
+      items: planItems,
+      files: filesRef,
+      hasMajor,
+    });
+    const outcome = this.packageUpdateOutcomeQueue.shift() ?? 'verified';
+    const plan = packageOutcomePlan(outcome);
+    const files = filesRef.map((file) => ({
+      path: file.path,
+      change_type: file.change_type,
+      before_sha256: fixtureSha(`${file.path}:${planItems.map((i) => i.from_version ?? '').join(',')}`),
+      after_sha256: fixtureSha(`${file.path}:${planItems.map((i) => i.to_version).join(',')}`),
+    }));
+    const update: PackageUpdate = {
+      id: updateId,
+      inventory_id: inventoryId,
+      session_id: sessionId,
+      state: 'proposed',
+      has_major: hasMajor,
+      items: planItems.map((item) => ({
+        item_id: item.inventory_item_id,
+        package: item.package,
+        ecosystem: item.ecosystem,
+        from_version: item.from_version,
+        to_version: item.to_version,
+        update_type: item.update_type,
+      })),
+      files,
+      steps: plan.steps.map((step) => ({
+        step: step.step,
+        status: 'pending' as PackageUpdateStepStatus,
+      })),
+      diff: buildPackageUpdateDiff(planItems),
+      created_at: this.nowIso(),
+    };
+    const payloadRecord = payload as unknown as Record<string, unknown>;
+    const payloadHash = mockCanonicalHash(payloadRecord);
+    const approval: MockApproval = {
+      approval_id: `approval-${++this.approvalSeq}`,
+      session_id: sessionId,
+      kind: 'package_update',
+      subject_type: 'package_update',
+      subject_id: updateId,
+      status: 'pending',
+      payload: payloadRecord,
+      payload_hash: payloadHash,
+      confirmations: null,
+      clientRequestId: null,
+      requested_at: this.nowIso(),
+      decided_at: null,
+      decided_by: null,
+      executed_at: null,
+      invalidated_reason: null,
+      result: null,
+    };
+    this.approvals.push(approval);
+    this.packageUpdateRecords.push({
+      update,
+      sessionId,
+      workspaceId: ws.id,
+      approvalId: approval.approval_id,
+      outcome,
+      finalSteps: plan.steps,
+      nextIdx: 0,
+      fixId: null,
+      fixOutcome: null,
+      fixFinalSteps: [],
+      fixNextIdx: 0,
+    });
+    return {
+      approval_id: approval.approval_id,
+      payload_hash: payloadHash,
+      payload: clone(payload),
+    };
+  }
+
+  private packageUpdateGet(p: PackagesUpdateIdParams): PackageUpdate {
+    this.requireConsent();
+    const id = typeof p.update_id === 'string' ? p.update_id : '';
+    const record = this.packageUpdateRecord(id);
+    if (!record) throw mockError('UPDATE_NOT_FOUND', `No package update with id ${id}`, {
+      update_id: id,
+    });
+    return clone(record.update);
+  }
+
+  private decidePackageUpdateApproval(
+    approval: MockApproval,
+    decision: 'approve' | 'reject',
+    now: string,
+  ): ApprovalsDecideResult & { update_id?: string } {
+    const record = this.packageUpdateRecord(approval.subject_id);
+    if (!record) {
+      throw mockError('UPDATE_NOT_FOUND', `No package update with id ${approval.subject_id}`, {
+        update_id: approval.subject_id,
+      });
+    }
+    const update = record.update;
+    if (decision === 'reject') {
+      approval.status = 'rejected';
+      approval.decided_at = now;
+      approval.decided_by = ACTIVE_ACCEPTED_BY;
+      update.state = 'cancelled';
+      update.finished_at = now;
+      this.emit(PACKAGES_UPDATED_EVENT, { inventory_id: update.inventory_id });
+      return { approval: this.approvalWire(approval), update_id: update.id };
+    }
+    if (this.packageContextChangeQueue.length > 0) {
+      this.packageContextChangeQueue.shift();
+      approval.status = 'invalidated';
+      approval.invalidated_reason = 'file_hash_changed';
+      approval.decided_at = now;
+      update.state = 'cancelled';
+      update.finished_at = now;
+      this.emit(PACKAGES_UPDATED_EVENT, { inventory_id: update.inventory_id });
+      throw mockError(
+        'APPROVAL_CONTEXT_CHANGED',
+        'The dependency files changed since the update was prepared.',
+        {
+          approval_id: approval.approval_id,
+          update_id: update.id,
+          reason: 'file_hash_changed',
+          files: update.files.map((file) => file.path),
+          retryable: true,
+        },
+      );
+    }
+    const supplied = this.lastDecideConfirmations;
+    const majorAck = supplied?.major_ack === true || supplied?.major_risk === true;
+    if (update.has_major && !majorAck) {
+      throw mockError(
+        'APPROVAL_CONFIRMATION_REQUIRED',
+        'major_ack confirmation is required for updates with major version changes.',
+        { approval_id: approval.approval_id, update_id: update.id, missing: ['major_ack'] },
+      );
+    }
+    approval.status = 'executed';
+    approval.decided_at = now;
+    approval.decided_by = ACTIVE_ACCEPTED_BY;
+    approval.executed_at = now;
+    approval.confirmations = supplied
+      ? { ...(supplied.major_ack === true || supplied.major_risk === true ? { major_risk: true } : {}) }
+      : null;
+    const plan = packageOutcomePlan(record.outcome);
+    update.state = 'running';
+    update.started_at = now;
+    update.steps = plan.steps.map((step, index) =>
+      index === 0
+        ? { step: step.step, status: 'running' as PackageUpdateStepStatus }
+        : { step: step.step, status: 'pending' as PackageUpdateStepStatus },
+    );
+    record.nextIdx = 0;
+    record.approvalId = approval.approval_id;
+    approval.result = { update_id: update.id };
+    this.emit(PACKAGES_UPDATED_EVENT, { inventory_id: update.inventory_id });
+    if (this.autoTick) this.startPackageTimer();
+    return { approval: this.approvalWire(approval), update_id: update.id };
+  }
+
+  /** Last `confirmations` passed to `approvals.decide` (mock-only handoff for package approvals). */
+  private lastDecideConfirmations: ApprovalConfirmations | null = null;
+
+  private startPackageTimer(): void {
+    this.clearPackageTimer();
+    this.packageTimer = setInterval(() => this.advancePackageUpdate(), this.tickMs);
+  }
+
+  private clearPackageTimer(): void {
+    if (this.packageTimer) {
+      clearInterval(this.packageTimer);
+      this.packageTimer = null;
+    }
+  }
+
+  private finalizePackageUpdate(record: MockPackageUpdateRecord): void {
+    const plan = packageOutcomePlan(record.outcome);
+    const update = record.update;
+    update.steps = plan.steps.map((step) => ({
+      step: step.step,
+      status: step.status,
+      ...(step.message !== undefined ? { message: step.message } : {}),
+    }));
+    update.state = plan.state;
+    if (plan.buildOk === null) delete update.build_ok;
+    else update.build_ok = plan.buildOk;
+    if (plan.testSummary === null) delete update.test_summary;
+    else update.test_summary = plan.testSummary;
+    if (plan.errorMessage === null) delete update.error_message;
+    else update.error_message = plan.errorMessage;
+    if (plan.guidance === null) delete update.guidance;
+    else update.guidance = plan.guidance;
+    update.finished_at = this.nowIso();
+    this.clearPackageTimer();
+    this.emit(PACKAGES_UPDATED_EVENT, { inventory_id: update.inventory_id });
+  }
+
+  private packageUpdateRevert(p: PackagesUpdateIdParams): PackageUpdate {
+    this.requireConsent();
+    const id = typeof p.update_id === 'string' ? p.update_id : '';
+    const record = this.packageUpdateRecord(id);
+    if (!record) throw mockError('UPDATE_NOT_FOUND', `No package update with id ${id}`, {
+      update_id: id,
+    });
+    const update = record.update;
+    if (this.packageRevertConflictQueue.length > 0) {
+      this.packageRevertConflictQueue.shift();
+      throw mockError(
+        'UPDATE_REVERT_CONFLICT',
+        'A dependency file changed after the update; revert is not possible.',
+        { update_id: id, files: update.files.map((file) => file.path), reason: 'file_hash_changed' },
+      );
+    }
+    if (update.state === 'reverted') return clone(update);
+    if (update.state === 'running' || update.state === 'proposed' || update.state === 'approved') {
+      throw mockError('UPDATE_INVALID_STATE', `Update ${id} is ${update.state}; revert is not possible.`, {
+        update_id: id,
+        state: update.state,
+        action: 'revert',
+      });
+    }
+    const now = this.nowIso();
+    update.state = 'reverted';
+    update.reverted_at = now;
+    update.finished_at = update.finished_at ?? now;
+    if (update.fix_id) {
+      const fix = this.fixes.find((item) => item.detail.fix_id === update.fix_id);
+      if (fix && fix.detail.state === 'applied') {
+        fix.detail.state = 'reverted';
+        fix.detail.reverted_at = now;
+        if (fix.filePath !== undefined && fix.fileBefore !== undefined) {
+          this.fileOverrides.set(fix.filePath, fix.fileBefore);
+        }
+        this.emit(EVENTS.fixUpdated, {
+          fix_id: fix.detail.fix_id,
+          state: 'reverted',
+          ...(fix.detail.rescan_outcome ? { rescan_outcome: fix.detail.rescan_outcome } : {}),
+        } satisfies FixUpdatedEvent);
+      }
+    }
+    this.emit(PACKAGES_UPDATED_EVENT, { inventory_id: update.inventory_id });
+    return clone(update);
+  }
+
+  private packageFixPrepareAi(p: PackagesFixPrepareAiParams): UpdateFixPrepareAiResult {
+    this.requireConsent();
+    const key = this.aiKey;
+    if (!key) throw mockError('AI_KEY_MISSING', 'No AI key is connected.', {});
+    const updateId = typeof p.update_id === 'string' ? p.update_id.trim() : '';
+    if (updateId === '') throw paramError('update_id');
+    const record = this.packageUpdateRecord(updateId);
+    if (!record) {
+      throw mockError('UPDATE_NOT_FOUND', `No package update with id ${updateId}`, {
+        update_id: updateId,
+      });
+    }
+    const update = record.update;
+    if (update.state !== 'unverified') {
+      throw mockError(
+        'UPDATE_FIX_NOT_APPLICABLE',
+        'AI fixes apply only to updates whose verification failed.',
+        { update_id: updateId, state: update.state, reason: 'update_not_unverified' },
+      );
+    }
+    const itemsLine = update.items
+      .map((item) =>
+        formatUpdateItemChange({
+          package: item.package,
+          fromVersion: item.from_version ?? null,
+          toVersion: item.to_version,
+          updateType: item.update_type,
+        }),
+      )
+      .join(', ');
+    const previews: Array<Omit<AiContextItem, 'sha256' | 'bytes' | 'truncated'>> = [
+      {
+        key: 'update_summary',
+        label: 'Güncelleme özeti',
+        kind: 'update_summary',
+        preview: [
+          `Güncelleme: ${update.id}`,
+          `Paketler: ${itemsLine}`,
+          `Dosyalar: ${update.files.map((file) => file.path).join(', ') || '—'}`,
+        ].join('\n'),
+      },
+      {
+        key: 'error_output',
+        label: 'Derleme/test hata çıktısı',
+        kind: 'error_output',
+        preview: update.error_message ?? '—',
+      },
+      {
+        key: 'file_section',
+        label: `İlgili dosya kesiti: ${PACKAGE_FIX_SERVICE_FILE}`,
+        kind: 'file_section',
+        preview: `${PACKAGE_FIX_SERVICE_FILE}\n${PACKAGE_FIX_SERVICE_BEFORE}`,
+      },
+    ];
+    const items = this.mountedContextItems(previews);
+    const notSent = ['projenin geri kalanı', 'diğer dosyalar', 'diğer güncellemeler'];
+    const call: MockAiCall = {
+      ai_call_id: `ai-call-${++this.aiCallSeq}`,
+      finding_id: null,
+      purpose: 'update_fix',
+      provider: key.provider,
+      model: key.model,
+      status: 'awaiting_approval',
+      fix_id: null,
+      context_hash: mockSha256(previews.map((item) => item.preview).join('\n')),
+      context_bytes: items.reduce((sum, item) => sum + item.bytes, 0),
+      items,
+      not_sent: notSent,
+      created_at: this.nowIso(),
+      decided_at: null,
+      instruction: null,
+      target: 'dotnet',
+      selection: null,
+      generated_test_id: null,
+      test_result_id: null,
+      update_id: updateId,
+    };
+    this.aiCalls.push(call);
+    const providerLabel = this.aiCallProviderLabel(key);
+    return {
+      ai_call_id: call.ai_call_id,
+      update_id: updateId,
+      provider: key.kind === 'byok' ? (key.provider as UpdateFixPrepareAiResult['provider']) : null,
+      connection_kind: key.kind,
+      provider_label: providerLabel,
+      display_name: providerLabel,
+      model: call.model,
+      context_hash: call.context_hash,
+      context_bytes: call.context_bytes,
+      status: call.status,
+      items: clone(items),
+      not_sent: [...notSent],
+    };
+  }
+
+  private approveUpdateFixCall(call: MockAiCall): AiDecideResult & { fix_id: string } {
+    const record = call.update_id ? this.packageUpdateRecord(call.update_id) : null;
+    if (!record) {
+      call.status = 'failed';
+      call.decided_at = this.nowIso();
+      this.emit(EVENTS.aiUpdated, {
+        ai_call_id: call.ai_call_id,
+        status: 'failed',
+      } satisfies AiUpdatedEvent);
+      throw mockError('UPDATE_NOT_FOUND', `No package update with id ${String(call.update_id)}`, {
+        update_id: call.update_id,
+      });
+    }
+    if (record.update.state !== 'unverified') {
+      call.status = 'failed';
+      call.decided_at = this.nowIso();
+      this.emit(EVENTS.aiUpdated, {
+        ai_call_id: call.ai_call_id,
+        status: 'failed',
+      } satisfies AiUpdatedEvent);
+      throw mockError(
+        'UPDATE_FIX_NOT_APPLICABLE',
+        'AI fixes apply only to updates whose verification failed.',
+        { update_id: record.update.id, state: record.update.state, reason: 'update_not_unverified' },
+      );
+    }
+    const guard = this.nextPackageFixGuard;
+    this.nextPackageFixGuard = 'ok';
+    const fixId = `update-fix-${++this.packageFixSeq}`;
+    const proposal = buildPackageFixProposal({
+      fixId,
+      sessionId: record.sessionId,
+      aiCallId: call.ai_call_id,
+      updateId: record.update.id,
+      createdAt: this.nowIso(),
+      guard,
+    });
+    this.fixes.push({
+      detail: { ...proposal.detail, update_id: record.update.id },
+      findingId: null,
+      sessionId: record.sessionId,
+      filePath: proposal.filePath,
+      fileBefore: proposal.fileBefore,
+      fileAfter: proposal.fileAfter,
+      testRerunRunId: null,
+      updateId: record.update.id,
+    });
+    call.status = 'succeeded';
+    call.decided_at = this.nowIso();
+    call.fix_id = fixId;
+    if (this.aiKey) this.aiKey.lastUsedAt = this.nowIso();
+    this.emit(EVENTS.aiUpdated, {
+      ai_call_id: call.ai_call_id,
+      status: 'succeeded',
+      fix_id: fixId,
+    } satisfies AiUpdatedEvent);
+    this.emit(EVENTS.fixUpdated, {
+      fix_id: fixId,
+      state: 'proposed',
+    } satisfies FixUpdatedEvent);
+    if (proposal.detail.guard_result.startsWith('blocked_')) {
+      throw mockError('FIX_GUARD_BLOCKED', 'The test guard blocked the proposed update fix.', {
+        ai_call_id: call.ai_call_id,
+        fix_id: fixId,
+        guard_result: proposal.detail.guard_result,
+      });
+    }
+    return {
+      ai_call_id: call.ai_call_id,
+      status: 'succeeded',
+      decision: 'approve',
+      fix_id: fixId,
+      guard_result: proposal.detail.guard_result,
+      summary: proposal.detail.summary,
+    };
+  }
+
+  private startPackageFixRerun(
+    fix: MockFix,
+    approval: MockApproval,
+    now: string,
+    snapshotId: string,
+  ): ApprovalsDecideResult & { update_id?: string } {
+    const updateId = fix.updateId ?? null;
+    const record = updateId ? this.packageUpdateRecord(updateId) : null;
+    if (!record) {
+      throw mockError('UPDATE_NOT_FOUND', `No package update with id ${String(updateId)}`, {
+        update_id: updateId,
+      });
+    }
+    const outcome = this.packageFixOutcomeQueue.shift() ?? 'verified';
+    const update = record.update;
+    const fixId = fix.detail.fix_id;
+    record.fixId = fixId;
+    record.fixOutcome = outcome;
+    const plan = packageFixPlan(outcome);
+    record.fixFinalSteps = plan.steps;
+    update.fix_id = fixId;
+    update.started_at = update.started_at ?? now;
+    update.state = 'running';
+    delete update.error_message;
+    delete update.guidance;
+    // Re-run the same BE steps (snapshot/edit/restore stay done; build + test re-run).
+    update.steps = [
+      { step: 'snapshot', status: 'done' },
+      { step: 'edit', status: 'done' },
+      { step: 'restore', status: 'done' },
+      { step: 'build', status: 'running' },
+      { step: 'test', status: 'pending' },
+    ];
+    record.fixNextIdx = 3;
+    approval.result = {
+      fix_id: fixId,
+      update_id: update.id,
+      snapshot_id: snapshotId,
+      rescan_outcome: null,
+    };
+    this.emit(EVENTS.fixUpdated, {
+      fix_id: fixId,
+      state: 'applied',
+    } satisfies FixUpdatedEvent);
+    this.emit(PACKAGES_UPDATED_EVENT, { inventory_id: update.inventory_id });
+    if (this.autoTick) this.startPackageTimer();
+    return { approval: this.approvalWire(approval), update_id: update.id };
+  }
+
+  private advancePackageFixRecord(record: MockPackageUpdateRecord): void {
+    const update = record.update;
+    const currentIndex = record.fixNextIdx;
+    const current = update.steps[currentIndex];
+    const final = current
+      ? record.fixFinalSteps.find((step) => step.step === current.step)
+      : undefined;
+    if (!current || !final) {
+      this.finalizePackageFix(record);
+      return;
+    }
+    update.steps = update.steps.map((step, index) => {
+      if (index === currentIndex) {
+        return {
+          step: step.step,
+          status: final.status,
+          ...(final.message !== undefined ? { message: final.message } : {}),
+        };
+      }
+      if (index === currentIndex + 1) {
+        return { step: step.step, status: 'running' as PackageUpdateStepStatus };
+      }
+      return step;
+    });
+    record.fixNextIdx = currentIndex + 1;
+    if (record.fixNextIdx >= update.steps.length) {
+      this.finalizePackageFix(record);
+      return;
+    }
+    this.emit(PACKAGES_UPDATED_EVENT, { inventory_id: update.inventory_id });
+  }
+
+  private finalizePackageFix(record: MockPackageUpdateRecord): void {
+    const update = record.update;
+    const fixId = record.fixId;
+    const fix = fixId ? this.fixes.find((item) => item.detail.fix_id === fixId) : null;
+    const outcome = record.fixOutcome ?? 'unverified';
+    const plan = packageFixPlan(outcome);
+    update.steps = update.steps.map((step) => {
+      const final = record.fixFinalSteps.find((entry) => entry.step === step.step);
+      return final
+        ? {
+            step: step.step,
+            status: final.status,
+            ...(final.message !== undefined ? { message: final.message } : {}),
+          }
+        : step;
+    });
+    update.state = plan.state;
+    if (plan.buildOk === null) delete update.build_ok;
+    else update.build_ok = plan.buildOk;
+    if (plan.testSummary === null) delete update.test_summary;
+    else update.test_summary = plan.testSummary;
+    if (plan.errorMessage === null) delete update.error_message;
+    else update.error_message = plan.errorMessage;
+    if (plan.guidance === null) delete update.guidance;
+    else update.guidance = plan.guidance;
+    update.finished_at = this.nowIso();
+    if (fix) {
+      fix.detail.rescan_outcome = plan.rescanOutcome;
+      fix.detail.rerun_note = plan.rerunNote;
+      fix.detail.rescan_scan_id = null;
+    }
+    const approval = this.approvals.find((item) => item.approval_id === record.approvalId);
+    if (approval) {
+      approval.result = {
+        fix_id: fixId,
+        update_id: update.id,
+        snapshot_id: fix?.detail.snapshot_id ?? null,
+        rescan_outcome: plan.rescanOutcome,
+        test_expectation_changed: fix?.detail.test_expectation_changed ?? false,
+      };
+    }
+    this.clearPackageTimer();
+    if (fix) {
+      this.emit(EVENTS.fixUpdated, {
+        fix_id: fix.detail.fix_id,
+        state: fix.detail.state,
+        rescan_outcome: plan.rescanOutcome,
+      } satisfies FixUpdatedEvent);
+    }
+    this.emit(PACKAGES_UPDATED_EVENT, { inventory_id: update.inventory_id });
+  }
+
   /* ------------------ Round 3: fixes / approvals (#08) ------------------ */
 
   private getFix(p: FixIdParams): FixDetail {
@@ -3389,7 +4223,9 @@ export class MockTransport {
     const id = String(p.fix_id ?? '');
     const fix = this.fixes.find((f) => f.detail.fix_id === id);
     if (!fix) throw mockError('FIX_NOT_FOUND', `No fix with id ${id}`, { fix_id: id });
-    return fix.detail;
+    return fix.updateId
+      ? ({ ...fix.detail, update_id: fix.updateId } as unknown as FixDetail)
+      : fix.detail;
   }
 
   private prepareApply(p: FixPrepareApplyParams): FixPrepareApplyResult {
@@ -3442,6 +4278,7 @@ export class MockTransport {
         : [];
     const target = fix.findingId !== null ? this.findFinding(fix.findingId) : null;
     const payload = buildApprovalPayload(fix.detail, target?.finding ?? null, requires);
+    if (fix.updateId) payload.update_id = fix.updateId;
     const payloadHash = mockCanonicalHash(payload);
     const confirmations =
       p.confirmations &&
@@ -3546,6 +4383,15 @@ export class MockTransport {
     // Round 8 (#14): generated test files approval (E-32).
     if (approval.kind === 'test_write') {
       return this.decideTestWriteApproval(approval, decision, now);
+    }
+    // Round 10 (#19): package update approval (E-27).
+    if (approval.kind === 'package_update') {
+      this.lastDecideConfirmations = p.confirmations ?? null;
+      try {
+        return this.decidePackageUpdateApproval(approval, decision, now);
+      } finally {
+        this.lastDecideConfirmations = null;
+      }
     }
     const fix = this.fixes.find((f) => f.detail.fix_id === approval.subject_id);
     if (!fix) {
@@ -3657,6 +4503,10 @@ export class MockTransport {
     // Round 8 (#16): a failed-test fix starts a single-test rerun instead of a rescan.
     if (fix.detail.origin === 'ai_test_fix') {
       return this.startTestFixRerun(fix, approval, now, snapshotId);
+    }
+    // Round 10 (#20): a post-update fix rebuilds and re-runs the update verification.
+    if (fix.detail.origin === 'ai_update_fix') {
+      return this.startPackageFixRerun(fix, approval, now, snapshotId);
     }
     const rescanScanId = this.nextScanId();
     fix.detail.rescan_scan_id = rescanScanId;
@@ -4084,6 +4934,15 @@ export class MockTransport {
       state: 'reverted',
       ...(fix.detail.rescan_outcome ? { rescan_outcome: fix.detail.rescan_outcome } : {}),
     } satisfies FixUpdatedEvent);
+    // Round 10 (#20): reverting an update fix keeps the update (unverified) and restores the file.
+    if (fix.updateId && fix.updateId !== null) {
+      const record = this.packageUpdateRecord(fix.updateId);
+      if (record && record.update.state !== 'reverted') {
+        record.update.state = 'unverified';
+        record.update.finished_at = record.update.finished_at ?? revertedAt;
+        this.emit(PACKAGES_UPDATED_EVENT, { inventory_id: record.update.inventory_id });
+      }
+    }
     return fix.detail;
   }
 
@@ -4870,8 +5729,187 @@ export class MockTransport {
       'test_results',
     );
 
+    // 8) package_updates (#19/#20): package updates, verification results, AI fixes, reverts.
+    const sessionUpdates = this.packageUpdateRecords
+      .filter((record) => record.sessionId === sessionId && record.update.state !== 'proposed')
+      .sort((a, b) => (a.update.created_at < b.update.created_at ? -1 : 1));
+    const packageItems: ReportItem[] = [];
+    for (const record of sessionUpdates) {
+      const u = record.update;
+      const fix = u.fix_id ? (this.fixes.find((f) => f.detail.fix_id === u.fix_id) ?? null) : null;
+      const view = toPackageUpdateView(clone(u));
+      const fixView = fix
+        ? toFixProposalView(clone({ ...fix.detail, update_id: fix.updateId ?? null }))
+        : null;
+      const copy = view ? packageResultCopy(view, fixView) : null;
+      const approval = this.approvals.find((a) => a.approval_id === record.approvalId);
+      const ts = u.test_summary ?? null;
+      const outcomeHeadline = copy ? copy.headline : u.state;
+      const fields: ReportField[] = [
+        field(
+          'Paketler',
+          u.items
+            .map((item) =>
+              formatUpdateItemChange({
+                package: item.package,
+                fromVersion: item.from_version ?? null,
+                toVersion: item.to_version,
+                updateType: item.update_type,
+              }),
+            )
+            .join(', '),
+        ),
+        field(
+          'Tür',
+          u.has_major
+            ? 'major'
+            : [...new Set(u.items.map((item) => item.update_type))].join(', ') || '—',
+        ),
+        field('Dosyalar', u.files.map((file) => file.path).join(', ') || '—'),
+        field('Derleme', u.build_ok === true ? 'başarılı' : u.build_ok === false ? 'başarısız' : '—'),
+        field(
+          'Test sonuçları',
+          ts
+            ? `${formatTestSummary(ts)}${ts.skipped > 0 ? ` — ${TESTS_SUMMARY_NOTE}` : ''}`
+            : '—',
+        ),
+        field('Sonuç', outcomeHeadline),
+      ];
+      if (copy && copy.message && copy.message !== outcomeHeadline) {
+        fields.push(field('Açıklama', copy.message));
+      }
+      if (u.error_message) fields.push(field('Hata', u.error_message));
+      if (u.guidance) fields.push(field('Yönlendirme', u.guidance));
+      if (approval) {
+        fields.push(field('Onay', `${approvalStatusLabel(approval.status)} (${approval.approval_id})`));
+      }
+      if (u.started_at) fields.push(field('Başlama', formatDateTime(u.started_at)));
+      if (u.finished_at) fields.push(field('Bitiş', formatDateTime(u.finished_at)));
+      if (u.reverted_at) fields.push(field('Geri alma', formatDateTime(u.reverted_at)));
+      packageItems.push({
+        title: `Paket güncellemesi: ${u.id} — ${outcomeHeadline}`,
+        fields,
+        ...(u.diff ? { body: u.diff } : {}),
+      });
+
+      if (fix) {
+        const f = fix.detail;
+        const outText =
+          f.state === 'reverted'
+            ? 'geri alındı'
+            : f.rescan_outcome === 'verified'
+              ? 'düzeltildi ve doğrulandı'
+              : f.rescan_outcome === 'still_open'
+                ? 'hâlâ başarısız'
+                : f.rescan_outcome === 'unverified'
+                  ? 'yeniden çalıştırma tamamlanamadı'
+                  : 'öneri';
+        const fixFields: ReportField[] = [
+          field('Güncelleme', u.id),
+          field('Kaynak', 'AI güncelleme düzeltmesi'),
+          field('Durum', FIX_STATE_LABELS[f.state as keyof typeof FIX_STATE_LABELS] ?? f.state),
+          field('Sonuç', outText),
+          field('Kök neden', f.root_cause ?? '—'),
+          field('Özet', f.summary ?? '—'),
+          field(
+            'Dosyalar',
+            f.files
+              .map(
+                (file) =>
+                  `${file.path} (+${file.added} / -${file.removed})${file.is_test_file ? ' (test dosyası)' : ''}`,
+              )
+              .join(', ') || '—',
+          ),
+          field('Guard', f.guard_result),
+          field('Test beklentisi değişikliği', f.test_expectation_changed ? 'var' : 'yok'),
+          field(
+            'Yeniden koşu sonucu',
+            f.rescan_outcome === 'verified'
+              ? 'doğrulandı'
+              : f.rescan_outcome === 'still_open'
+                ? 'hâlâ başarısız'
+                : f.rescan_outcome === 'unverified'
+                  ? 'doğrulanamadı'
+                  : '—',
+          ),
+          field(
+            'Onay',
+            approval ? `${approvalStatusLabel(approval.status)} (${approval.approval_id})` : '—',
+          ),
+          field('Oluşturma', formatDateTime(f.created_at)),
+          field('Uygulanma', f.applied_at ? formatDateTime(f.applied_at) : '—'),
+          field('Geri alma', f.reverted_at ? formatDateTime(f.reverted_at) : '—'),
+        ];
+        if (f.rerun_note) fixFields.push(field('Not', f.rerun_note));
+        const fixBody = f.files
+          .map((file) => `Dosya: ${file.path}\n${file.diff.trimEnd()}`)
+          .join('\n\n');
+        packageItems.push({
+          title: `Güncelleme düzeltmesi: ${f.fix_id} — ${outText}`,
+          fields: fixFields,
+          ...(fixBody ? { body: fixBody } : {}),
+        });
+        if (f.test_expectation_changed && (f.state === 'applied' || f.state === 'reverted')) {
+          const expectationFiles =
+            f.files
+              .filter((file) => file.is_test_file)
+              .map((file) => file.path)
+              .join(', ') || '—';
+          packageItems.push({
+            title: `Test beklentisi değişikliği: ${expectationFiles}`,
+            fields: [
+              field('Kaynak', 'Güncelleme düzeltmesi'),
+              field('Düzeltme', f.fix_id),
+              field('Güncelleme', u.id),
+              field('Dosyalar', expectationFiles),
+              field(
+                'Durum',
+                f.state === 'reverted'
+                  ? 'kullanıcı onayıyla uygulandı (geri alındı)'
+                  : 'kullanıcı onayıyla uygulandı',
+              ),
+            ],
+          });
+        }
+        if (f.state === 'reverted') {
+          packageItems.push({
+            title: `Geri alma — ${f.fix_id}`,
+            fields: [
+              field('Kaynak', 'Güncelleme düzeltmesi'),
+              field('Düzeltme', f.fix_id),
+              field('Güncelleme', u.id),
+              field('Geri alma zamanı', f.reverted_at ? formatDateTime(f.reverted_at) : '—'),
+              field('Not', 'Dosyalar önceki haline döndürüldü; güncelleme duruyor.'),
+            ],
+          });
+        }
+      }
+      if (u.state === 'reverted') {
+        packageItems.push({
+          title: `Geri alma — ${u.id}`,
+          fields: [
+            field('Kaynak', 'Paket güncellemesi'),
+            field('Güncelleme', u.id),
+            field('Geri alma zamanı', u.reverted_at ? formatDateTime(u.reverted_at) : '—'),
+            field('Not', 'Dosyalar ve paketler güncelleme öncesi durumuna döndürüldü.'),
+          ],
+        });
+      }
+    }
+    push(
+      packageItems.length > 0
+        ? {
+            key: 'package_updates',
+            title: 'Paket güncellemeleri',
+            items: packageItems,
+            tables: [],
+          }
+        : null,
+      'package_updates',
+    );
+
     // Later module sections: no data in this build, so never rendered.
-    for (const key of ['package_updates', 'git_ci', 'd_events'] as const) {
+    for (const key of ['git_ci', 'd_events'] as const) {
       push(null, key);
     }
 
@@ -5218,6 +6256,14 @@ export class MockTransport {
       if (generated && generated.state === 'proposed') {
         generated.state = 'rejected';
         generated.approvalId = null;
+      }
+    }
+    if (approval.kind === 'package_update') {
+      const record = this.packageUpdateRecord(approval.subject_id);
+      if (record && record.update.state === 'proposed') {
+        record.update.state = 'cancelled';
+        record.update.finished_at = this.nowIso();
+        this.emit(PACKAGES_UPDATED_EVENT, { inventory_id: record.update.inventory_id });
       }
     }
     return { approval: this.approvalWire(approval) };
@@ -6360,6 +7406,198 @@ function lineDiff(before: string, after: string): { diff: string; added: number;
     j += 1;
   }
   return { diff: out.join('\n'), added, removed };
+}
+
+/* ----------------------- Round 10 module-level helpers -------------------- */
+
+const PACKAGE_UPDATE_BUILD_ERROR =
+  "OrderService.cs(41): 'JObject' türünde 'ToObject' üyesi bulunamadı.\nOrderService.cs(58): 'JObject' türünde 'Parse' üyesi bulunamadı.";
+const PACKAGE_UPDATE_TEST_ERROR =
+  '2 test kaldı: Import_Json_Dosyasi_Siparis_Uretir, OrderImport_Yetkisiz_Kullanici_Reddedilir.';
+const PACKAGE_UPDATE_BUILD_GUIDANCE =
+  "Newtonsoft.Json 13.x, JObject.ToObject<T>() uzantı metotlarını kaldırdı. JSON ayrıştırmayı System.Text.Json'a taşıyın veya paketi 12.x sürümüne geri alın.";
+const PACKAGE_UPDATE_TEST_GUIDANCE =
+  'Derleme başarılı; kalan testler güncelleme sonrası davranış değişikliğinden kaynaklanabilir. Geri dönün veya AI ile hatayı çözün.';
+const PACKAGE_UPDATE_SKIPPED_GUIDANCE =
+  'Atlanan testler geçti sayılmaz; güncelleme doğrulanmadı olarak işaretlendi. Atlanan testlerin neden atlandığını inceleyip yeniden çalıştırın.';
+const PACKAGE_UPDATE_FAILED_GUIDANCE =
+  'İnternet bağlantınızı kontrol edip envanterden yeniden deneyin; dosyalar güncelleme öncesi durumuna geri döndürüldü.';
+
+function packageStep(
+  step: string,
+  status: PackageUpdateStepStatus,
+  message?: string,
+): PackageUpdateStep {
+  return message === undefined ? { step, status } : { step, status, message };
+}
+
+function packageOutcomePlan(outcome: MockPackageUpdateOutcome): {
+  state: 'verified' | 'unverified' | 'failed' | 'cancelled';
+  steps: PackageUpdateStep[];
+  buildOk: boolean | null;
+  testSummary: PackageUpdateTestSummary | null;
+  errorMessage: string | null;
+  guidance: string | null;
+} {
+  switch (outcome) {
+    case 'verified':
+      return {
+        state: 'verified',
+        steps: [
+          packageStep('snapshot', 'done'),
+          packageStep('edit', 'done'),
+          packageStep('restore', 'done'),
+          packageStep('build', 'done'),
+          packageStep('test', 'done', '38 geçti, 0 kaldı, 0 atlandı'),
+        ],
+        buildOk: true,
+        testSummary: { passed: 38, failed: 0, skipped: 0, total: 38 },
+        errorMessage: null,
+        guidance: null,
+      };
+    case 'verified_no_tests':
+      return {
+        state: 'verified',
+        steps: [
+          packageStep('snapshot', 'done'),
+          packageStep('edit', 'done'),
+          packageStep('restore', 'done'),
+          packageStep('build', 'done'),
+          packageStep('test', 'skipped', 'Bu projede test bulunamadı.'),
+        ],
+        buildOk: true,
+        testSummary: { passed: 0, failed: 0, skipped: 0, total: 0 },
+        errorMessage: null,
+        guidance: null,
+      };
+    case 'unverified_build':
+      return {
+        state: 'unverified',
+        steps: [
+          packageStep('snapshot', 'done'),
+          packageStep('edit', 'done'),
+          packageStep('restore', 'done'),
+          packageStep('build', 'failed', 'Derleme başarısız: 2 hata'),
+          packageStep('test', 'skipped', 'Derleme başarısız olduğu için testler çalıştırılmadı.'),
+        ],
+        buildOk: false,
+        testSummary: null,
+        errorMessage: PACKAGE_UPDATE_BUILD_ERROR,
+        guidance: PACKAGE_UPDATE_BUILD_GUIDANCE,
+      };
+    case 'unverified_test':
+      return {
+        state: 'unverified',
+        steps: [
+          packageStep('snapshot', 'done'),
+          packageStep('edit', 'done'),
+          packageStep('restore', 'done'),
+          packageStep('build', 'done'),
+          packageStep('test', 'failed', '2 test kaldı'),
+        ],
+        buildOk: true,
+        testSummary: { passed: 36, failed: 2, skipped: 0, total: 38 },
+        errorMessage: PACKAGE_UPDATE_TEST_ERROR,
+        guidance: PACKAGE_UPDATE_TEST_GUIDANCE,
+      };
+    case 'unverified_skipped':
+      return {
+        state: 'unverified',
+        steps: [
+          packageStep('snapshot', 'done'),
+          packageStep('edit', 'done'),
+          packageStep('restore', 'done'),
+          packageStep('build', 'done'),
+          packageStep('test', 'done', '38 geçti, 0 kaldı, 2 atlandı'),
+        ],
+        buildOk: true,
+        testSummary: { passed: 38, failed: 0, skipped: 2, total: 40 },
+        errorMessage: null,
+        guidance: PACKAGE_UPDATE_SKIPPED_GUIDANCE,
+      };
+    case 'failed':
+      return {
+        state: 'failed',
+        steps: [
+          packageStep('snapshot', 'done'),
+          packageStep('edit', 'done'),
+          packageStep('restore', 'failed', 'Paketler geri yüklenemedi (paket kaynağına ulaşılamadı).'),
+          packageStep('build', 'skipped'),
+          packageStep('test', 'skipped'),
+        ],
+        buildOk: null,
+        testSummary: null,
+        errorMessage: 'Paketler geri yüklenemedi (paket kaynağına ulaşılamadı).',
+        guidance: PACKAGE_UPDATE_FAILED_GUIDANCE,
+      };
+    case 'cancelled':
+      return {
+        state: 'cancelled',
+        steps: [
+          packageStep('snapshot', 'done'),
+          packageStep('edit', 'skipped'),
+          packageStep('restore', 'skipped'),
+          packageStep('build', 'skipped'),
+          packageStep('test', 'skipped'),
+        ],
+        buildOk: null,
+        testSummary: null,
+        errorMessage: null,
+        guidance: null,
+      };
+  }
+}
+
+function packageFixPlan(outcome: 'verified' | 'still_open' | 'unverified'): {
+  steps: PackageUpdateStep[];
+  rescanOutcome: 'verified' | 'still_open' | 'unverified';
+  state: 'verified' | 'unverified';
+  buildOk: boolean | null;
+  testSummary: PackageUpdateTestSummary | null;
+  errorMessage: string | null;
+  guidance: string | null;
+  rerunNote: string | null;
+} {
+  if (outcome === 'verified') {
+    return {
+      steps: [
+        packageStep('build', 'done'),
+        packageStep('test', 'done', '38 geçti, 0 kaldı, 0 atlandı'),
+      ],
+      rescanOutcome: 'verified',
+      state: 'verified',
+      buildOk: true,
+      testSummary: { passed: 38, failed: 0, skipped: 0, total: 38 },
+      errorMessage: null,
+      guidance: null,
+      rerunNote: null,
+    };
+  }
+  if (outcome === 'still_open') {
+    return {
+      steps: [packageStep('build', 'done'), packageStep('test', 'failed', '2 test kaldı')],
+      rescanOutcome: 'still_open',
+      state: 'unverified',
+      buildOk: true,
+      testSummary: { passed: 36, failed: 2, skipped: 0, total: 38 },
+      errorMessage: PACKAGE_UPDATE_TEST_ERROR,
+      guidance: PACKAGE_UPDATE_TEST_GUIDANCE,
+      rerunNote: 'Düzeltme sonrası testler yine kaldı.',
+    };
+  }
+  return {
+    steps: [
+      packageStep('build', 'failed', 'Derleme çalıştırılamadı.'),
+      packageStep('test', 'skipped'),
+    ],
+    rescanOutcome: 'unverified',
+    state: 'unverified',
+    buildOk: null,
+    testSummary: null,
+    errorMessage: 'Derleme ve testler yeniden çalıştırılamadı (koşucu kapandı).',
+    guidance: PACKAGE_UPDATE_TEST_GUIDANCE,
+    rerunNote: 'Yeniden çalıştırma tamamlanamadı; düzeltme doğrulanmadı.',
+  };
 }
 
 class MockError extends Error {

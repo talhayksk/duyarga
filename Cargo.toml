@@ -12,6 +12,7 @@ members = [
   "crates/active",
   "crates/testkit",
   "crates/core",
+  "crates/packages",
   "crates/kbgen",
   "crates/app",
 ]

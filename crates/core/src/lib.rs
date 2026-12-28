@@ -12,6 +12,7 @@ pub mod fix_cmd;
 pub mod generate_cmd;
 pub mod kb_cmd;
 pub mod mapping;
+pub mod packages_cmd;
 pub mod report_cmd;
 pub mod scan_cmd;
 pub mod settings;
@@ -19,6 +20,7 @@ pub mod test_fix_cmd;
 pub mod tests_cmd;
 
 pub use engine::{AiRuntime, Engine, EngineConfig};
+pub use packages_cmd::PackageRuntime;
 pub use active_cmd::ActiveRuntime;
 pub use kb_cmd::AutoTickOutcome;
 pub use tests_cmd::TestRuntime;

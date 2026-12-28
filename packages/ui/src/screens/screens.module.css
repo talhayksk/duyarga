@@ -2367,3 +2367,302 @@
     height: auto;
   }
 }
+
+/* ---------- Round 10 (#18/#19/#20): package inventory, update, update fix ---------- */
+.pkgToolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.pkgList {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.pkgRow {
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--color-white);
+  padding: var(--space-2) var(--space-3);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.pkgRowHead {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.pkgNoSelect {
+  flex: 0 0 auto;
+  width: 24px;
+  height: 24px;
+  display: inline-block;
+}
+
+.pkgRowButton {
+  flex: 1 1 auto;
+  min-width: 0;
+  max-width: 100%;
+  min-height: var(--target-min);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1) var(--space-2);
+  background: transparent;
+  border: 0;
+  padding: var(--space-1) 0;
+  text-align: left;
+  font: inherit;
+  color: inherit;
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+
+.pkgRowButton:focus-visible {
+  outline: var(--focus-ring-width) solid var(--color-focus);
+  outline-offset: var(--focus-ring-offset);
+}
+
+.pkgName {
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.pkgVersion {
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  overflow-wrap: anywhere;
+}
+
+.pkgTag {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 var(--space-2);
+  border: 1px solid var(--color-ink);
+  border-radius: var(--radius-sm);
+  font-size: var(--text-xs);
+  font-weight: 600;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+
+.pkgMajor {
+  background: var(--color-amber-200);
+  border-color: var(--color-amber-700);
+  color: var(--color-ink);
+}
+
+.pkgVulnHigh {
+  background: var(--color-ink);
+  color: var(--color-paper);
+}
+
+.pkgSourceNote {
+  font-size: var(--text-xs);
+  color: var(--color-text-secondary);
+  overflow-wrap: anywhere;
+}
+
+.pkgDetail {
+  border-top: 1px solid var(--color-hairline);
+  padding-top: var(--space-2);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.pkgAdvisoryList {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.pkgAdvisory {
+  border: 1px dashed var(--color-border);
+  border-radius: var(--radius-sm);
+  padding: var(--space-2);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.pkgAdvisory p,
+.pkgDetail p {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.pkgMetaList {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  margin: 0;
+  min-width: 0;
+}
+
+.pkgMetaList > div {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1) var(--space-2);
+  min-width: 0;
+}
+
+.pkgMetaList dt {
+  font-size: var(--text-xs);
+  font-weight: 600;
+  color: var(--color-text-secondary);
+}
+
+.pkgMetaList dd {
+  margin: 0;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.pkgSdkDetails {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.pkgSdkDetails summary {
+  min-height: var(--target-min);
+  display: flex;
+  align-items: center;
+  cursor: pointer;
+  font-weight: 600;
+}
+
+.pkgApprovalList {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  min-width: 0;
+}
+
+.pkgApprovalRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1) var(--space-2);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.pkgApprovalRow .inlineCode {
+  overflow-wrap: anywhere;
+  max-width: 100%;
+}
+
+.pkgUnverifiedCard {
+  border-color: var(--color-ink);
+}
+
+.pkgStepList {
+  list-style: decimal;
+  padding-left: var(--space-5);
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.pkgStep {
+  padding-left: var(--space-1);
+}
+
+.pkgErrorDetails {
+  min-width: 0;
+}
+
+.pkgErrorDetails summary {
+  min-height: var(--target-min);
+  display: flex;
+  align-items: center;
+  cursor: pointer;
+  font-weight: 600;
+}
+
+.pkgErrorDetails pre {
+  max-width: 100%;
+  overflow-x: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 479px) {
+  .pkgToolbar {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .pkgToolbar > * {
+    flex: 0 0 auto;
+    width: 100%;
+    max-width: 100%;
+    min-width: 0;
+  }
+
+  .pkgRowHead {
+    flex-wrap: wrap;
+  }
+
+  .pkgRowButton {
+    flex: 0 0 auto;
+    width: 100%;
+    max-width: 100%;
+    min-width: 0;
+  }
+
+  .pkgList,
+  .pkgRow,
+  .pkgDetail,
+  .pkgSdkDetails,
+  .pkgErrorDetails {
+    width: 100%;
+    max-width: 100%;
+    min-width: 0;
+  }
+
+  .pkgName,
+  .pkgVersion,
+  .pkgTag,
+  .pkgSourceNote,
+  .pkgRowButton,
+  .pkgAdvisory,
+  .pkgMetaList dd,
+  .pkgApprovalRow,
+  .pkgStepList {
+    overflow-wrap: anywhere;
+    word-break: break-word;
+    max-width: 100%;
+  }
+
+  .pkgStepList {
+    padding-left: var(--space-4);
+  }
+}

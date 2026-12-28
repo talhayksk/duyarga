@@ -177,7 +177,7 @@ fn app_info_and_bootstrap_report_the_documented_initial_state() {
     let (engine, _sink, _dir) = open_engine("bootstrap");
     let info = ok(engine.call("app.info", json!({})));
     assert_eq!(info["contract_version"], 1);
-    assert_eq!(info["db_schema"], 10);
+    assert_eq!(info["db_schema"], 11);
     assert_eq!(info["app_version"], env!("CARGO_PKG_VERSION"));
     assert_eq!(info["platform"], std::env::consts::OS);
 
@@ -1360,6 +1360,40 @@ fn kb_status_and_offline_guarantee() {
         loopback_literal_files,
         vec!["crates/ai/src/local.rs"],
         "the loopback literal is allowed only in crates/ai/src/local.rs"
+    );
+
+    // #18 registry boundary: reqwest lives only in crates/packages/src/registry.rs;
+    // only the two allowlisted public registry hosts are reachable, with HTTPS
+    // GET and no auth headers / cookies / API keys.
+    for file in rs_files(&root.join("crates/packages/src")) {
+        let rel = file.strip_prefix(&root).unwrap().to_string_lossy().replace('\\', "/");
+        let text = fs::read_to_string(&file).unwrap();
+        if rel != "crates/packages/src/registry.rs" {
+            assert!(!text.contains("reqwest"), "{rel} must not reference reqwest");
+            assert!(!text.contains("api.nuget.org"), "{rel} must not name a registry host");
+            assert!(!text.contains("registry.npmjs.org"), "{rel} must not name a registry host");
+        }
+    }
+    let registry_src = fs::read_to_string(root.join("crates/packages/src/registry.rs")).unwrap();
+    assert!(registry_src.contains("api.nuget.org"));
+    assert!(registry_src.contains("registry.npmjs.org"));
+    for forbidden in ["Authorization", "Bearer", "x-api-key", "basic_auth", "cookie(", "COOKIE", ".post(", "reqwest::Method::POST"] {
+        assert!(
+            !registry_src.contains(forbidden),
+            "registry client must not send credentials or use POST ({forbidden})"
+        );
+    }
+    assert!(registry_src.contains("redirect(reqwest::redirect::Policy::none())"));
+    let registry_mod = include_str!("../../packages/src/registry.rs");
+    let hosts_line = registry_mod
+        .lines()
+        .find(|l| l.contains("pub const REGISTRY_HOSTS"))
+        .expect("REGISTRY_HOSTS declared");
+    assert!(hosts_line.contains("NUGET_REGISTRY_HOST") && hosts_line.contains("NPM_REGISTRY_HOST"), "{hosts_line}");
+    assert_eq!(
+        duyarga_packages::registry::REGISTRY_HOSTS,
+        &["api.nuget.org", "registry.npmjs.org"],
+        "only the two public registry hosts are allowlisted"
     );
 
     // No shell/fs/http plugin permissions are granted in the Tauri capability file.

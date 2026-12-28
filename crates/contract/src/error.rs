@@ -181,6 +181,16 @@ pub enum ErrorCode {
     TestScreenshotNotFound,
     /// The screenshot file exceeds the 5 MiB read limit.
     TestScreenshotTooLarge,
+    /// No package inventory with the given id exists (#18).
+    InventoryNotFound,
+    /// No package update with the given id exists (#19).
+    UpdateNotFound,
+    /// The action is not valid for the update's current state (#19).
+    UpdateInvalidState,
+    /// Revert is refused because a workspace file changed after the update (#19).
+    UpdateRevertConflict,
+    /// The AI update-fix analysis needs a verified-failed (`unverified`) update (#20).
+    UpdateFixNotApplicable,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
@@ -324,6 +334,11 @@ impl ErrorCode {
             PlaywrightUnavailable => "PLAYWRIGHT_UNAVAILABLE",
             TestScreenshotNotFound => "TEST_SCREENSHOT_NOT_FOUND",
             TestScreenshotTooLarge => "TEST_SCREENSHOT_TOO_LARGE",
+            InventoryNotFound => "INVENTORY_NOT_FOUND",
+            UpdateNotFound => "UPDATE_NOT_FOUND",
+            UpdateInvalidState => "UPDATE_INVALID_STATE",
+            UpdateRevertConflict => "UPDATE_REVERT_CONFLICT",
+            UpdateFixNotApplicable => "UPDATE_FIX_NOT_APPLICABLE",
         }
     }
 }

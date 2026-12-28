@@ -320,6 +320,7 @@ pub(crate) fn finish_test_fix_ai_call(
                     session_id: &session_id,
                     finding_id: None,
                     test_result_id: Some(&result.id),
+                    update_id: None,
                     origin: "ai_test_fix",
                     ai_call_id: Some(&call.id),
                     state: "proposed",

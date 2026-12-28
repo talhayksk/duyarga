@@ -121,6 +121,87 @@ import {
 } from '../generated';
 export type * from '../generated';
 export type { DiffLineKind, FixState, RescanOutcome } from './round3Contract';
+
+/*
+ * Round 10 (#18/#19/#20) packages module wire types.
+ *
+ * The ts-rs files exist in `src/generated/` (BE-owned) but the generated barrel
+ * `src/generated/index.ts` does not re-export them yet, so they are imported
+ * from their individual generated files here. Once the barrel exports them
+ * these lines collapse into the `export type * from '../generated'` above.
+ */
+import type { PackageInventory } from '../generated/PackageInventory';
+import type { InventoryItem as PackageInventoryItem } from '../generated/InventoryItem';
+import type { PackageAdvisory } from '../generated/PackageAdvisory';
+import type { PackageDotnetSdk } from '../generated/PackageDotnetSdk';
+import type { PackageTfms } from '../generated/PackageTfms';
+import type { PackageInventorySummary } from '../generated/PackageInventorySummary';
+import type { SdkGuidance } from '../generated/SdkGuidance';
+import type { InventoryRefreshResult } from '../generated/InventoryRefreshResult';
+import type { InventoryLatestResult } from '../generated/InventoryLatestResult';
+import type { InventoryGetResult } from '../generated/InventoryGetResult';
+import type { PackagesInventoryRefreshParams } from '../generated/PackagesInventoryRefreshParams';
+import type { PackagesInventoryLatestParams } from '../generated/PackagesInventoryLatestParams';
+import type { PackagesInventoryGetParams } from '../generated/PackagesInventoryGetParams';
+import type { PackageUpdate } from '../generated/PackageUpdate';
+import type { PackageUpdateApprovalPayload } from '../generated/PackageUpdateApprovalPayload';
+import type { PackageUpdateFile } from '../generated/PackageUpdateFile';
+import type { PackageUpdatePlanFile } from '../generated/PackageUpdatePlanFile';
+import type { PackageUpdatePlanItem } from '../generated/PackageUpdatePlanItem';
+import type { PackageUpdateItem } from '../generated/PackageUpdateItem';
+import type { PackageUpdateStep } from '../generated/PackageUpdateStep';
+import type { PackageUpdateTestSummary } from '../generated/PackageUpdateTestSummary';
+import type { PackageUpdatePrepareResult } from '../generated/PackageUpdatePrepareResult';
+import type { PackagesPrepareUpdateParams } from '../generated/PackagesPrepareUpdateParams';
+import type { PackageUpdateRequestItem } from '../generated/PackageUpdateRequestItem';
+import type { PackagesUpdateIdParams } from '../generated/PackagesUpdateIdParams';
+import type { PackagesFixPrepareAiParams } from '../generated/PackagesFixPrepareAiParams';
+import type { UpdateFixPrepareAiResult } from '../generated/UpdateFixPrepareAiResult';
+import type { PackagesUpdatedEvent } from '../generated/PackagesUpdatedEvent';
+import type { PackagesProgressEvent } from '../generated/PackagesProgressEvent';
+
+export type {
+  PackageInventory,
+  PackageInventoryItem,
+  PackageAdvisory,
+  PackageDotnetSdk,
+  PackageTfms,
+  PackageInventorySummary,
+  SdkGuidance,
+  InventoryRefreshResult,
+  InventoryLatestResult,
+  InventoryGetResult,
+  PackagesInventoryRefreshParams,
+  PackagesInventoryLatestParams,
+  PackagesInventoryGetParams,
+  PackageUpdate,
+  PackageUpdateApprovalPayload,
+  PackageUpdateFile,
+  PackageUpdatePlanFile,
+  PackageUpdatePlanItem,
+  PackageUpdateItem,
+  PackageUpdateStep,
+  PackageUpdateTestSummary,
+  PackageUpdatePrepareResult,
+  PackagesPrepareUpdateParams,
+  PackageUpdateRequestItem,
+  PackagesUpdateIdParams,
+  PackagesFixPrepareAiParams,
+  UpdateFixPrepareAiResult,
+  PackagesUpdatedEvent,
+  PackagesProgressEvent,
+};
+
+/** Packages module event names (BE `crates/contract/src/event.rs` constants). */
+export const PACKAGES_UPDATED_EVENT = 'evt.packages.updated';
+export const PACKAGES_PROGRESS_EVENT = 'evt.packages.progress';
+
+/** UI-side narrowed string-literal aliases over the generated `string` fields. */
+export type PackageEcosystem = 'nuget' | 'npm';
+export type PackageUpdateType = 'none' | 'patch' | 'minor' | 'major' | 'unknown';
+export type PackageKnowledge = 'known' | 'partial' | 'unknown';
+export type PackageSeverity = 'critical' | 'high' | 'medium' | 'low' | 'info' | 'unknown';
+export type PackageUpdateStepStatus = 'pending' | 'running' | 'done' | 'failed' | 'skipped';
 export {
   ACTIVE_STATEMENT_VERSION,
   CONTRACT_VERSION,
@@ -255,5 +336,21 @@ export interface MethodMap {
   };
   'tests.generate.get': { params: TestsGenerateGetParams; result: GeneratedTest };
   'tests.fix.prepareAi': { params: TestsFixPrepareAiParams; result: TestFixPrepareAiResult };
+  'packages.inventory.refresh': {
+    params: PackagesInventoryRefreshParams;
+    result: InventoryRefreshResult;
+  };
+  'packages.inventory.latest': {
+    params: PackagesInventoryLatestParams;
+    result: InventoryLatestResult;
+  };
+  'packages.inventory.get': { params: PackagesInventoryGetParams; result: InventoryGetResult };
+  'packages.prepareUpdate': { params: PackagesPrepareUpdateParams; result: PackageUpdatePrepareResult };
+  'packages.update.get': { params: PackagesUpdateIdParams; result: PackageUpdate };
+  'packages.update.revert': { params: PackagesUpdateIdParams; result: PackageUpdate };
+  'packages.fix.prepareAi': {
+    params: PackagesFixPrepareAiParams;
+    result: UpdateFixPrepareAiResult;
+  };
   'runtime.stopAll': { params: NoParams; result: RuntimeStopAllResult };
 }

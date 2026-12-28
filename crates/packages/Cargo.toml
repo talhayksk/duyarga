@@ -1,0 +1,19 @@
+[package]
+name = "duyarga-packages"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+duyarga-contract = { path = "../contract" }
+duyarga-knowledge = { path = "../knowledge" }
+duyarga-wsops = { path = "../wsops" }
+serde = { workspace = true }
+serde_json = { workspace = true }
+regex = { workspace = true }
+sha2 = { workspace = true }
+# Registry latest-version lookup only (crates/packages/src/registry.rs):
+# HTTPS GET to `api.nuget.org` / `registry.npmjs.org`, package name only,
+# redirects off, no auth headers. No other crate besides knowledge/ai/active/
+# packages uses reqwest.
+reqwest = { workspace = true }

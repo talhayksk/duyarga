@@ -116,6 +116,42 @@ import {
   type TestResultView,
   type TestRunView,
 } from '../domain/tests';
+import type {
+  PackageAdvisory,
+  PackageEcosystem,
+  PackageInventoryItem,
+  PackageKnowledge,
+  PackageSeverity,
+  PackageUpdateItem,
+  PackageUpdateStep,
+  PackageUpdateStepStatus,
+  PackageUpdateTestSummary,
+  PackageUpdateType,
+} from './contract';
+import {
+  PKG_FIX_GUARD_BLOCKED,
+  PKG_UNKNOWN,
+  formatEpss,
+  formatKev,
+  packageChangeTypeLabel,
+  packageKnowledgeLabel,
+  packageSeverityLabel,
+  packageSourceLabel,
+  packageStepLabel,
+  packageStepStatusLabel,
+  severityRank,
+  shortHash,
+  updateTypeLabel,
+  type PackageAdvisoryView,
+  type PackageInventoryView,
+  type PackageItemView,
+  type PackageSdkGuidanceView,
+  type PackageUpdateFileView,
+  type PackageUpdateItemView,
+  type PackageUpdatePayloadView,
+  type PackageUpdateStepView,
+  type PackageUpdateView,
+} from '../domain/packages';
 
 /* ------------------------------------------------------------------ */
 /* Errors                                                              */
@@ -1602,6 +1638,8 @@ export interface FixProposalView {
   origin: string | null;
   /** Typed instruction of the "Kendi önerimi uygula" flow (#09), null otherwise. */
   ownProposalText: string | null;
+  /** `updates.id` of an `ai_update_fix` proposal (#20); null for other fixes. */
+  updateId?: string | null;
   state: FixState;
   summary: string | null;
   /** Root-cause paragraph of a failed-test fix (#16); null for finding fixes. */
@@ -1801,6 +1839,7 @@ export function toFixProposalView(raw: unknown): FixProposalView | null {
     origin: readString(src.origin),
     ownProposalText:
       readString(src.own_proposal_text) ?? readString(src.ownProposalText) ?? null,
+    updateId: readString(src.update_id) ?? readString(src.updateId) ?? null,
     state: normalizeFixState(readString(src.state)),
     summary: readString(src.summary),
     rootCause: readString(src.root_cause) ?? readString(src.rootCause) ?? null,
@@ -1895,6 +1934,8 @@ export interface ApprovalDecisionView {
   /** Additive (#14/#16): generated test row / started test run id. */
   generatedTestId: string | null;
   testRunId: string | null;
+  /** Additive (#19): package update row started by a `package_update` approval. */
+  updateId: string | null;
 }
 
 /** `approvals.decide` result (BE `{approval: Approval}`; `approval.result` is parsed JSON). */
@@ -1935,7 +1976,21 @@ export function toApprovalDecisionView(raw: unknown): ApprovalDecisionView | nul
       readString(approval.test_run_id) ??
       readString(resultRaw.test_run_id) ??
       readString(resultRaw.rerun_run_id),
+    updateId:
+      readString(outer.update_id) ??
+      readString(approval.update_id) ??
+      readString(resultRaw.update_id) ??
+      (approval.kind === 'package_update' ? readString(approval.subject_id) : null),
   };
+}
+
+/** `approvals.decide` result of a `package_update` approval → the created/updated `update_id`. */
+export function readUpdateIdFromDecision(result: unknown): string | null {
+  if (typeof result !== 'object' || result === null) return null;
+  const r = result as Record<string, unknown>;
+  const direct = readString(r.update_id) ?? readString(r.updateId);
+  if (direct !== null && direct !== '') return direct;
+  return toApprovalDecisionView(result)?.updateId ?? null;
 }
 
 /** Merge the fix proposal with the approval payload (prefer the approved payload content). */
@@ -3022,3 +3077,487 @@ export function testFixErrorMessage(error: unknown): string {
   }
   return userMessageForError(like);
 }
+
+/* ------------------------------------------------------------------ */
+/* Round 10 (#18/#19/#20): package inventory, update, post-update fix  */
+/* ------------------------------------------------------------------ */
+
+const PACKAGE_SEVERITIES: readonly PackageSeverity[] = [
+  'critical',
+  'high',
+  'medium',
+  'low',
+  'info',
+  'unknown',
+];
+const PACKAGE_UPDATE_TYPES: readonly PackageUpdateType[] = ['none', 'patch', 'minor', 'major', 'unknown'];
+const PACKAGE_KNOWLEDGE_VALUES: readonly PackageKnowledge[] = ['known', 'partial', 'unknown'];
+const UPDATE_STEP_STATUSES: readonly PackageUpdateStepStatus[] = [
+  'pending',
+  'running',
+  'done',
+  'failed',
+  'skipped',
+];
+
+function readPackageSeverity(value: unknown): PackageSeverity {
+  return typeof value === 'string' && (PACKAGE_SEVERITIES as readonly string[]).includes(value)
+    ? (value as PackageSeverity)
+    : 'unknown';
+}
+
+function readPackageUpdateType(value: unknown): PackageUpdateType {
+  return typeof value === 'string' && (PACKAGE_UPDATE_TYPES as readonly string[]).includes(value)
+    ? (value as PackageUpdateType)
+    : 'unknown';
+}
+
+function readPackageKnowledge(value: unknown): PackageKnowledge {
+  return typeof value === 'string' && (PACKAGE_KNOWLEDGE_VALUES as readonly string[]).includes(value)
+    ? (value as PackageKnowledge)
+    : 'unknown';
+}
+
+function readPackageEcosystem(value: unknown): PackageEcosystem {
+  return value === 'npm' ? 'npm' : 'nuget';
+}
+
+function readStepStatus(value: unknown): PackageUpdateStepStatus {
+  return typeof value === 'string' && (UPDATE_STEP_STATUSES as readonly string[]).includes(value)
+    ? (value as PackageUpdateStepStatus)
+    : 'pending';
+}
+
+/**
+ * Row-level exploit tags: "KEV" / "EPSS %0,4" when known, otherwise the honest
+ * "KEV: bilinmiyor" / "EPSS: bilinmiyor" (never guessed).
+ */
+function advisoryExploitTags(advisories: readonly PackageAdvisoryView[]): string[] {
+  if (advisories.length === 0) return [];
+  const tags: string[] = [];
+  if (advisories.some((a) => a.kev === true)) tags.push('KEV');
+  else if (advisories.some((a) => a.kev === false)) tags.push('KEV: hayır');
+  else tags.push('KEV: bilinmiyor');
+  const epss = advisories.find((a) => a.epssScore !== null)?.epssScore ?? null;
+  tags.push(epss !== null ? formatEpss(epss) : 'EPSS: bilinmiyor');
+  return tags;
+}
+
+export function toPackageAdvisoryView(raw: unknown): PackageAdvisoryView | null {
+  if (typeof raw !== 'object' || raw === null) return null;
+  const r = raw as Partial<PackageAdvisory> & Record<string, unknown>;
+  const osvId = readString(r.osv_id) ?? readString(r.osvId);
+  if (osvId === null) return null;
+  const severity = readPackageSeverity(r.severity);
+  const knowledge = readPackageKnowledge(r.knowledge);
+  const kev = readBool(r.kev);
+  const cvssScore = readNumber(r.cvss_score);
+  const epssScore = readNumber(r.epss_score);
+  const cveIds = readStringArray(r.cve_ids);
+  const aliases = readStringArray(r.aliases);
+  const severityLabel = packageSeverityLabel(severity);
+  const idLabel = cveIds[0] ?? osvId;
+  return {
+    osvId,
+    aliases,
+    cveIds,
+    summary: readString(r.summary),
+    severity,
+    severityLabel,
+    cvssScore,
+    cvssVector: readString(r.cvss_vector),
+    kev,
+    kevDueDate: readString(r.kev_due_date),
+    epssScore,
+    epssPercentile: readNumber(r.epss_percentile),
+    fixedVersions: readStringArray(r.fixed_versions),
+    kbSnapshotVersion: readString(r.kb_snapshot_version) ?? '',
+    knowledge,
+    titleLine: `${idLabel} · ${severityLabel}`,
+    kevLabel: formatKev(kev),
+    epssLabel: formatEpss(epssScore),
+    knowledgeLabel: packageKnowledgeLabel(knowledge),
+  };
+}
+
+function toPackageItemView(raw: unknown): PackageItemView | null {
+  if (typeof raw !== 'object' || raw === null) return null;
+  const r = raw as Partial<PackageInventoryItem> & Record<string, unknown>;
+  const id = readString(r.id);
+  const name = readString(r.name);
+  if (id === null || name === null) return null;
+  const advisories = (Array.isArray(r.advisories) ? r.advisories : [])
+    .map((item) => toPackageAdvisoryView(item))
+    .filter((item): item is PackageAdvisoryView => item !== null);
+  const installedVersion = readString(r.installed_version);
+  const proposedVersion = readString(r.proposed_version);
+  const updateType = readPackageUpdateType(r.update_type);
+  const knowledge = readPackageKnowledge(r.knowledge);
+  const latestSource = readString(r.latest_source) ?? 'unknown';
+  const advisoryCount = readNumber(r.advisory_count) ?? advisories.length;
+  const isOutdated = readBool(r.is_outdated) ?? false;
+  const sortedBySeverity = [...advisories].sort(
+    (a, b) => severityRank(b.severity) - severityRank(a.severity),
+  );
+  const advisoryLevel: PackageSeverity = sortedBySeverity[0]?.severity ?? 'unknown';
+  let advisoryBadge: string;
+  if (advisoryCount > 0 || advisories.length > 0) {
+    advisoryBadge = `${Math.max(advisoryCount, advisories.length)} açık · ${packageSeverityLabel(advisoryLevel)}`;
+  } else if (knowledge === 'unknown') {
+    advisoryBadge = PKG_UNKNOWN;
+  } else if (knowledge === 'partial') {
+    advisoryBadge = `açık yok (${packageKnowledgeLabel(knowledge)} bilgi)`;
+  } else {
+    advisoryBadge = 'açık yok';
+  }
+  const exploitTags = advisoryExploitTags(advisories);
+  const selectable =
+    proposedVersion !== null &&
+    proposedVersion !== installedVersion &&
+    updateType !== 'none';
+  const typeLabel = updateTypeLabel(updateType);
+  const sourceLabel = packageSourceLabel(latestSource);
+  let sourceNote: string | null = null;
+  if (latestSource === 'kb') sourceNote = 'öneri bilgi tabanından (çevrimdışı)';
+  else if (latestSource === 'unknown') {
+    sourceNote = proposedVersion
+      ? 'öneri bilgi tabanından (çevrimdışı)'
+      : 'çevrimdışı: öneri için kayıt defteri yok; bilgi tabanı kullanılıyor';
+  }
+  const rowSummaryParts = [
+    `${name} ${installedVersion ?? '—'} → ${selectable ? (proposedVersion as string) : 'öneri yok'} (${typeLabel})`,
+    advisoryBadge,
+    ...exploitTags,
+  ];
+  return {
+    id,
+    ecosystem: readPackageEcosystem(r.ecosystem),
+    name,
+    installedVersion,
+    requestedRange: readString(r.requested_range),
+    isDirect: readBool(r.is_direct) ?? true,
+    isDev: readBool(r.is_dev) ?? false,
+    latestVersion: readString(r.latest_version),
+    latestSource,
+    proposedVersion,
+    updateType,
+    isOutdated,
+    advisoryCount,
+    sourceFile: readString(r.source_file),
+    dependencyKind: readString(r.dependency_kind),
+    knowledge,
+    advisories,
+    selectable,
+    advisoryBadge,
+    advisoryLevel,
+    exploitTags,
+    updateTypeLabel: typeLabel,
+    sourceLabel,
+    sourceNote,
+    rowSummary: rowSummaryParts.join(' · '),
+  };
+}
+
+/** `packages.inventory.latest` / `refresh` / `get` result (`{inventory}`) → E-26 view model. */
+export function toPackageInventoryView(raw: unknown): PackageInventoryView | null {
+  if (typeof raw !== 'object' || raw === null) return null;
+  const outer = raw as Record<string, unknown>;
+  const r =
+    typeof outer.inventory === 'object' && outer.inventory !== null
+      ? (outer.inventory as Record<string, unknown>)
+      : outer;
+  const id = readString(r.id);
+  if (id === null) return null;
+  const items = (Array.isArray(r.items) ? r.items : [])
+    .map((item) => toPackageItemView(item))
+    .filter((item): item is PackageItemView => item !== null);
+  // BE `dotnet_tfm` is one entry per .csproj: `{project, tfms[]}`.
+  const projects = (Array.isArray(r.dotnet_tfm) ? r.dotnet_tfm : [])
+    .map((raw) => {
+      if (typeof raw !== 'object' || raw === null) return null;
+      const t = raw as Record<string, unknown>;
+      return { project: readString(t.project) ?? '', tfms: readStringArray(t.tfms) };
+    })
+    .filter((entry): entry is { project: string; tfms: string[] } => entry !== null);
+  const tfmList = [...new Set(projects.flatMap((entry) => entry.tfms))];
+  const dotnetTfm =
+    tfmList.length > 0
+      ? tfmList.join(', ')
+      : typeof r.dotnet_tfm === 'string'
+        ? readString(r.dotnet_tfm)
+        : null;
+  const sdkRaw =
+    typeof r.dotnet_sdk === 'object' && r.dotnet_sdk !== null
+      ? (r.dotnet_sdk as Record<string, unknown>)
+      : null;
+  const guidanceRaw =
+    typeof r.sdk_guidance === 'object' && r.sdk_guidance !== null
+      ? (r.sdk_guidance as Record<string, unknown>)
+      : null;
+  const sdkGuidance: PackageSdkGuidanceView | null = guidanceRaw
+    ? {
+        status: readString(guidanceRaw.status) ?? 'ok',
+        message: readString(guidanceRaw.message) ?? '',
+        guidance: readString(guidanceRaw.guidance),
+      }
+    : null;
+  const summaryRaw =
+    typeof r.summary === 'object' && r.summary !== null
+      ? (r.summary as Record<string, unknown>)
+      : null;
+  const computedVuln = items.filter((i) => i.advisoryCount > 0 || i.advisories.length > 0).length;
+  const computedOutdated = items.filter((i) => i.selectable).length;
+  return {
+    id,
+    sessionId: readString(r.session_id) ?? '',
+    state: readString(r.state) ?? 'complete',
+    dotnetTfm,
+    dotnetSdk: sdkRaw
+      ? {
+          globalJsonPin: readString(sdkRaw.global_json_pin),
+          installedSdks: readStringArray(sdkRaw.installed_sdks),
+          installedRuntimes: readStringArray(sdkRaw.installed_runtimes),
+        }
+      : null,
+    sdkGuidance,
+    angularVersion: readString(r.angular_version),
+    lockfiles: readStringArray(r.lockfiles),
+    summary: {
+      totalItems: readNumber(summaryRaw?.total_items) ?? items.length,
+      vulnItems: readNumber(summaryRaw?.vuln_items) ?? computedVuln,
+      outdatedItems: readNumber(summaryRaw?.outdated_items) ?? computedOutdated,
+    },
+    createdAt: readString(r.created_at) ?? '',
+    items,
+  };
+}
+
+function toPackageUpdateItemView(raw: unknown): PackageUpdateItemView | null {
+  if (typeof raw !== 'object' || raw === null) return null;
+  const r = raw as Partial<PackageUpdateItem> & Record<string, unknown>;
+  const name = readString(r.package);
+  const toVersion = readString(r.to_version);
+  if (name === null || toVersion === null) return null;
+  const updateType = readPackageUpdateType(r.update_type);
+  return {
+    package: name,
+    ecosystem: readPackageEcosystem(r.ecosystem),
+    fromVersion: readString(r.from_version),
+    toVersion,
+    updateType,
+    updateTypeLabel: updateTypeLabel(updateType),
+  };
+}
+
+function toPackageUpdateFileView(raw: unknown): PackageUpdateFileView | null {
+  if (typeof raw !== 'object' || raw === null) return null;
+  const r = raw as Record<string, unknown>;
+  const path = readString(r.path);
+  if (path === null) return null;
+  const changeType = readString(r.change_type);
+  return {
+    path,
+    changeType,
+    changeLabel: packageChangeTypeLabel(changeType),
+    beforeShaShort: shortHash(readString(r.before_sha256)),
+    afterShaShort: shortHash(readString(r.after_sha256)),
+  };
+}
+
+function toPackageUpdateStepView(raw: unknown): PackageUpdateStepView | null {
+  if (typeof raw !== 'object' || raw === null) return null;
+  const r = raw as Partial<PackageUpdateStep> & Record<string, unknown>;
+  const step = readString(r.step);
+  if (step === null) return null;
+  const status = readStepStatus(r.status);
+  return {
+    step,
+    label: packageStepLabel(step),
+    status,
+    statusLabel: packageStepStatusLabel(status),
+    message: readString(r.message),
+  };
+}
+
+function toPackageTestSummary(raw: unknown): PackageUpdateTestSummary | null {
+  if (typeof raw !== 'object' || raw === null) return null;
+  const r = raw as Record<string, unknown>;
+  const passed = readNumber(r.passed) ?? 0;
+  const failed = readNumber(r.failed) ?? 0;
+  const skipped = readNumber(r.skipped) ?? 0;
+  const total = readNumber(r.total) ?? passed + failed + skipped;
+  return { passed, failed, skipped, total };
+}
+
+/** Normalises `PackageUpdate.diff` (unified diff string / string lines / file objects) to B-02 files. */
+function toPackageDiffFiles(rawDiff: unknown, rawFiles: unknown): FixFileView[] {
+  const filesFallback = Array.isArray(rawFiles)
+    ? rawFiles
+        .map((file) => (typeof file === 'object' && file !== null ? readString((file as Record<string, unknown>).path) : null))
+        .filter((path): path is string => path !== null)
+    : [];
+  const fallbackPath = filesFallback.length > 0 ? filesFallback.join(', ') : 'Bağımlılık dosyaları';
+  const list: FixFileView[] = [];
+  const pushFile = (value: unknown, path: string): void => {
+    const view = toFixFileView(value, path);
+    if (view) list.push(view);
+  };
+  if (typeof rawDiff === 'string') {
+    if (rawDiff.trim() !== '') {
+      // Split per-file unified diff sections (`--- a/...`) and drop the
+      // `---`/`+++`/`@@` header lines so only content lines reach the B-02 viewer.
+      const sections = rawDiff.split(/\r?\n(?=--- )/).filter((part) => part.trim() !== '');
+      for (const section of sections) {
+        const header = /^--- (?:a\/)?(.+)$/m.exec(section);
+        const path = header?.[1]?.trim() || fallbackPath;
+        const body = section
+          .split(/\r?\n/)
+          .filter(
+            (line) => !line.startsWith('--- ') && !line.startsWith('+++ ') && !line.startsWith('@@'),
+          )
+          .join('\n');
+        pushFile({ path, change_type: 'modify', diff: body }, path);
+      }
+    }
+  } else if (Array.isArray(rawDiff)) {
+    const stringLines = rawDiff.filter((line): line is string => typeof line === 'string');
+    const objects = rawDiff.filter(
+      (line): line is Record<string, unknown> => typeof line === 'object' && line !== null,
+    );
+    if (objects.length > 0) {
+      for (const obj of objects) {
+        const path = readString(obj.path) ?? fallbackPath;
+        pushFile(obj, path);
+      }
+    } else if (stringLines.length > 0) {
+      pushFile({ path: fallbackPath, change_type: 'modify', diff: stringLines }, fallbackPath);
+    }
+  } else if (typeof rawDiff === 'object' && rawDiff !== null) {
+    const d = rawDiff as Record<string, unknown>;
+    if (Array.isArray(d.files)) {
+      for (const file of d.files) {
+        const path =
+          typeof file === 'object' && file !== null
+            ? (readString((file as Record<string, unknown>).path) ?? fallbackPath)
+            : fallbackPath;
+        pushFile(file, path);
+      }
+    } else {
+      const path = readString(d.path) ?? fallbackPath;
+      pushFile(d, path);
+    }
+  }
+  return list;
+}
+
+/** `packages.update.get` / `revert` (`PackageUpdate`) → E-28 view model. */
+export function toPackageUpdateView(raw: unknown): PackageUpdateView | null {
+  if (typeof raw !== 'object' || raw === null) return null;
+  const outer = raw as Record<string, unknown>;
+  const r =
+    typeof outer.update === 'object' && outer.update !== null
+      ? (outer.update as Record<string, unknown>)
+      : outer;
+  const id = readString(r.id);
+  if (id === null) return null;
+  const items = (Array.isArray(r.items) ? r.items : [])
+    .map((item) => toPackageUpdateItemView(item))
+    .filter((item): item is PackageUpdateItemView => item !== null);
+  const files = (Array.isArray(r.files) ? r.files : [])
+    .map((file) => toPackageUpdateFileView(file))
+    .filter((file): file is PackageUpdateFileView => file !== null);
+  const steps = (Array.isArray(r.steps) ? r.steps : [])
+    .map((step) => toPackageUpdateStepView(step))
+    .filter((step): step is PackageUpdateStepView => step !== null);
+  return {
+    id,
+    inventoryId: readString(r.inventory_id) ?? '',
+    state: readString(r.state) ?? 'proposed',
+    hasMajor: readBool(r.has_major) ?? items.some((item) => item.updateType === 'major'),
+    items,
+    files,
+    steps,
+    diffFiles: toPackageDiffFiles(r.diff, r.files),
+    buildOk: readBool(r.build_ok),
+    testSummary: toPackageTestSummary(r.test_summary),
+    errorMessage: readString(r.error_message),
+    guidance: readString(r.guidance),
+    fixId: readString(r.fix_id),
+    createdAt: readString(r.created_at) ?? '',
+    startedAt: readString(r.started_at),
+    finishedAt: readString(r.finished_at),
+    revertedAt: readString(r.reverted_at),
+  };
+}
+
+/** `packages.prepareUpdate` (`{approval_id, payload}`) → E-27 view model. */
+export function toPackageUpdatePayloadView(raw: unknown): PackageUpdatePayloadView | null {
+  if (typeof raw !== 'object' || raw === null) return null;
+  const outer = raw as Record<string, unknown>;
+  const p =
+    typeof outer.payload === 'object' && outer.payload !== null
+      ? (outer.payload as Record<string, unknown>)
+      : outer;
+  const updateId = readString(p.update_id);
+  if (updateId === null) return null;
+  const items = (Array.isArray(p.items) ? p.items : [])
+    .map((raw) => {
+      if (typeof raw !== 'object' || raw === null) return null;
+      const item = raw as Record<string, unknown>;
+      const name = readString(item.package);
+      const toVersion = readString(item.to_version);
+      if (name === null || toVersion === null) return null;
+      const updateType = readPackageUpdateType(item.update_type);
+      return {
+        package: name,
+        ecosystem: readPackageEcosystem(item.ecosystem),
+        fromVersion: readString(item.from_version),
+        toVersion,
+        updateType,
+        updateTypeLabel: updateTypeLabel(updateType),
+      };
+    })
+    .filter((item): item is PackageUpdateItemView => item !== null);
+  const files = (Array.isArray(p.files) ? p.files : [])
+    .map((file) => toPackageUpdateFileView(file))
+    .filter((file): file is PackageUpdateFileView => file !== null);
+  const steps = readStringArray(p.steps).map((step) => packageStepLabel(step));
+  return {
+    updateId,
+    inventoryId: readString(p.inventory_id) ?? '',
+    items,
+    files,
+    hasMajor: readBool(p.has_major) ?? items.some((item) => item.updateType === 'major'),
+    steps,
+    reversibilityNote: readString(p.reversibility_note) ?? readString(p.reversibility),
+    statements: readStringArray(p.statements),
+  };
+}
+
+/** #20: context-aware error copy for the post-update AI fix flow. */
+export function packageFixErrorMessage(error: unknown): string {
+  const like = toErrorLike(error);
+  if (like.code === 'FIX_GUARD_BLOCKED' || like.code === 'GUARD_BLOCKED') {
+    return PKG_FIX_GUARD_BLOCKED;
+  }
+  if (like.code === 'UPDATE_FIX_BAD_RESPONSE' || like.code === 'FIX_BAD_RESPONSE') {
+    return 'AI yanıtı uygulanabilir bir düzeltme içermiyor; dosyalarda değişiklik yok. Yeniden deneyin.';
+  }
+  return userMessageForError(like);
+}
+
+/* Re-export view-model types consumed by the E-26...E-29 screens. */
+export type {
+  PackageAdvisoryView,
+  PackageInventoryView,
+  PackageItemView,
+  PackageSdkGuidanceView,
+  PackageUpdateFileView,
+  PackageUpdateItemView,
+  PackageUpdatePayloadView,
+  PackageUpdateStepView,
+  PackageUpdateView,
+  PackageResultKind,
+  PackageFilter,
+  PackageFixOutcome,
+} from '../domain/packages';

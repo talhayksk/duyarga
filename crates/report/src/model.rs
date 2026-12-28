@@ -15,7 +15,7 @@ use duyarga_store::repos::reports::SessionReportData;
 use duyarga_store::rows::{
     ActiveEvidenceViewRow, ActiveRunRow, AiCallRow, ApprovalRow, AuthorizationRow, DecisionRow,
     FindingRow, FixRow, GeneratedTestFileRecord, GeneratedTestRow, ScanRow, TestResultRow,
-    TestRunRow, UpdateRunRow,
+    TestRunRow, UpdateRow, UpdateRunRow,
 };
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -27,11 +27,11 @@ pub const SECTION_APPROVALS: &str = "approvals_changes";
 pub const SECTION_RESCANS: &str = "rescans";
 pub const SECTION_ACTIVE_TEST: &str = "active_test";
 pub const SECTION_TEST_RESULTS: &str = "test_results";
+pub const SECTION_PACKAGE_UPDATES: &str = "package_updates";
 
-/// Sections whose data sources arrive with later modules (#14/#17+); they are
+/// Sections whose data sources arrive with later modules (#21+); they are
 /// omitted until the session actually has such records.
 pub const FUTURE_SECTIONS: &[(&str, &str)] = &[
-    ("package_updates", "Paket güncellemeleri"),
     ("git_ci", "Git/CI eylemleri"),
     ("d_events", "D olay özeti"),
 ];
@@ -215,6 +215,7 @@ fn approval_kind_label(kind: &str) -> &str {
         "test_fix_apply" => "Test düzeltmesini uygula",
         "test_generate_write" | "test_write" => "Test dosyası yazma",
         "package_update" => "Paket güncellemesi",
+        "update_fix_apply" => "Güncelleme düzeltmesini uygula",
         "active_test_run" => "Aktif test çalıştırması",
         "commit" => "Commit",
         "push" => "Push",
@@ -234,7 +235,7 @@ fn ai_purpose_label(purpose: &str) -> &str {
         "test_generate" => "Test üretimi",
         "generate_tests" => "Test üretimi (.NET)",
         "test_fix" => "Test düzeltmesi",
-        "update_error_fix" => "Güncelleme hata düzeltmesi",
+        "update_fix" | "update_error_fix" => "Güncelleme hata düzeltmesi",
         other => other,
     }
 }
@@ -1684,6 +1685,283 @@ fn test_results_section(data: &SessionReportData) -> Option<ReportSection> {
     })
 }
 
+fn package_update_state_label(state: &str) -> &'static str {
+    match state {
+        "verified" => "doğrulandı",
+        "unverified" => "güncelleme doğrulanmadı",
+        "reverted" => "geri alındı",
+        "failed" => "başarısız",
+        "cancelled" => "iptal edildi",
+        "approved" | "running" | "applied" => "sürüyor",
+        _ => "önerildi",
+    }
+}
+
+fn update_type_label(kind: &str) -> &str {
+    match kind {
+        "patch" => "patch",
+        "minor" => "minor",
+        "major" => "major (kırılma riski)",
+        other => other,
+    }
+}
+
+fn update_fix_outcome_label(outcome: Option<&str>) -> &'static str {
+    match outcome {
+        Some("verified") => "düzeltildi ve doğrulandı",
+        Some("still_open") => "hâlâ başarısız",
+        Some("unverified") => "yeniden çalıştırılamadı",
+        _ => "—",
+    }
+}
+
+fn update_test_summary_text(update: &UpdateRow) -> String {
+    let Some(raw) = update.test_summary_json.as_deref() else {
+        return "—".to_string();
+    };
+    let Ok(value) = serde_json::from_str::<Value>(raw) else {
+        return "—".to_string();
+    };
+    let passed = value.get("passed").and_then(|v| v.as_u64()).unwrap_or(0);
+    let failed = value.get("failed").and_then(|v| v.as_u64()).unwrap_or(0);
+    let skipped = value.get("skipped").and_then(|v| v.as_u64()).unwrap_or(0);
+    let total = value.get("total").and_then(|v| v.as_u64()).unwrap_or(0);
+    let mut text = format!("{passed} geçti, {failed} kaldı, {skipped} atlandı (toplam {total})");
+    if skipped > 0 {
+        text.push_str("; atlanan testler geçti sayılmaz");
+    }
+    if total == 0 && update.state == "verified" {
+        text.push_str("; yalnız derleme");
+    }
+    text
+}
+
+fn package_updates_section(data: &SessionReportData) -> Option<ReportSection> {
+    let updates: Vec<&UpdateRow> = data
+        .updates
+        .iter()
+        .filter(|u| u.state != "proposed")
+        .collect();
+    let update_fixes: Vec<&FixRow> = data
+        .fixes
+        .iter()
+        .filter(|f| f.origin == "ai_update_fix")
+        .collect();
+    if updates.is_empty() && update_fixes.is_empty() {
+        return None;
+    }
+    let approvals_by_id: BTreeMap<&str, &ApprovalRow> =
+        data.approvals.iter().map(|a| (a.id.as_str(), a)).collect();
+    let mut items: Vec<ReportItem> = Vec::new();
+    let mut tables: Vec<ReportTable> = Vec::new();
+    let mut rows: Vec<Vec<String>> = Vec::new();
+
+    for update in &updates {
+        let state_text = package_update_state_label(&update.state);
+        let build_text = match update.build_ok {
+            Some(true) => "başarılı".to_string(),
+            Some(false) => "başarısız".to_string(),
+            None => "—".to_string(),
+        };
+        let test_text = update_test_summary_text(update);
+        let items_json: Vec<Value> = serde_json::from_str(&update.items_json).unwrap_or_default();
+        for item in &items_json {
+            rows.push(vec![
+                clean(item.get("package").and_then(|v| v.as_str()).unwrap_or("—")),
+                clean(item.get("from_version").and_then(|v| v.as_str()).unwrap_or("—")),
+                clean(item.get("to_version").and_then(|v| v.as_str()).unwrap_or("—")),
+                update_type_label(item.get("update_type").and_then(|v| v.as_str()).unwrap_or("—"))
+                    .to_string(),
+                build_text.clone(),
+                test_text.clone(),
+                state_text.to_string(),
+            ]);
+        }
+        let packages_text = items_json
+            .iter()
+            .map(|item| {
+                format!(
+                    "{} {} → {}",
+                    clean(item.get("package").and_then(|v| v.as_str()).unwrap_or("—")),
+                    clean(item.get("from_version").and_then(|v| v.as_str()).unwrap_or("—")),
+                    clean(item.get("to_version").and_then(|v| v.as_str()).unwrap_or("—"))
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(", ");
+        let approval_text = match &update.approval_id {
+            Some(id) => match approvals_by_id.get(id.as_str()) {
+                Some(a) => format!("{} ({})", approval_status_label(&a.status), clean(id)),
+                None => format!("— ({})", clean(id)),
+            },
+            None => "—".to_string(),
+        };
+        let mut fields = vec![
+            field("Paketler", if packages_text.is_empty() { "—".to_string() } else { packages_text }),
+            field("Durum", state_text),
+            field("Derleme", build_text),
+            field("Testler", test_text),
+            field("Onay", approval_text),
+            field("Geri dönüş noktası", opt_clean(update.snapshot_id.as_deref(), "—")),
+        ];
+        if let Some(err) = update.error_code.as_deref() {
+            fields.push(field("Hata kodu", clean(err)));
+        }
+        if let Some(msg) = update.error_message.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            fields.push(field("Hata", truncate_report_text(&clean(msg), 600)));
+        }
+        if let Some(guidance) = update.guidance.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            fields.push(field("Yönlendirme", clean(guidance)));
+        }
+        fields.extend([
+            field("Oluşturma", clean(&update.created_at)),
+            field("Başlangıç", opt_clean(update.started_at.as_deref(), "—")),
+            field("Bitiş", opt_clean(update.finished_at.as_deref(), "—")),
+            field("Geri alma", opt_clean(update.reverted_at.as_deref(), "—")),
+        ]);
+        let body = update
+            .diff
+            .as_deref()
+            .map(str::trim)
+            .filter(|d| !d.is_empty())
+            .map(|d| clean(d));
+        items.push(ReportItem {
+            title: format!("Paket güncellemesi {} — {}", clean(&update.id), state_text),
+            fields,
+            body,
+        });
+        if update.state == "reverted" {
+            items.push(ReportItem {
+                title: format!("Geri alma — paket güncellemesi {}", clean(&update.id)),
+                fields: vec![
+                    field("Güncelleme", clean(&update.id)),
+                    field("Geri alma zamanı", opt_clean(update.reverted_at.as_deref(), "—")),
+                    field(
+                        "Not",
+                        "Dosyalar güncelleme öncesi haline döndürüldü; güncellemeye bağlı uygulanmış düzeltmeler de geri alındı.",
+                    ),
+                ],
+                body: None,
+            });
+        }
+    }
+    if let Some(t) = table(
+        "Paket güncellemeleri",
+        &["Paket", "Eski sürüm", "Yeni sürüm", "Tür", "Derleme", "Testler", "Sonuç"],
+        rows,
+    ) {
+        tables.push(t);
+    }
+
+    for fix in &update_fixes {
+        let (summary, _own) = parse_fix_diff(&fix.diff_json);
+        let files = parse_fix_files(&fix.files_json);
+        let outcome_text = update_fix_outcome_label(fix.rescan_outcome.as_deref());
+        let approval_text = match &fix.approval_id {
+            Some(id) => match approvals_by_id.get(id.as_str()) {
+                Some(a) => format!("{} ({})", approval_status_label(&a.status), clean(id)),
+                None => format!("— ({})", clean(id)),
+            },
+            None => "—".to_string(),
+        };
+        let mut fields = vec![
+            field("Güncelleme", opt_clean(fix.update_id.as_deref(), "—")),
+            field("Kaynak", fix_origin_label(&fix.origin)),
+            field("Durum", fix_state_label(&fix.state)),
+            field("Sonuç", outcome_text),
+            field("Kök neden", opt_clean(fix.root_cause.as_deref(), "—")),
+            field("Özet", opt_clean(Some(summary.as_str()), "—")),
+            field("Dosyalar", test_fix_files_text(&fix.files_json)),
+            field("Guard", clean(&fix.guard_result)),
+            field(
+                "Test beklentisi değişikliği",
+                if fix.test_expectation_changed { "var" } else { "yok" },
+            ),
+        ];
+        if let Some(note) = fix.rerun_note.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            fields.push(field("Not", clean(note)));
+        }
+        fields.extend([
+            field("Onay", approval_text),
+            field("Geri dönüş noktası", opt_clean(fix.snapshot_id.as_deref(), "—")),
+            field("Oluşturma", clean(&fix.created_at)),
+            field("Uygulanma", opt_clean(fix.applied_at.as_deref(), "—")),
+            field("Geri alma", opt_clean(fix.reverted_at.as_deref(), "—")),
+        ]);
+        let body = if files.iter().any(|f| !f.diff.trim().is_empty()) {
+            Some(
+                files
+                    .iter()
+                    .filter(|f| !f.diff.trim().is_empty())
+                    .map(|f| format!("Dosya: {}\n{}", clean(&f.path), clean(f.diff.trim_end())))
+                    .collect::<Vec<_>>()
+                    .join("\n\n"),
+            )
+        } else {
+            None
+        };
+        items.push(ReportItem {
+            title: format!(
+                "Güncelleme düzeltmesi {} — {}",
+                clean(&fix.id),
+                outcome_text
+            ),
+            fields,
+            body,
+        });
+        // Test expectation change stays a separate report item (explicit user consent).
+        if fix.test_expectation_changed && (fix.state == "applied" || fix.state == "reverted") {
+            let expectation_files = test_fix_expectation_files(fix);
+            let files_label = if expectation_files.is_empty() {
+                "—".to_string()
+            } else {
+                expectation_files.join(", ")
+            };
+            items.push(ReportItem {
+                title: format!("Test beklentisi değişikliği: {}", files_label),
+                fields: vec![
+                    field("Kaynak", "AI güncelleme düzeltmesi"),
+                    field("Düzeltme", clean(&fix.id)),
+                    field("Güncelleme", opt_clean(fix.update_id.as_deref(), "—")),
+                    field("Dosyalar", files_label),
+                    field(
+                        "Durum",
+                        if fix.state == "reverted" {
+                            "kullanıcı onayıyla uygulandı (geri alındı)"
+                        } else {
+                            "kullanıcı onayıyla uygulandı"
+                        },
+                    ),
+                ],
+                body: None,
+            });
+        }
+        if fix.state == "reverted" {
+            items.push(ReportItem {
+                title: format!("Geri alma — güncelleme düzeltmesi {}", clean(&fix.id)),
+                fields: vec![
+                    field("Kaynak", "AI güncelleme düzeltmesi"),
+                    field("Düzeltme", clean(&fix.id)),
+                    field("Güncelleme", opt_clean(fix.update_id.as_deref(), "—")),
+                    field("Geri alma zamanı", opt_clean(fix.reverted_at.as_deref(), "—")),
+                    field(
+                        "Not",
+                        "Yalnız düzeltme geri alındı; dosyalar güncelleme sonrası haline döndü, paket güncellemesi korunur (doğrulanmadı olarak kalır).",
+                    ),
+                ],
+                body: None,
+            });
+        }
+    }
+
+    Some(ReportSection {
+        key: SECTION_PACKAGE_UPDATES.to_string(),
+        title: "Paket güncellemeleri".to_string(),
+        items,
+        tables,
+    })
+}
+
 /// Builds the single report content model for one session.
 pub fn build_content(
     data: &SessionReportData,
@@ -1697,13 +1975,14 @@ pub fn build_content(
     sections.push(summary_section(data, generated_at, &counts));
     included.push(SECTION_SUMMARY.to_string());
 
-    let candidates: [(&str, Option<ReportSection>); 6] = [
+    let candidates: [(&str, Option<ReportSection>); 7] = [
         (SECTION_KB_VERSIONS, kb_versions_section(data)),
         (SECTION_FINDINGS, findings_section(data)),
         (SECTION_APPROVALS, approvals_section(data)),
         (SECTION_RESCANS, rescans_section(data)),
         (SECTION_ACTIVE_TEST, active_test_section(data)),
         (SECTION_TEST_RESULTS, test_results_section(data)),
+        (SECTION_PACKAGE_UPDATES, package_updates_section(data)),
     ];
     for (key, section) in candidates {
         match section {

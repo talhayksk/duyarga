@@ -107,6 +107,26 @@ pub struct TestsUpdatedEvent {
     pub status: TestRunStatus,
 }
 
+/// `evt.packages.updated`: a package inventory or update changed (invalidation).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct PackagesUpdatedEvent {
+    pub inventory_id: String,
+}
+
+/// `evt.packages.progress`: one update run step changed (E-28 live steps, #19).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct PackagesProgressEvent {
+    pub update_id: String,
+    /// `snapshot` | `edit` | `restore` | `build` | `test`
+    pub step: String,
+    /// `running` | `done` | `failed` | `skipped`
+    pub status: String,
+    /// The inventory the update belongs to (lets the UI refetch `inventory.get`).
+    pub inventory_id: String,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum Event {
     ScanProgress(ScanProgressEvent),
@@ -119,6 +139,8 @@ pub enum Event {
     ActiveUpdated(ActiveUpdatedEvent),
     TestsProgress(TestsProgressEvent),
     TestsUpdated(TestsUpdatedEvent),
+    PackagesUpdated(PackagesUpdatedEvent),
+    PackagesProgress(PackagesProgressEvent),
 }
 
 impl Event {
@@ -132,6 +154,8 @@ impl Event {
     pub const ACTIVE_UPDATED: &'static str = "evt.active.updated";
     pub const TESTS_PROGRESS: &'static str = "evt.tests.progress";
     pub const TESTS_UPDATED: &'static str = "evt.tests.updated";
+    pub const PACKAGES_UPDATED: &'static str = "evt.packages.updated";
+    pub const PACKAGES_PROGRESS: &'static str = "evt.packages.progress";
 
     pub fn name(&self) -> &'static str {
         match self {
@@ -145,6 +169,8 @@ impl Event {
             Event::ActiveUpdated(_) => Self::ACTIVE_UPDATED,
             Event::TestsProgress(_) => Self::TESTS_PROGRESS,
             Event::TestsUpdated(_) => Self::TESTS_UPDATED,
+            Event::PackagesUpdated(_) => Self::PACKAGES_UPDATED,
+            Event::PackagesProgress(_) => Self::PACKAGES_PROGRESS,
         }
     }
 
@@ -160,6 +186,8 @@ impl Event {
             Event::ActiveUpdated(e) => serde_json::to_value(e).unwrap_or(Value::Null),
             Event::TestsProgress(e) => serde_json::to_value(e).unwrap_or(Value::Null),
             Event::TestsUpdated(e) => serde_json::to_value(e).unwrap_or(Value::Null),
+            Event::PackagesUpdated(e) => serde_json::to_value(e).unwrap_or(Value::Null),
+            Event::PackagesProgress(e) => serde_json::to_value(e).unwrap_or(Value::Null),
         }
     }
 

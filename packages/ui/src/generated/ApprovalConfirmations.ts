@@ -3,4 +3,8 @@
 /**
  * Explicit confirmation flags stored in `approvals.confirmations_json`.
  */
-export type ApprovalConfirmations = { major_risk?: boolean, test_expectation_change?: boolean, };
+export type ApprovalConfirmations = { major_risk?: boolean, test_expectation_change?: boolean, 
+/**
+ * Major package update acknowledgement (`package_update` approvals, #19).
+ */
+major_ack?: boolean, };

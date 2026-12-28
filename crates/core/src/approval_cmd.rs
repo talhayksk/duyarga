@@ -54,7 +54,7 @@ pub(crate) fn approval_already_decided(row: &ApprovalRow) -> ApiError {
 
 /// Serializes the merged confirmation flags (`None` when no flag is present).
 pub(crate) fn approval_confirmations_json(merged: &ApprovalConfirmations) -> Option<String> {
-    if merged.major_risk.is_none() && merged.test_expectation_change.is_none() {
+    if merged.is_empty() {
         return None;
     }
     serde_json::to_string(merged).ok()
@@ -92,6 +92,9 @@ fn merge_confirmations(
         }
         if incoming.test_expectation_change.is_some() {
             merged.test_expectation_change = incoming.test_expectation_change;
+        }
+        if incoming.major_ack.is_some() {
+            merged.major_ack = incoming.major_ack;
         }
     }
     merged
@@ -179,6 +182,9 @@ impl Engine {
         if !changed {
             return Err(approval_already_decided(&updated));
         }
+        if row.kind == "package_update" {
+            self.abort_package_update(&row.subject_id, "CANCELLED_BY_USER", &now);
+        }
         to_value(ApprovalsCancelResult {
             approval: approval_row_to_dto(&updated)?,
         })
@@ -195,7 +201,7 @@ impl Engine {
         if row.status != "pending" {
             return Err(approval_already_decided(&row));
         }
-        let subject_fix = if row.kind == "fix_apply" {
+        let subject_fix = if row.kind == "fix_apply" || row.kind == "update_fix_apply" {
             let conn = self.db.conn();
             fixes_repo::get(&conn, &row.subject_id).map_err(map_store_error)?
         } else {
@@ -224,10 +230,10 @@ impl Engine {
         let now = now_utc();
         match p.decision {
             ApprovalDecision::Reject => {
-                let confirmations_json = if merged.major_risk.is_some() || merged.test_expectation_change.is_some() {
-                    Some(serde_json::to_string(&merged).map_err(|e| ApiError::internal(e.to_string()))?)
-                } else {
+                let confirmations_json = if merged.is_empty() {
                     None
+                } else {
+                    Some(serde_json::to_string(&merged).map_err(|e| ApiError::internal(e.to_string()))?)
                 };
                 let reject_outcome = {
                     let mut conn = self.db.conn();
@@ -239,7 +245,7 @@ impl Engine {
                             LOCAL_USER,
                             confirmations_json.as_deref(),
                         )?;
-                        if changed && row.kind == "fix_apply" {
+                        if changed && (row.kind == "fix_apply" || row.kind == "update_fix_apply") {
                             fixes_repo::mark_rejected(tx, &row.subject_id)?;
                             // #09: rejecting an own-proposal / user-edited fix
                             // is recorded in the finding's decision history.
@@ -292,7 +298,10 @@ impl Engine {
                     .ok_or_else(|| approval_not_found(&row.id))?;
                     return Err(approval_already_decided(&current));
                 }
-                if row.kind == "fix_apply" {
+                if row.kind == "package_update" {
+                    self.abort_package_update(&row.subject_id, "APPROVAL_REJECTED", &now);
+                }
+                if row.kind == "fix_apply" || row.kind == "update_fix_apply" {
                     self.emit(Event::FixUpdated(FixUpdatedEvent {
                         fix_id: row.subject_id.clone(),
                         state: "rejected".to_string(),
@@ -322,20 +331,40 @@ impl Engine {
                 } else {
                     None
                 };
+                let rejected_update = if row.kind == "package_update" && changed {
+                    Some(row.subject_id.clone())
+                } else {
+                    None
+                };
                 to_value(ApprovalsDecideResult {
                     approval: approval_row_to_dto(&updated)?,
                     active_run_id: None,
                     generated_test_id: rejected_generated,
                     test_run_id: None,
+                    update_id: rejected_update,
                 })
             }
             ApprovalDecision::Approve => {
                 let mut active_run_id: Option<String> = None;
                 let mut generated_test_id: Option<String> = None;
                 let mut test_run_id: Option<String> = None;
+                let mut update_id: Option<String> = None;
                 match row.kind.as_str() {
                     "fix_apply" => {
                         test_run_id = self.approve_fix_apply(&row, &merged, &now)?;
+                    }
+                    "update_fix_apply" => {
+                        let fix = {
+                            let conn = self.db.conn();
+                            fixes_repo::get(&conn, &row.subject_id).map_err(map_store_error)?
+                        }
+                        .ok_or_else(|| approval_not_found(&row.id))?;
+                        let (run_id, upd_id) = self.approve_update_fix_apply(&row, &fix, &merged, &now)?;
+                        test_run_id = run_id;
+                        update_id = Some(upd_id);
+                    }
+                    "package_update" => {
+                        update_id = Some(self.approve_package_update(&row, &payload, &merged, &now)?);
                     }
                     "test_write" => {
                         let outcome = approve_test_write(self, &row, &payload, &merged, &now)?;
@@ -363,6 +392,7 @@ impl Engine {
                     active_run_id,
                     generated_test_id,
                     test_run_id,
+                    update_id,
                 })
             }
         }
@@ -404,7 +434,7 @@ impl Engine {
         )
     }
 
-    fn fail_fix_apply(&self, approval_id: &str, fix_id: &str, now: &str, reason: &str, message: &str) -> ApiError {
+    pub(crate) fn fail_fix_apply(&self, approval_id: &str, fix_id: &str, now: &str, reason: &str, message: &str) -> ApiError {
         {
             let mut conn = self.db.conn();
             let result = json!({ "fix_id": fix_id, "error": reason }).to_string();
@@ -527,10 +557,10 @@ impl Engine {
             }
         }
         // 4) Consume the single-use approval (pending → approved).
-        let confirmations_json = if merged.major_risk.is_some() || merged.test_expectation_change.is_some() {
-            Some(serde_json::to_string(merged).map_err(|e| ApiError::internal(e.to_string()))?)
-        } else {
+        let confirmations_json = if merged.is_empty() {
             None
+        } else {
+            Some(serde_json::to_string(merged).map_err(|e| ApiError::internal(e.to_string()))?)
         };
         let approved = {
             let mut conn = self.db.conn();

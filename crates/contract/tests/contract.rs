@@ -536,6 +536,7 @@ fn round_three_command_dtos_round_trip_and_validate_params() {
     let confirm = ApprovalConfirmations {
         major_risk: None,
         test_expectation_change: Some(true),
+        major_ack: None,
     };
     assert_eq!(serde_json::to_value(&confirm).unwrap(), json!({ "test_expectation_change": true }));
     let confirm_back: ApprovalConfirmations = serde_json::from_value(json!({})).unwrap();
@@ -1244,6 +1245,7 @@ fn round_six_active_testing_contract() {
         active_run_id: None,
         generated_test_id: None,
         test_run_id: None,
+        update_id: None,
     };
     assert!(serde_json::to_value(&decided).unwrap().get("active_run_id").is_none());
     let decided = ApprovalsDecideResult {
@@ -1251,6 +1253,7 @@ fn round_six_active_testing_contract() {
         active_run_id: Some("run-1".into()),
         generated_test_id: None,
         test_run_id: None,
+        update_id: None,
     };
     let back: ApprovalsDecideResult =
         serde_json::from_value(serde_json::to_value(&decided).unwrap()).unwrap();
@@ -1797,6 +1800,7 @@ fn round_eight_generated_tests_and_test_fix_contract() {
         active_run_id: None,
         generated_test_id: Some("gt-1".into()),
         test_run_id: Some("run-1".into()),
+        update_id: None,
     };
     let wire = serde_json::to_value(&decided).unwrap();
     assert_eq!(wire["generated_test_id"], "gt-1");
@@ -1834,6 +1838,7 @@ fn round_eight_generated_tests_and_test_fix_contract() {
         rerun_run_id: Some("run-2".into()),
         rerun_outcome: Some("passed".into()),
         rerun_note: None,
+        update_id: None,
     };
     let wire = serde_json::to_value(&detail).unwrap();
     assert_eq!(wire["root_cause"], "Beklenen değer güncel değil.");
@@ -1982,4 +1987,369 @@ fn round_nine_angular_e2e_contract() {
     assert_eq!(wire["output_excerpt"], "stdout tail");
     let back: TestResultItem = serde_json::from_value(wire).unwrap();
     assert_eq!(back, result);
+}
+
+#[test]
+fn round_ten_packages_contract() {
+    // New error codes and their stable wire strings (#18/#19/#20).
+    let cases = [
+        (ErrorCode::InventoryNotFound, "INVENTORY_NOT_FOUND"),
+        (ErrorCode::UpdateNotFound, "UPDATE_NOT_FOUND"),
+        (ErrorCode::UpdateInvalidState, "UPDATE_INVALID_STATE"),
+        (ErrorCode::UpdateRevertConflict, "UPDATE_REVERT_CONFLICT"),
+        (ErrorCode::UpdateFixNotApplicable, "UPDATE_FIX_NOT_APPLICABLE"),
+    ];
+    for (code, wire) in cases {
+        assert_eq!(serde_json::to_value(code).unwrap(), json!(wire));
+        assert_eq!(code.code_str(), wire);
+        let parsed: ErrorCode = serde_json::from_value(json!(wire)).unwrap();
+        assert_eq!(parsed, code);
+    }
+
+    // Params validate strictly.
+    let refresh: PackagesInventoryRefreshParams = serde_json::from_value(json!({})).unwrap();
+    assert_eq!(refresh.session_id, None);
+    let refresh: PackagesInventoryRefreshParams =
+        serde_json::from_value(json!({ "session_id": "sess-1" })).unwrap();
+    assert_eq!(refresh.session_id.as_deref(), Some("sess-1"));
+    assert!(serde_json::from_value::<PackagesInventoryRefreshParams>(json!({ "extra": 1 })).is_err());
+    let latest: PackagesInventoryLatestParams = serde_json::from_value(json!({ "session_id": "s" })).unwrap();
+    assert_eq!(latest.session_id.as_deref(), Some("s"));
+    let prepare: PackagesPrepareUpdateParams = serde_json::from_value(json!({
+        "inventory_id": "inv-1",
+        "items": [{ "inventory_item_id": "item-1", "to_version": "13.0.3" }]
+    }))
+    .unwrap();
+    assert_eq!(prepare.items.len(), 1);
+    assert_eq!(prepare.items[0].to_version, "13.0.3");
+    assert!(serde_json::from_value::<PackagesPrepareUpdateParams>(json!({
+        "inventory_id": "inv-1",
+        "items": [{ "inventory_item_id": "item-1", "to_version": "13.0.3", "extra": true }]
+    }))
+    .is_err());
+    let fix_ai: PackagesFixPrepareAiParams = serde_json::from_value(json!({ "update_id": "u-1" })).unwrap();
+    assert_eq!(fix_ai.update_id, "u-1");
+    let get: PackagesInventoryGetParams = serde_json::from_value(json!({ "inventory_id": "inv-1" })).unwrap();
+    assert_eq!(get.inventory_id, "inv-1");
+    let upd: PackagesUpdateIdParams = serde_json::from_value(json!({ "update_id": "u-1" })).unwrap();
+    assert_eq!(upd.update_id, "u-1");
+
+    // Advisory: unknown KEV/EPSS stay null/nullable; optional fields are omitted when absent.
+    let advisory = PackageAdvisory {
+        id: "adv-1".into(),
+        osv_id: "GHSA-xxxx-yyyy-zzzz".into(),
+        aliases: vec!["CVE-2020-8203".into()],
+        cve_ids: vec!["CVE-2020-8203".into()],
+        summary: Some("Prototype pollution".into()),
+        severity: "high".into(),
+        severity_source: Some("cvss_v3".into()),
+        cvss_score: Some(7.4),
+        cvss_vector: Some("CVSS:3.1/AV:N".into()),
+        kev: None,
+        kev_due_date: None,
+        epss_score: None,
+        epss_percentile: None,
+        fixed_versions: vec!["4.17.19".into()],
+        kb_snapshot_version: "2026.12.21".into(),
+        knowledge: "partial".into(),
+    };
+    let wire = serde_json::to_value(&advisory).unwrap();
+    assert_eq!(wire["kev"], Value::Null);
+    assert!(wire.get("epss_score").is_none(), "absent epss is omitted");
+    assert!(wire.get("kev_due_date").is_none());
+    let back: PackageAdvisory = serde_json::from_value(wire).unwrap();
+    assert_eq!(back, advisory);
+
+    // Inventory + item round trip.
+    let item = InventoryItem {
+        id: "item-1".into(),
+        ecosystem: "nuget".into(),
+        name: "Newtonsoft.Json".into(),
+        installed_version: Some("12.0.3".into()),
+        requested_range: Some("12.0.3".into()),
+        is_direct: true,
+        is_dev: false,
+        latest_version: Some("13.0.3".into()),
+        latest_source: "registry".into(),
+        proposed_version: Some("13.0.3".into()),
+        update_type: "major".into(),
+        is_outdated: true,
+        advisory_count: 1,
+        source_file: Some("src/Api/Api.csproj".into()),
+        dependency_kind: Some("package_reference".into()),
+        knowledge: "known".into(),
+        advisories: vec![advisory.clone()],
+    };
+    let inventory = PackageInventory {
+        id: "inv-1".into(),
+        session_id: "sess-1".into(),
+        workspace_id: "ws-1".into(),
+        state: "complete".into(),
+        dotnet_tfm: vec![PackageTfms {
+            project: "src/Api/Api.csproj".into(),
+            tfms: vec!["net10.0".into()],
+        }],
+        dotnet_sdk: PackageDotnetSdk {
+            global_json_pin: Some("10.0.405".into()),
+            installed_sdks: vec!["10.0.405 [C:\\Program Files\\dotnet\\sdk]".into()],
+            installed_runtimes: vec!["Microsoft.NETCore.App 10.0.0 [C:\\Program Files\\dotnet]".into()],
+        },
+        sdk_guidance: SdkGuidance {
+            status: "ok".into(),
+            message: "SDK hazır".into(),
+            guidance: None,
+        },
+        angular_version: Some("22.1.0".into()),
+        lockfiles: vec!["package-lock.json".into()],
+        summary: PackageInventorySummary {
+            total_items: 1,
+            vuln_items: 1,
+            outdated_items: 1,
+        },
+        created_at: "2026-12-28T10:00:00.000Z".into(),
+        items: vec![item.clone()],
+    };
+    let wire = serde_json::to_value(&inventory).unwrap();
+    assert!(wire["dotnet_sdk"].get("global_json_pin").is_some());
+    assert!(wire["sdk_guidance"].get("guidance").is_none());
+    assert_eq!(wire["items"][0]["latest_source"], "registry");
+    let back: PackageInventory = serde_json::from_value(wire).unwrap();
+    assert_eq!(back, inventory);
+    let latest = InventoryLatestResult { inventory: None };
+    assert_eq!(serde_json::to_value(&latest).unwrap(), json!({ "inventory": null }));
+    let got = InventoryGetResult {
+        inventory: inventory.clone(),
+    };
+    assert_eq!(serde_json::to_value(&got).unwrap()["inventory"]["id"], "inv-1");
+    let refreshed = InventoryRefreshResult {
+        inventory: inventory.clone(),
+    };
+    assert_eq!(serde_json::to_value(&refreshed).unwrap()["inventory"]["state"], "complete");
+
+    // Prepare update payload + result.
+    let payload = PackageUpdateApprovalPayload {
+        update_id: "upd-1".into(),
+        inventory_id: "inv-1".into(),
+        items: vec![PackageUpdatePlanItem {
+            inventory_item_id: "item-1".into(),
+            package: "Newtonsoft.Json".into(),
+            ecosystem: "nuget".into(),
+            from_version: "12.0.3".into(),
+            to_version: "13.0.3".into(),
+            update_type: "major".into(),
+        }],
+        files: vec![PackageUpdatePlanFile {
+            path: "src/Api/Api.csproj".into(),
+            change_type: "modify".into(),
+        }],
+        has_major: true,
+        steps: vec!["Geri dönüş noktası".into()],
+        reversibility_note: "Geri alınabilir".into(),
+        statements: vec!["Yalnız onaylanan dosyalar değişir".into()],
+    };
+    let prepared = PackageUpdatePrepareResult {
+        approval_id: "ap-1".into(),
+        payload_hash: "c".repeat(64),
+        payload: payload.clone(),
+    };
+    let wire = serde_json::to_value(&prepared).unwrap();
+    assert_eq!(wire["payload"]["has_major"], true);
+    let back: PackageUpdatePrepareResult = serde_json::from_value(wire).unwrap();
+    assert_eq!(back, prepared);
+
+    // Stored update DTO + optional fields are omitted when absent.
+    let update = PackageUpdate {
+        id: "upd-1".into(),
+        inventory_id: "inv-1".into(),
+        session_id: "sess-1".into(),
+        state: "unverified".into(),
+        has_major: true,
+        items: vec![PackageUpdateItem {
+            item_id: Some("item-1".into()),
+            package: "Newtonsoft.Json".into(),
+            ecosystem: "nuget".into(),
+            from_version: "12.0.3".into(),
+            to_version: "13.0.3".into(),
+            update_type: "major".into(),
+        }],
+        files: vec![PackageUpdateFile {
+            path: "src/Api/Api.csproj".into(),
+            change_type: "modify".into(),
+            before_sha256: Some("a".repeat(64)),
+            after_sha256: Some("b".repeat(64)),
+        }],
+        steps: vec![PackageUpdateStep {
+            step: "build".into(),
+            status: "failed".into(),
+            message: Some("error CS0246".into()),
+        }],
+        diff: Some("--- a/src/Api/Api.csproj\n+++ b/src/Api/Api.csproj\n".into()),
+        build_ok: Some(false),
+        test_summary: Some(PackageUpdateTestSummary {
+            passed: 1,
+            failed: 1,
+            skipped: 0,
+            total: 2,
+        }),
+        error_message: Some("error CS0246".into()),
+        guidance: Some("Güncellemeyi geri alın.".into()),
+        fix_id: Some("fix-1".into()),
+        created_at: "2026-12-28T10:00:00.000Z".into(),
+        started_at: Some("2026-12-28T10:00:01.000Z".into()),
+        finished_at: Some("2026-12-28T10:00:05.000Z".into()),
+        reverted_at: None,
+    };
+    let wire = serde_json::to_value(&update).unwrap();
+    assert!(wire.get("reverted_at").is_none());
+    assert_eq!(wire["steps"][0]["status"], "failed");
+    let back: PackageUpdate = serde_json::from_value(wire).unwrap();
+    assert_eq!(back, update);
+    let minimal = PackageUpdate {
+        diff: None,
+        build_ok: None,
+        test_summary: None,
+        error_message: None,
+        guidance: None,
+        fix_id: None,
+        started_at: None,
+        finished_at: None,
+        reverted_at: None,
+        ..update.clone()
+    };
+    let wire = serde_json::to_value(&minimal).unwrap();
+    for absent in [
+        "diff",
+        "build_ok",
+        "test_summary",
+        "error_message",
+        "guidance",
+        "fix_id",
+        "started_at",
+        "finished_at",
+        "reverted_at",
+    ] {
+        assert!(wire.get(absent).is_none(), "{absent} omitted when absent");
+    }
+
+    // E-13-shaped prepareAi result for update fix.
+    let prepare_ai = UpdateFixPrepareAiResult {
+        ai_call_id: "call-1".into(),
+        update_id: "upd-1".into(),
+        provider: Some(AiProvider::OpenAi),
+        connection_kind: AiConnectionKind::Byok,
+        provider_label: "OpenAI".into(),
+        display_name: "OpenAI".into(),
+        model: "gpt-4o-mini".into(),
+        context_hash: "d".repeat(64),
+        context_bytes: 1234,
+        status: "awaiting_approval".into(),
+        items: vec![AiContextItem {
+            key: "instruction".into(),
+            label: "Talimat".into(),
+            kind: "system".into(),
+            bytes: 100,
+            sha256: "e".repeat(64),
+            preview: "Sen Duyarga…".into(),
+            truncated: false,
+        }],
+        not_sent: vec!["projenin geri kalanı".into()],
+    };
+    let wire = serde_json::to_value(&prepare_ai).unwrap();
+    assert_eq!(wire["update_id"], "upd-1");
+    assert_eq!(wire["connection_kind"], "byok");
+    let back: UpdateFixPrepareAiResult = serde_json::from_value(wire).unwrap();
+    assert_eq!(back, prepare_ai);
+
+    // Additive approval/fix fields.
+    let confirm = ApprovalConfirmations {
+        major_ack: Some(true),
+        ..ApprovalConfirmations::default()
+    };
+    assert_eq!(serde_json::to_value(&confirm).unwrap(), json!({ "major_ack": true }));
+    assert!(!confirm.is_empty());
+    assert!(ApprovalConfirmations::default().is_empty());
+    let detail = FixDetail {
+        fix_id: "fix-1".into(),
+        session_id: "sess-1".into(),
+        finding_id: None,
+        ai_call_id: Some("call-1".into()),
+        approval_id: None,
+        origin: "ai_update_fix".into(),
+        state: "proposed".into(),
+        summary: "Derleme hatasını düzelt".into(),
+        files: vec![],
+        summary_added: 1,
+        summary_removed: 1,
+        guard_result: "ok".into(),
+        touches_tests: false,
+        test_expectation_changed: false,
+        base_manifest: vec![],
+        snapshot_id: None,
+        rescan_scan_id: None,
+        rescan_outcome: None,
+        created_at: "2026-12-28T10:00:00.000Z".into(),
+        applied_at: None,
+        reverted_at: None,
+        invalidated_reason: None,
+        own_proposal_text: None,
+        root_cause: Some("API değişti.".into()),
+        test_result_id: None,
+        rerun_run_id: None,
+        rerun_outcome: None,
+        rerun_note: None,
+        update_id: Some("upd-1".into()),
+    };
+    let wire = serde_json::to_value(&detail).unwrap();
+    assert_eq!(wire["update_id"], "upd-1");
+    let back: FixDetail = serde_json::from_value(wire).unwrap();
+    assert_eq!(back, detail);
+    let decided = ApprovalsDecideResult {
+        approval: Approval {
+            approval_id: "ap-1".into(),
+            session_id: Some("sess-1".into()),
+            kind: "package_update".into(),
+            subject_type: "update".into(),
+            subject_id: "upd-1".into(),
+            status: "approved".into(),
+            payload: json!({ "update_id": "upd-1" }),
+            payload_hash: "f".repeat(64),
+            confirmations: Some(ApprovalConfirmations::default()),
+            client_request_id: None,
+            requested_at: "2026-12-28T10:00:00.000Z".into(),
+            decided_at: Some("2026-12-28T10:00:01.000Z".into()),
+            decided_by: Some("yerel kullanıcı".into()),
+            executed_at: None,
+            invalidated_reason: None,
+            result: None,
+            generated_test_id: None,
+            test_run_id: None,
+        },
+        active_run_id: None,
+        generated_test_id: None,
+        test_run_id: None,
+        update_id: Some("upd-1".into()),
+    };
+    let wire = serde_json::to_value(&decided).unwrap();
+    assert_eq!(wire["update_id"], "upd-1");
+    let back: ApprovalsDecideResult = serde_json::from_value(wire).unwrap();
+    assert_eq!(back, decided);
+
+    // Events: evt.packages.updated {inventory_id} and evt.packages.progress.
+    assert_eq!(Event::PACKAGES_UPDATED, "evt.packages.updated");
+    let updated = Event::PackagesUpdated(PackagesUpdatedEvent {
+        inventory_id: "inv-1".into(),
+    });
+    assert_eq!(updated.name(), "evt.packages.updated");
+    assert_eq!(updated.payload(), json!({ "inventory_id": "inv-1" }));
+    let progress = Event::PackagesProgress(PackagesProgressEvent {
+        update_id: "upd-1".into(),
+        step: "build".into(),
+        status: "running".into(),
+        inventory_id: "inv-1".into(),
+    });
+    assert_eq!(progress.name(), "evt.packages.progress");
+    assert_eq!(
+        progress.payload(),
+        json!({ "update_id": "upd-1", "step": "build", "status": "running", "inventory_id": "inv-1" })
+    );
 }

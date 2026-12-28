@@ -14,4 +14,8 @@ generated_test_id?: string,
  * Set when the approved action started a test run: generated-tests auto-run (#14)
  * or the single-test rerun of a test fix (#16).
  */
-test_run_id?: string, };
+test_run_id?: string, 
+/**
+ * Set when a `package_update` approval was decided (approve or reject): its update (#19).
+ */
+update_id?: string, };

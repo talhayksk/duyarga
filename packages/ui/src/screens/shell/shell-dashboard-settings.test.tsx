@@ -186,7 +186,7 @@ describe('E-06 Ayarlar → Gizlilik', () => {
 });
 
 describe('E-14 Güvenlik — pasif tarama sekmesi', () => {
-  it('empty state: fixed copy, KB card, offline note and disabled upcoming tabs', async () => {
+  it('empty state: fixed copy, KB card, offline note and enabled tabs (packages tab is live)', async () => {
     setOffline(true);
     const mock = createMock();
     await seedReady(mock);
@@ -198,11 +198,11 @@ describe('E-14 Güvenlik — pasif tarama sekmesi', () => {
     expect(tabs.map((t) => t.textContent)).toEqual([
       'Pasif tarama',
       'Yetkili aktif test',
-      'Sürüm ve paketler yakında',
+      'Sürüm ve paketler',
     ]);
     expect(tabs[0]).toHaveAttribute('aria-selected', 'true');
     expect(tabs[1]).not.toHaveAttribute('aria-disabled', 'true');
-    expect(tabs[2]).toHaveAttribute('aria-disabled', 'true');
+    expect(tabs[2]).not.toHaveAttribute('aria-disabled', 'true');
 
     expect(
       await screen.findByText(

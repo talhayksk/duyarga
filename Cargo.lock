@@ -1021,6 +1021,7 @@ dependencies = [
  "duyarga-contract",
  "duyarga-fix",
  "duyarga-knowledge",
+ "duyarga-packages",
  "duyarga-report",
  "duyarga-scan",
  "duyarga-store",
@@ -1058,6 +1059,20 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "zip",
+]
+
+[[package]]
+name = "duyarga-packages"
+version = "0.1.0"
+dependencies = [
+ "duyarga-contract",
+ "duyarga-knowledge",
+ "duyarga-wsops",
+ "regex",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
 ]
 
 [[package]]

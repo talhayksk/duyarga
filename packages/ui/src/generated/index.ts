@@ -11,7 +11,8 @@ export const ACTIVE_STATEMENT_VERSION = 'duyarga-active-terms-v1';
 
 // Event names emitted by the core on the Tauri event channel `duyarga://event`
 // as { name, payload }; payload types are ScanProgressEvent / ScanUpdatedEvent / FindingsUpdatedEvent / KbUpdatedEvent /
-// AiUpdatedEvent / FixUpdatedEvent / ActiveProgressEvent / ActiveUpdatedEvent / TestsProgressEvent / TestsUpdatedEvent.
+// AiUpdatedEvent / FixUpdatedEvent / ActiveProgressEvent / ActiveUpdatedEvent / TestsProgressEvent / TestsUpdatedEvent /
+// PackagesUpdatedEvent / PackagesProgressEvent.
 export const EVENT_NAMES = {
   scanProgress: 'evt.scan.progress',
   scanUpdated: 'evt.scan.updated',
@@ -23,6 +24,8 @@ export const EVENT_NAMES = {
   activeUpdated: 'evt.active.updated',
   testsProgress: 'evt.tests.progress',
   testsUpdated: 'evt.tests.updated',
+  packagesUpdated: 'evt.packages.updated',
+  packagesProgress: 'evt.packages.progress',
 } as const;
 
 // Tauri command + event channel names used by the desktop shell (crates/app).
@@ -125,6 +128,10 @@ export type { FixUserEditBaseParams } from './FixUserEditBaseParams';
 export type { FixUserFileInput } from './FixUserFileInput';
 export type { GeneratedTest } from './GeneratedTest';
 export type { GeneratedTestFile } from './GeneratedTestFile';
+export type { InventoryGetResult } from './InventoryGetResult';
+export type { InventoryItem } from './InventoryItem';
+export type { InventoryLatestResult } from './InventoryLatestResult';
+export type { InventoryRefreshResult } from './InventoryRefreshResult';
 export type { KbCheckResult } from './KbCheckResult';
 export type { KbCounts } from './KbCounts';
 export type { KbHistoryParams } from './KbHistoryParams';
@@ -139,6 +146,29 @@ export type { ModulesAvailability } from './ModulesAvailability';
 export type { ModuleStatus } from './ModuleStatus';
 export type { NoParams } from './NoParams';
 export type { Origin } from './Origin';
+export type { PackageAdvisory } from './PackageAdvisory';
+export type { PackageDotnetSdk } from './PackageDotnetSdk';
+export type { PackageInventory } from './PackageInventory';
+export type { PackageInventorySummary } from './PackageInventorySummary';
+export type { PackagesFixPrepareAiParams } from './PackagesFixPrepareAiParams';
+export type { PackagesInventoryGetParams } from './PackagesInventoryGetParams';
+export type { PackagesInventoryLatestParams } from './PackagesInventoryLatestParams';
+export type { PackagesInventoryRefreshParams } from './PackagesInventoryRefreshParams';
+export type { PackagesPrepareUpdateParams } from './PackagesPrepareUpdateParams';
+export type { PackagesProgressEvent } from './PackagesProgressEvent';
+export type { PackagesUpdatedEvent } from './PackagesUpdatedEvent';
+export type { PackagesUpdateIdParams } from './PackagesUpdateIdParams';
+export type { PackageTfms } from './PackageTfms';
+export type { PackageUpdate } from './PackageUpdate';
+export type { PackageUpdateApprovalPayload } from './PackageUpdateApprovalPayload';
+export type { PackageUpdateFile } from './PackageUpdateFile';
+export type { PackageUpdateItem } from './PackageUpdateItem';
+export type { PackageUpdatePlanFile } from './PackageUpdatePlanFile';
+export type { PackageUpdatePlanItem } from './PackageUpdatePlanItem';
+export type { PackageUpdatePrepareResult } from './PackageUpdatePrepareResult';
+export type { PackageUpdateRequestItem } from './PackageUpdateRequestItem';
+export type { PackageUpdateStep } from './PackageUpdateStep';
+export type { PackageUpdateTestSummary } from './PackageUpdateTestSummary';
 export type { ReportContent } from './ReportContent';
 export type { ReportExportResult } from './ReportExportResult';
 export type { ReportField } from './ReportField';
@@ -169,6 +199,7 @@ export type { ScanSummary } from './ScanSummary';
 export type { ScanTrigger } from './ScanTrigger';
 export type { ScanUpdatedEvent } from './ScanUpdatedEvent';
 export type { SessionStatus } from './SessionStatus';
+export type { SdkGuidance } from './SdkGuidance';
 export type { SettingsGetParams } from './SettingsGetParams';
 export type { SettingsGetResult } from './SettingsGetResult';
 export type { SettingsSetManyParams } from './SettingsSetManyParams';
@@ -215,6 +246,7 @@ export type { TestsUpdatedEvent } from './TestsUpdatedEvent';
 export type { TestWriteApprovalPayload } from './TestWriteApprovalPayload';
 export type { TestWriteFile } from './TestWriteFile';
 export type { UnsupportedGroup } from './UnsupportedGroup';
+export type { UpdateFixPrepareAiResult } from './UpdateFixPrepareAiResult';
 export type { UpdateRunItem } from './UpdateRunItem';
 export type { UserEditBase } from './UserEditBase';
 export type { UserEditFile } from './UserEditFile';

@@ -5,6 +5,7 @@
 use crate::active_cmd::ActiveRuntime;
 use crate::kb_cmd::{load_effective_rule_packs, KbRuntime, KB_RUNTIME_KEY};
 use crate::mapping::*;
+use crate::packages_cmd::PackageRuntime;
 use crate::settings;
 use crate::tests_cmd::TestRuntime;
 use chrono::{DateTime, Utc};
@@ -252,6 +253,8 @@ pub struct Engine {
     pub(crate) test_runtime: Arc<TestRuntime>,
     /// Cancel tokens of test runs executing in this process.
     pub(crate) test_running: Arc<Mutex<HashMap<String, Arc<TestCancelToken>>>>,
+    /// Package inventory/update dependencies (#18/#19: registry, process runner, dotnet probe).
+    pub(crate) package_runtime: Arc<PackageRuntime>,
 }
 
 impl Engine {
@@ -312,6 +315,29 @@ impl Engine {
         ai_runtime: AiRuntime,
         active_runtime: Arc<ActiveRuntime>,
         test_runtime: Arc<TestRuntime>,
+    ) -> Result<Engine, ApiError> {
+        Self::open_with_all_runtimes(
+            data_dir,
+            sink,
+            config,
+            ai_runtime,
+            active_runtime,
+            test_runtime,
+            Arc::new(PackageRuntime::production()),
+        )
+    }
+
+    /// Opens the engine with every injectable runtime (AI, active testing,
+    /// test execution and packages: registry fetcher, process runner, dotnet probe).
+    #[allow(clippy::too_many_arguments)]
+    pub fn open_with_all_runtimes(
+        data_dir: &Path,
+        sink: Arc<dyn EventSink>,
+        config: EngineConfig,
+        ai_runtime: AiRuntime,
+        active_runtime: Arc<ActiveRuntime>,
+        test_runtime: Arc<TestRuntime>,
+        package_runtime: Arc<PackageRuntime>,
     ) -> Result<Engine, ApiError> {
         std::fs::create_dir_all(data_dir).map_err(|e| {
             ApiError::new(
@@ -465,6 +491,10 @@ impl Engine {
             // Test runs left `running` by a crash become `crashed` (no auto-restart;
             // completed results stay).
             tests_repo::recover_running(&conn, &now).map_err(map_store_error)?;
+            // Package updates left approved/running by a crash become `failed`
+            // with `APP_RESTARTED` (no auto-retry; the snapshot stays).
+            duyarga_store::repos::packages::recover_running(&conn, &now)
+                .map_err(map_store_error)?;
         }
 
         // Update runtime state: an "updating" state left by a crash resets; any
@@ -507,6 +537,7 @@ impl Engine {
             active_running: Arc::new(Mutex::new(HashMap::new())),
             test_runtime,
             test_running: Arc::new(Mutex::new(HashMap::new())),
+            package_runtime,
         })
     }
 
@@ -646,6 +677,13 @@ impl Engine {
             "tests.generate.prepareWrite" => self.cmd_tests_generate_prepare_write(params),
             "tests.generate.get" => self.cmd_tests_generate_get(params),
             "tests.fix.prepareAi" => self.cmd_tests_fix_prepare_ai(params),
+            "packages.inventory.refresh" => self.cmd_packages_inventory_refresh(params),
+            "packages.inventory.latest" => self.cmd_packages_inventory_latest(params),
+            "packages.inventory.get" => self.cmd_packages_inventory_get(params),
+            "packages.prepareUpdate" => self.cmd_packages_prepare_update(params),
+            "packages.update.get" => self.cmd_packages_update_get(params),
+            "packages.update.revert" => self.cmd_packages_update_revert(params),
+            "packages.fix.prepareAi" => self.cmd_packages_fix_prepare_ai(params),
             "runtime.stopAll" => self.cmd_runtime_stop_all(),
             other => Err(ApiError::with_details(
                 ErrorCode::UnknownMethod,

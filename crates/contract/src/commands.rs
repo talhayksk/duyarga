@@ -1068,6 +1068,10 @@ pub struct FixDetail {
     pub rerun_outcome: Option<String>,
     /// Fixed Turkish note when the rerun could not verify the fix (e.g. skipped / not run) (#16).
     pub rerun_note: Option<String>,
+    /// Package update a post-update fix belongs to (`origin = ai_update_fix`, #20); null otherwise.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub update_id: Option<String>,
 }
 
 // ---------------------------------------------------------------------------
@@ -1085,6 +1089,17 @@ pub struct ApprovalConfirmations {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub test_expectation_change: Option<bool>,
+    /// Major package update acknowledgement (`package_update` approvals, #19).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub major_ack: Option<bool>,
+}
+
+impl ApprovalConfirmations {
+    /// True when no confirmation flag is set.
+    pub fn is_empty(&self) -> bool {
+        self.major_risk.is_none() && self.test_expectation_change.is_none() && self.major_ack.is_none()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
@@ -1180,6 +1195,10 @@ pub struct ApprovalsDecideResult {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub test_run_id: Option<String>,
+    /// Set when a `package_update` approval was decided (approve or reject): its update (#19).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub update_id: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
@@ -2017,6 +2036,416 @@ pub struct TestsFixPrepareAiParams {
 pub struct TestFixPrepareAiResult {
     pub ai_call_id: String,
     pub test_result_id: String,
+    /// BYOK provider; `null` for CLI / local connections.
+    pub provider: Option<AiProvider>,
+    /// `byok` | `cli` | `local`.
+    pub connection_kind: AiConnectionKind,
+    /// E-13 target label; `display_name` equals this value.
+    pub provider_label: String,
+    pub display_name: String,
+    pub model: String,
+    pub context_hash: String,
+    pub context_bytes: u32,
+    pub status: String,
+    pub items: Vec<AiContextItem>,
+    pub not_sent: Vec<String>,
+}
+
+// ---------------------------------------------------------------------------
+// packages.* (#18/#19/#20) — package inventory & advisories, approved update
+// with verification and revert, post-update AI error analysis + approved fix
+// ---------------------------------------------------------------------------
+
+/// Target frameworks of one `.csproj` project (`dotnet_tfm`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct PackageTfms {
+    /// Workspace-relative project path (forward slashes).
+    pub project: String,
+    pub tfms: Vec<String>,
+}
+
+/// Machine-level .NET state read (never modified) by `packages.inventory.refresh`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct PackageDotnetSdk {
+    /// `global.json` SDK pin when the workspace has one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub global_json_pin: Option<String>,
+    /// Raw `dotnet --list-sdks` lines (e.g. `10.0.100 [C:\Program Files\dotnet\sdk]`).
+    pub installed_sdks: Vec<String>,
+    /// Raw `dotnet --list-runtimes` lines (e.g. `Microsoft.NETCore.App 10.0.0 [...]`).
+    pub installed_runtimes: Vec<String>,
+}
+
+/// Deterministic guidance for the machine-level .NET SDK/runtime state (#18, D14).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct SdkGuidance {
+    /// `ok` | `missing` | `mismatch`
+    pub status: String,
+    /// Turkish message shown to the user.
+    pub message: String,
+    /// Turkish next steps; Duyarga never installs or updates an SDK.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub guidance: Option<String>,
+}
+
+/// Counts shown in the inventory header.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default, TS)]
+#[ts(export)]
+pub struct PackageInventorySummary {
+    pub total_items: u32,
+    pub vuln_items: u32,
+    pub outdated_items: u32,
+}
+
+/// One stored inventory snapshot (`package_inventories` + items + advisories).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct PackageInventory {
+    pub id: String,
+    pub session_id: String,
+    pub workspace_id: String,
+    /// `complete` | `partial` | `failed`
+    pub state: String,
+    pub dotnet_tfm: Vec<PackageTfms>,
+    pub dotnet_sdk: PackageDotnetSdk,
+    pub sdk_guidance: SdkGuidance,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub angular_version: Option<String>,
+    /// Workspace-relative lock files that were read (e.g. `packages.lock.json`, `package-lock.json`).
+    pub lockfiles: Vec<String>,
+    pub summary: PackageInventorySummary,
+    pub created_at: String,
+    pub items: Vec<InventoryItem>,
+}
+
+/// One package (direct or transitive) of an inventory.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct InventoryItem {
+    pub id: String,
+    /// `nuget` | `npm`
+    pub ecosystem: String,
+    pub name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub installed_version: Option<String>,
+    /// Declared range/attribute (`^22.1.0`, `[13.0.1, )`) when the manifest carries one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub requested_range: Option<String>,
+    pub is_direct: bool,
+    pub is_dev: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub latest_version: Option<String>,
+    /// `registry` | `kb` | `unknown`
+    pub latest_source: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub proposed_version: Option<String>,
+    /// `none` | `patch` | `minor` | `major` | `unknown`
+    pub update_type: String,
+    pub is_outdated: bool,
+    pub advisory_count: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub source_file: Option<String>,
+    /// `package_reference` | `central_package` | `lockfile_transitive` | `npm_dependency`
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub dependency_kind: Option<String>,
+    /// `known` | `partial` | `unknown` (how much the KB knows about this package).
+    pub knowledge: String,
+    pub advisories: Vec<PackageAdvisory>,
+}
+
+/// One advisory row matching the installed version of an item.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct PackageAdvisory {
+    pub id: String,
+    pub osv_id: String,
+    pub aliases: Vec<String>,
+    pub cve_ids: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub summary: Option<String>,
+    /// `critical` | `high` | `medium` | `low` | `info` | `unknown`
+    pub severity: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub severity_source: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub cvss_score: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub cvss_vector: Option<String>,
+    /// `true` in CISA KEV, `false` not listed (CVE known), `null` unknown (no CVE id).
+    pub kev: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub kev_due_date: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub epss_score: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub epss_percentile: Option<f64>,
+    pub fixed_versions: Vec<String>,
+    pub kb_snapshot_version: String,
+    /// `known` | `partial` | `unknown`
+    pub knowledge: String,
+}
+
+/// `packages.inventory.refresh` params: optional session to attach the inventory to.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default, TS)]
+#[ts(export)]
+#[serde(deny_unknown_fields)]
+pub struct PackagesInventoryRefreshParams {
+    #[serde(default)]
+    #[ts(optional)]
+    pub session_id: Option<String>,
+}
+
+/// Result of `packages.inventory.refresh`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct InventoryRefreshResult {
+    pub inventory: PackageInventory,
+}
+
+/// `packages.inventory.latest` params: optional session filter.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default, TS)]
+#[ts(export)]
+#[serde(deny_unknown_fields)]
+pub struct PackagesInventoryLatestParams {
+    #[serde(default)]
+    #[ts(optional)]
+    pub session_id: Option<String>,
+}
+
+/// Result of `packages.inventory.latest`; `inventory` is `null` when none exists.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct InventoryLatestResult {
+    pub inventory: Option<PackageInventory>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+#[serde(deny_unknown_fields)]
+pub struct PackagesInventoryGetParams {
+    pub inventory_id: String,
+}
+
+/// Result of `packages.inventory.get`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct InventoryGetResult {
+    pub inventory: PackageInventory,
+}
+
+/// One requested package update of `packages.prepareUpdate`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+#[serde(deny_unknown_fields)]
+pub struct PackageUpdateRequestItem {
+    pub inventory_item_id: String,
+    /// Target version: exact semver (npm) or normalized 4-part NuGet version.
+    pub to_version: String,
+}
+
+/// `packages.prepareUpdate` params (E-27).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+#[serde(deny_unknown_fields)]
+pub struct PackagesPrepareUpdateParams {
+    pub inventory_id: String,
+    pub items: Vec<PackageUpdateRequestItem>,
+    #[serde(default)]
+    #[ts(optional)]
+    pub client_request_id: Option<String>,
+}
+
+/// One planned item of the update approval payload.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct PackageUpdatePlanItem {
+    pub inventory_item_id: String,
+    pub package: String,
+    pub ecosystem: String,
+    pub from_version: String,
+    pub to_version: String,
+    pub update_type: String,
+}
+
+/// One dependency file the approved update will change.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct PackageUpdatePlanFile {
+    pub path: String,
+    /// Always `modify` in this build.
+    pub change_type: String,
+}
+
+/// Everything the E-27 update approval screen shows; stored as the approval
+/// payload and bound by `payload_hash`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct PackageUpdateApprovalPayload {
+    pub update_id: String,
+    pub inventory_id: String,
+    pub items: Vec<PackageUpdatePlanItem>,
+    pub files: Vec<PackageUpdatePlanFile>,
+    /// True when at least one item is a major update; requires `confirmations.major_ack=true`.
+    pub has_major: bool,
+    /// Deterministic steps the approved update will run, in order.
+    pub steps: Vec<String>,
+    pub reversibility_note: String,
+    /// Fixed approval statements (Turkish) shown on E-27.
+    pub statements: Vec<String>,
+}
+
+/// Result of `packages.prepareUpdate`: a pending `package_update` approval (E-27).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct PackageUpdatePrepareResult {
+    pub approval_id: String,
+    pub payload_hash: String,
+    pub payload: PackageUpdateApprovalPayload,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+#[serde(deny_unknown_fields)]
+pub struct PackagesUpdateIdParams {
+    pub update_id: String,
+}
+
+/// One item of a stored package update.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct PackageUpdateItem {
+    /// The `inventory_items.id` the update starts from; omitted for synthesized rows.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub item_id: Option<String>,
+    pub package: String,
+    pub ecosystem: String,
+    pub from_version: String,
+    pub to_version: String,
+    pub update_type: String,
+}
+
+/// One dependency file touched by an update, with before/after SHA-256.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct PackageUpdateFile {
+    pub path: String,
+    pub change_type: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub before_sha256: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub after_sha256: Option<String>,
+}
+
+/// One recorded step of an update run (`steps_json`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct PackageUpdateStep {
+    /// `snapshot` | `edit` | `restore` | `build` | `test`
+    pub step: String,
+    /// `pending` | `running` | `done` | `failed` | `skipped`
+    pub status: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub message: Option<String>,
+}
+
+/// Test totals of the update verification run.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default, TS)]
+#[ts(export)]
+pub struct PackageUpdateTestSummary {
+    pub passed: u32,
+    pub failed: u32,
+    pub skipped: u32,
+    pub total: u32,
+}
+
+/// One stored package update (`updates` row + plan items), returned by
+/// `packages.update.get` and `packages.update.revert`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct PackageUpdate {
+    pub id: String,
+    pub inventory_id: String,
+    pub session_id: String,
+    /// `proposed` | `approved` | `running` | `applied` | `verified` | `unverified` | `reverted` | `cancelled` | `failed`
+    pub state: String,
+    pub has_major: bool,
+    pub items: Vec<PackageUpdateItem>,
+    pub files: Vec<PackageUpdateFile>,
+    pub steps: Vec<PackageUpdateStep>,
+    /// Unified diff of the edited dependency files (bounded, masked).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub diff: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub build_ok: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub test_summary: Option<PackageUpdateTestSummary>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub error_message: Option<String>,
+    /// Deterministic Turkish next steps when the update is `unverified`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub guidance: Option<String>,
+    /// Latest update-fix (`fixes` row, `origin='ai_update_fix'`) linked to this update.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub fix_id: Option<String>,
+    pub created_at: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub started_at: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub finished_at: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub reverted_at: Option<String>,
+}
+
+/// `packages.fix.prepareAi` params (E-29): AI error analysis of an unverified update.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+#[serde(deny_unknown_fields)]
+pub struct PackagesFixPrepareAiParams {
+    pub update_id: String,
+    #[serde(default)]
+    #[ts(optional)]
+    pub client_request_id: Option<String>,
+}
+
+/// Result of `packages.fix.prepareAi`: an `ai_calls` row awaiting E-13 consent
+/// (same manifest shape as `fix.prepareAi`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct UpdateFixPrepareAiResult {
+    pub ai_call_id: String,
+    pub update_id: String,
     /// BYOK provider; `null` for CLI / local connections.
     pub provider: Option<AiProvider>,
     /// `byok` | `cli` | `local`.

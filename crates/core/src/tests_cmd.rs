@@ -32,6 +32,7 @@ use duyarga_testkit::sidecar::{
 };
 use duyarga_testkit::{TestkitError, TestkitErrorKind};
 use serde_json::{json, Value};
+use std::collections::HashMap;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
@@ -718,6 +719,226 @@ pub(crate) struct StartRunSpec {
     pub session_id: Option<String>,
 }
 
+/// Cloneable dependencies of the test-run pipeline. Background tasks (the
+/// package update run, #19) use this to start and wait for test runs without
+/// holding an `&Engine`.
+#[derive(Clone)]
+pub(crate) struct TestRunEnv {
+    pub db: Arc<duyarga_store::Database>,
+    pub sink: Arc<dyn duyarga_contract::EventSink>,
+    pub runtime: Arc<TestRuntime>,
+    pub running: Arc<Mutex<HashMap<String, Arc<CancelToken>>>>,
+    pub data_dir: std::path::PathBuf,
+}
+
+impl Engine {
+    /// Snapshot of the test-run dependencies of this engine.
+    pub(crate) fn test_run_env(&self) -> TestRunEnv {
+        TestRunEnv {
+            db: self.db.clone(),
+            sink: self.sink.clone(),
+            runtime: self.test_runtime.clone(),
+            running: self.test_running.clone(),
+            data_dir: self.data_dir.clone(),
+        }
+    }
+}
+pub(crate) fn start_test_run_with<F>(
+    env: &TestRunEnv,
+    resolve_session: F,
+    spec: StartRunSpec,
+) -> Result<TestRunRow, ApiError>
+where
+    F: Fn(&str, &str) -> Result<String, ApiError>,
+{
+        let framework = spec.framework;
+        let workspace = spec.workspace;
+        duyarga_scan::walk::normalize_root(Path::new(&workspace.path)).map_err(map_scan_error)?;
+
+        let run_id = new_id();
+        let token = Arc::new(CancelToken::new());
+        // One active test run per process (reserve the slot atomically with the check).
+        {
+            let mut running = env.running.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some((active_id, _)) = running.iter().next() {
+                return Err(ApiError::with_details(
+                    ErrorCode::TestRunAlreadyRunning,
+                    "Another test run is already executing.",
+                    json!({ "active_run_id": active_id }),
+                ));
+            }
+            running.insert(run_id.clone(), token.clone());
+        }
+        let release_slot = |env: &TestRunEnv| {
+            env.running
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(&run_id);
+        };
+
+        let resolved: Result<(String, Option<TestRunner>), ApiError> = (|| {
+            let workspace_path = Path::new(&workspace.path);
+            match framework {
+                TestFramework::Dotnet => {
+                    let discovery = discover_dotnet(workspace_path);
+                    if discovery.test_projects.is_empty() {
+                        let reason = if has_dotnet_files(&discovery) { "no_test_projects" } else { "not_detected" };
+                        return Err(framework_unsupported(
+                            framework,
+                            reason,
+                            "No runnable .NET/C# test project was found in this workspace.".to_string(),
+                        ));
+                    }
+                    let target = resolve_dotnet_target(workspace_path, &discovery, spec.explicit_target.as_deref())
+                        .map_err(|err| map_testkit_error(&err, framework))?;
+                    Ok((target.rel_path, target.runner))
+                }
+                TestFramework::Angular => {
+                    let discovery = discover_angular(workspace_path);
+                    if !discovery.has_angular_json {
+                        return Err(framework_unsupported(
+                            framework,
+                            "not_angular",
+                            "This workspace has no angular.json (Angular/TypeScript project).".to_string(),
+                        ));
+                    }
+                    let project = resolve_angular_project(&discovery, spec.explicit_target.as_deref())
+                        .map_err(|err| map_testkit_error(&err, framework))?;
+                    if let Some(err) = unsupported_project_error(&project) {
+                        return Err(map_testkit_error(&err, framework));
+                    }
+                    Ok((project.name, project.runner))
+                }
+                TestFramework::AngularE2e => {
+                    let discovery = discover_angular(workspace_path);
+                    if !discovery.has_angular_json {
+                        return Err(framework_unsupported(
+                            framework,
+                            "not_angular",
+                            "This workspace has no angular.json (Angular/TypeScript project).".to_string(),
+                        ));
+                    }
+                    let e2e = env
+                        .runtime
+                        .sidecar
+                        .discover_e2e(workspace_path)
+                        .map_err(|err| map_testkit_error(&err, framework))?;
+                    if !e2e.supported {
+                        let reason = e2e.reason.unwrap_or_else(|| "NO_PLAYWRIGHT".to_string());
+                        if reason == "NO_PLAYWRIGHT" {
+                            return Err(playwright_unavailable());
+                        }
+                        let message = match reason.as_str() {
+                            "NO_E2E_CONFIG" => {
+                                "No Playwright config (playwright.config.ts) was found in this workspace."
+                            }
+                            "NO_E2E_TESTS" => "No Playwright e2e tests were found in this workspace.",
+                            _ => "Playwright e2e tests cannot run in this workspace.",
+                        };
+                        return Err(framework_unsupported(framework, &reason, message.to_string()));
+                    }
+                    let config_path = e2e.config_path.ok_or_else(|| {
+                        ApiError::internal("the runner reported a supported e2e project without a config path")
+                    })?;
+                    Ok((config_path, Some(TestRunner::Playwright)))
+                }
+            }
+        })();
+        let (target, _runner) = match resolved {
+            Ok(v) => v,
+            Err(err) => {
+                release_slot(env);
+                return Err(err);
+            }
+        };
+
+        let now = now_utc();
+        let session_id = match spec.session_id.clone() {
+            Some(sid) => sid,
+            None => match resolve_session(&workspace.id, &now) {
+                Ok(sid) => sid,
+                Err(err) => {
+                    release_slot(env);
+                    return Err(err);
+                }
+            },
+        };
+        let insert = {
+            let conn = env.db.conn();
+            tests_repo::insert_run(
+                &conn,
+                &NewTestRunRow {
+                    id: &run_id,
+                    session_id: &session_id,
+                    workspace_id: &workspace.id,
+                    framework: framework.as_str(),
+                    target: Some(&target),
+                    filter: spec.filter.as_deref(),
+                    trigger: spec.trigger,
+                    started_at: &now,
+                    created_at: &now,
+                },
+            )
+        };
+        if let Err(err) = insert {
+            release_slot(env);
+            return Err(map_write_error(err));
+        }
+        let run_dir = env.data_dir.join("runs").join(&run_id);
+        env.sink.emit(&Event::TestsUpdated(TestsUpdatedEvent {
+            run_id: run_id.clone(),
+            status: TestRunStatus::Running,
+        }));
+
+        let ctx = RunTaskContext {
+            run_id: run_id.clone(),
+            framework,
+            workspace_path: std::path::PathBuf::from(&workspace.path),
+            target,
+            filter: spec.filter,
+            filter_exact: spec.filter_exact,
+            is_generated: spec.is_generated,
+            run_dir,
+            db: env.db.clone(),
+            events: env.sink.clone(),
+            runtime: env.runtime.clone(),
+            running: env.running.clone(),
+        };
+        let token_for_thread = token;
+        let spawn_result = std::thread::Builder::new()
+            .name(format!("test-run-{}", &run_id[..8.min(run_id.len())]))
+            .spawn(move || run_task(ctx, token_for_thread));
+        if spawn_result.is_err() {
+            release_slot(env);
+            let finished = now_utc();
+            let changed = {
+                let conn = env.db.conn();
+                tests_repo::finish_run(
+                    &conn,
+                    &run_id,
+                    TestRunStatus::Failed.as_str(),
+                    (0, 0, 0, 0),
+                    &finished,
+                    Some(0),
+                    Some("SPAWN_FAILED"),
+                    Some("The test run task could not be started."),
+                )
+                .unwrap_or(false)
+            };
+            if changed {
+                env.sink.emit(&Event::TestsUpdated(TestsUpdatedEvent {
+                    run_id: run_id.clone(),
+                    status: TestRunStatus::Failed,
+                }));
+            }
+        }
+        let conn = env.db.conn();
+        tests_repo::get_run(&conn, &run_id)
+            .map_err(map_store_error)?
+            .ok_or_else(|| test_run_not_found(&run_id))
+    }
+
+
 impl Engine {
     pub(crate) fn cmd_tests_discover(&self, params: Value) -> Result<Value, ApiError> {
         self.require_privacy_consent()?;
@@ -773,194 +994,9 @@ impl Engine {
     /// validate consent/params first. Target resolution is file-based; an
     /// unsupported project never creates a run row.
     pub(crate) fn start_test_run_internal(&self, spec: StartRunSpec) -> Result<TestRunRow, ApiError> {
-        let framework = spec.framework;
-        let workspace = spec.workspace;
-        duyarga_scan::walk::normalize_root(Path::new(&workspace.path)).map_err(map_scan_error)?;
-
-        let run_id = new_id();
-        let token = Arc::new(CancelToken::new());
-        // One active test run per process (reserve the slot atomically with the check).
-        {
-            let mut running = self.test_running.lock().unwrap_or_else(|e| e.into_inner());
-            if let Some((active_id, _)) = running.iter().next() {
-                return Err(ApiError::with_details(
-                    ErrorCode::TestRunAlreadyRunning,
-                    "Another test run is already executing.",
-                    json!({ "active_run_id": active_id }),
-                ));
-            }
-            running.insert(run_id.clone(), token.clone());
-        }
-        let release_slot = |engine: &Engine| {
-            engine
-                .test_running
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .remove(&run_id);
-        };
-
-        let resolved: Result<(String, Option<TestRunner>), ApiError> = (|| {
-            let workspace_path = Path::new(&workspace.path);
-            match framework {
-                TestFramework::Dotnet => {
-                    let discovery = discover_dotnet(workspace_path);
-                    if discovery.test_projects.is_empty() {
-                        let reason = if has_dotnet_files(&discovery) { "no_test_projects" } else { "not_detected" };
-                        return Err(framework_unsupported(
-                            framework,
-                            reason,
-                            "No runnable .NET/C# test project was found in this workspace.".to_string(),
-                        ));
-                    }
-                    let target = resolve_dotnet_target(workspace_path, &discovery, spec.explicit_target.as_deref())
-                        .map_err(|err| map_testkit_error(&err, framework))?;
-                    Ok((target.rel_path, target.runner))
-                }
-                TestFramework::Angular => {
-                    let discovery = discover_angular(workspace_path);
-                    if !discovery.has_angular_json {
-                        return Err(framework_unsupported(
-                            framework,
-                            "not_angular",
-                            "This workspace has no angular.json (Angular/TypeScript project).".to_string(),
-                        ));
-                    }
-                    let project = resolve_angular_project(&discovery, spec.explicit_target.as_deref())
-                        .map_err(|err| map_testkit_error(&err, framework))?;
-                    if let Some(err) = unsupported_project_error(&project) {
-                        return Err(map_testkit_error(&err, framework));
-                    }
-                    Ok((project.name, project.runner))
-                }
-                TestFramework::AngularE2e => {
-                    let discovery = discover_angular(workspace_path);
-                    if !discovery.has_angular_json {
-                        return Err(framework_unsupported(
-                            framework,
-                            "not_angular",
-                            "This workspace has no angular.json (Angular/TypeScript project).".to_string(),
-                        ));
-                    }
-                    let e2e = self
-                        .test_runtime
-                        .sidecar
-                        .discover_e2e(workspace_path)
-                        .map_err(|err| map_testkit_error(&err, framework))?;
-                    if !e2e.supported {
-                        let reason = e2e.reason.unwrap_or_else(|| "NO_PLAYWRIGHT".to_string());
-                        if reason == "NO_PLAYWRIGHT" {
-                            return Err(playwright_unavailable());
-                        }
-                        let message = match reason.as_str() {
-                            "NO_E2E_CONFIG" => {
-                                "No Playwright config (playwright.config.ts) was found in this workspace."
-                            }
-                            "NO_E2E_TESTS" => "No Playwright e2e tests were found in this workspace.",
-                            _ => "Playwright e2e tests cannot run in this workspace.",
-                        };
-                        return Err(framework_unsupported(framework, &reason, message.to_string()));
-                    }
-                    let config_path = e2e.config_path.ok_or_else(|| {
-                        ApiError::internal("the runner reported a supported e2e project without a config path")
-                    })?;
-                    Ok((config_path, Some(TestRunner::Playwright)))
-                }
-            }
-        })();
-        let (target, _runner) = match resolved {
-            Ok(v) => v,
-            Err(err) => {
-                release_slot(self);
-                return Err(err);
-            }
-        };
-
-        let now = now_utc();
-        let session_id = match spec.session_id.clone() {
-            Some(sid) => sid,
-            None => match self.ensure_test_session(&workspace.id, &now) {
-                Ok(sid) => sid,
-                Err(err) => {
-                    release_slot(self);
-                    return Err(err);
-                }
-            },
-        };
-        let insert = {
-            let conn = self.db.conn();
-            tests_repo::insert_run(
-                &conn,
-                &NewTestRunRow {
-                    id: &run_id,
-                    session_id: &session_id,
-                    workspace_id: &workspace.id,
-                    framework: framework.as_str(),
-                    target: Some(&target),
-                    filter: spec.filter.as_deref(),
-                    trigger: spec.trigger,
-                    started_at: &now,
-                    created_at: &now,
-                },
-            )
-        };
-        if let Err(err) = insert {
-            release_slot(self);
-            return Err(map_write_error(err));
-        }
-        let run_dir = self.data_dir.join("runs").join(&run_id);
-        self.emit(Event::TestsUpdated(TestsUpdatedEvent {
-            run_id: run_id.clone(),
-            status: TestRunStatus::Running,
-        }));
-
-        let ctx = RunTaskContext {
-            run_id: run_id.clone(),
-            framework,
-            workspace_path: std::path::PathBuf::from(&workspace.path),
-            target,
-            filter: spec.filter,
-            filter_exact: spec.filter_exact,
-            is_generated: spec.is_generated,
-            run_dir,
-            db: self.db.clone(),
-            events: self.sink.clone(),
-            runtime: self.test_runtime.clone(),
-            running: self.test_running.clone(),
-        };
-        let token_for_thread = token;
-        let spawn_result = std::thread::Builder::new()
-            .name(format!("test-run-{}", &run_id[..8.min(run_id.len())]))
-            .spawn(move || run_task(ctx, token_for_thread));
-        if spawn_result.is_err() {
-            release_slot(self);
-            let finished = now_utc();
-            let changed = {
-                let conn = self.db.conn();
-                tests_repo::finish_run(
-                    &conn,
-                    &run_id,
-                    TestRunStatus::Failed.as_str(),
-                    (0, 0, 0, 0),
-                    &finished,
-                    Some(0),
-                    Some("SPAWN_FAILED"),
-                    Some("The test run task could not be started."),
-                )
-                .unwrap_or(false)
-            };
-            if changed {
-                self.emit(Event::TestsUpdated(TestsUpdatedEvent {
-                    run_id: run_id.clone(),
-                    status: TestRunStatus::Failed,
-                }));
-            }
-        }
-        let conn = self.db.conn();
-        tests_repo::get_run(&conn, &run_id)
-            .map_err(map_store_error)?
-            .ok_or_else(|| test_run_not_found(&run_id))
+        let env = self.test_run_env();
+        start_test_run_with(&env, |ws, now| self.ensure_test_session(ws, now), spec)
     }
-
     /// Attaches a test run to the workspace's latest active session, opening
     /// "Test oturumu — YYYY-MM-DD" when none exists (same rule as active runs).
     pub(crate) fn ensure_test_session(&self, workspace_id: &str, now: &str) -> Result<String, ApiError> {

@@ -602,6 +602,14 @@ impl Engine {
                 response_sha256,
                 finished,
             ),
+            "update_fix" => crate::packages_cmd::finish_update_fix_ai_call(
+                self,
+                call,
+                response_text,
+                http_status,
+                response_sha256,
+                finished,
+            ),
             _ => {
                 {
                     let conn = self.db.conn();

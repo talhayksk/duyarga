@@ -1,7 +1,8 @@
 /**
- * E-14 — Güvenlik ana ekranı, "Pasif tarama" sekmesi (#02).
- * Empty state, last-scan card, KB status card, offline note. The active-test
- * and package tabs are visibly disabled with "yakında" until later tickets.
+ * E-14 — Güvenlik ana ekranı (#02/#11/#12/#18).
+ * Three live tabs: "Pasif tarama" (empty state, last-scan card, KB status card,
+ * offline note), "Yetkili aktif test" (E-22…E-25) and "Sürüm ve paketler"
+ * (E-26…E-29; `?tab=packages&eco=dotnet|npm`).
  */
 import { Tab, TabList, TabPanel, Tabs } from 'react-aria-components';
 import { useNavigate, useSearchParams } from 'react-router-dom';
@@ -21,6 +22,7 @@ import { EmptyState } from '../../components/Feedback';
 import { KbCardContent } from '../../components/KbCardContent';
 import { ScreenTitle } from '../../components/ScreenTitle';
 import { ActiveTestPanel } from './ActiveTestPanel';
+import { PackagesPanel } from './PackagesPanel';
 import styles from '../screens.module.css';
 
 export function SecurityScreen({ shell }: { shell: ShellData }) {
@@ -33,7 +35,8 @@ export function SecurityScreen({ shell }: { shell: ShellData }) {
   const kbErrorCode = useKbStore((s) => s.errorCode);
   const { start } = useStartScan();
 
-  const selectedTab = searchParams.get('tab') === 'active' ? 'active' : 'passive';
+  const tabParam = searchParams.get('tab');
+  const selectedTab = tabParam === 'active' ? 'active' : tabParam === 'packages' ? 'packages' : 'passive';
 
   const unsupported = shell.activeWorkspace?.kind === 'unsupported';
   const lastScan: ScanSummary | null = shell.lastScan;
@@ -53,6 +56,7 @@ export function SecurityScreen({ shell }: { shell: ShellData }) {
         selectedKey={selectedTab}
         onSelectionChange={(key) => {
           if (key === 'active') setSearchParams({ tab: 'active' }, { replace: true });
+          else if (key === 'packages') setSearchParams({ tab: 'packages' }, { replace: true });
           else setSearchParams({}, { replace: true });
         }}
         className={styles.stack}
@@ -64,8 +68,8 @@ export function SecurityScreen({ shell }: { shell: ShellData }) {
           <Tab id="active" className={styles.tab}>
             Yetkili aktif test
           </Tab>
-          <Tab id="packages" isDisabled className={styles.tab}>
-            Sürüm ve paketler <span className={styles.soonTag}>yakında</span>
+          <Tab id="packages" className={styles.tab}>
+            Sürüm ve paketler
           </Tab>
         </TabList>
 
@@ -137,7 +141,9 @@ export function SecurityScreen({ shell }: { shell: ShellData }) {
         <TabPanel id="active" className={styles.tabPanel}>
           <ActiveTestPanel shell={shell} />
         </TabPanel>
-        <TabPanel id="packages" className={styles.tabPanel} />
+        <TabPanel id="packages" className={styles.tabPanel}>
+          <PackagesPanel shell={shell} />
+        </TabPanel>
       </Tabs>
     </div>
   );

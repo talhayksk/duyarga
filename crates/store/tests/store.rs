@@ -139,7 +139,7 @@ fn finding(
 #[test]
 fn open_configures_pragmas_and_records_migrations() {
     let (db, _dir) = open_db("pragmas");
-    assert_eq!(db.schema_version(), 10);
+    assert_eq!(db.schema_version(), 11);
     let conn = db.conn();
     let journal: String = conn
         .query_row("PRAGMA journal_mode", [], |r| r.get(0))
@@ -173,6 +173,7 @@ fn open_configures_pragmas_and_records_migrations() {
             (8, "test_runs".to_string(), NOW.to_string()),
             (9, "generated_tests_and_fixes".to_string(), NOW.to_string()),
             (10, "e2e_runs".to_string(), NOW.to_string()),
+            (11, "packages_updates".to_string(), NOW.to_string()),
         ]
     );
 }
@@ -407,6 +408,7 @@ fn round_three_tables_record_decisions_ai_calls_approvals_snapshots_and_fixes() 
             touches_tests: false,
             test_expectation_changed: false,
             test_result_id: None,
+            update_id: None,
             created_at: NOW,
             root_cause: None,
         },
@@ -435,6 +437,7 @@ fn round_three_tables_record_decisions_ai_calls_approvals_snapshots_and_fixes() 
             touches_tests: false,
             test_expectation_changed: false,
             test_result_id: None,
+            update_id: None,
             created_at: NOW,
             root_cause: None,
         }
@@ -460,7 +463,7 @@ fn reopening_an_up_to_date_database_is_a_noop() {
         settings::set(&db.conn(), "telemetry_enabled", &serde_json::json!(false), NOW).unwrap();
     }
     let db = Database::open(&path, NOW2).unwrap();
-    assert_eq!(db.schema_version(), 10);
+    assert_eq!(db.schema_version(), 11);
     assert!(!dir.join("backups").exists(), "no backup when nothing is pending");
     let value = settings::get(&db.conn(), "telemetry_enabled").unwrap();
     assert_eq!(value, Some(serde_json::json!(false)));
@@ -477,7 +480,7 @@ fn pending_migration_takes_a_backup_first_and_prunes_old_ones() {
     }
     // Same database opened by the newer build -> pending migrations + backup.
     let db = Database::open(&path, NOW2).unwrap();
-    assert_eq!(db.schema_version(), 10);
+    assert_eq!(db.schema_version(), 11);
     let backups: Vec<PathBuf> = std::fs::read_dir(dir.join("backups"))
         .unwrap()
         .map(|e| e.unwrap().path())
@@ -1260,7 +1263,7 @@ fn migration_0006_preserves_ai_rows_fk_links_and_extends_the_provider_check() {
     // Upgrade to the latest schema: migration 0006 rebuilds both tables with foreign keys off
     // (and later migrations apply on top).
     let db = Database::open(&path, NOW2).unwrap();
-    assert_eq!(db.schema_version(), 10);
+    assert_eq!(db.schema_version(), 11);
     assert!(dir.join("backups").exists(), "pre-5 backup was taken");
     let mut backup_names: Vec<String> = std::fs::read_dir(dir.join("backups"))
         .unwrap()
@@ -1455,7 +1458,7 @@ fn migration_0007_adds_active_testing_tables_and_rebuilds_approvals_without_null
 
     // Upgrade to the latest schema: migration 0007 rebuilds `approvals` with foreign keys off.
     let db = Database::open(&path, NOW2).unwrap();
-    assert_eq!(db.schema_version(), 10);
+    assert_eq!(db.schema_version(), 11);
     let conn = db.conn();
     let fk: i64 = conn.query_row("PRAGMA foreign_keys", [], |r| r.get(0)).unwrap();
     assert_eq!(fk, 1, "foreign keys are re-enabled after the migration");
@@ -1628,7 +1631,7 @@ fn migration_0008_adds_test_runs_and_results_with_constraints_and_recovery() {
     // Upgrade to the latest schema: migration 0008 applies on the schema-7 DB
     // (and 0009/0010 apply on top; the 0008 tables/constraints stay as asserted).
     let db = Database::open(&path, NOW2).unwrap();
-    assert_eq!(db.schema_version(), 10);
+    assert_eq!(db.schema_version(), 11);
     let conn = db.conn();
 
     // A run row starts as running with zero totals.
@@ -2019,7 +2022,7 @@ fn migration_0009_adds_generated_tests_and_test_fix_columns_preserving_rows() {
     // Upgrade to schema 10 (migration 0009 rebuilds ai_calls/approvals with FKs off;
     // 0010 extends the test framework CHECKs).
     let db = Database::open(&path, NOW2).unwrap();
-    assert_eq!(db.schema_version(), 10);
+    assert_eq!(db.schema_version(), 11);
     let conn = db.conn();
     let fk: i64 = conn.query_row("PRAGMA foreign_keys", [], |r| r.get(0)).unwrap();
     assert_eq!(fk, 1, "foreign keys are re-enabled after the migration");
@@ -2262,7 +2265,7 @@ fn migration_0010_extends_test_framework_checks_and_preserves_runs_results_and_l
     // Upgrade to schema 10 (migration 0010 rebuilds both test tables with the
     // `angular_e2e` framework value and FKs off + foreign_key_check).
     let db = Database::open(&path, NOW2).unwrap();
-    assert_eq!(db.schema_version(), 10);
+    assert_eq!(db.schema_version(), 11);
     let conn = db.conn();
     let fk: i64 = conn.query_row("PRAGMA foreign_keys", [], |r| r.get(0)).unwrap();
     assert_eq!(fk, 1, "foreign keys are re-enabled after the migration");
@@ -2383,4 +2386,224 @@ fn migration_0010_extends_test_framework_checks_and_preserves_runs_results_and_l
     assert_eq!(runs_left, 0);
     assert_eq!(results_left, 0);
     assert!(conn.execute("DELETE FROM workspaces WHERE id = 'ws-10'", []).is_ok());
+}
+
+#[test]
+fn migration_11_packages_updates_preserves_schema_10_rows_and_extends_checks() {
+    let dir = temp_dir("mig11");
+    let path = dir.join("duyarga.db");
+
+    // Build a schema-10 database (migrations 1..=10) with rows in every table
+    // whose CHECKs are extended by 0011 (ai_calls, approvals, fixes) plus a
+    // snapshot and an approval-referenced fix.
+    {
+        let db = Database::open_with_migrations(&path, &MIGRATIONS[..10], NOW).unwrap();
+        assert_eq!(db.schema_version(), 10);
+        let conn = db.conn();
+        insert_workspace(&conn, "ws-11", "C:/work/r11");
+        insert_session(&conn, "sess-11", "ws-11");
+        conn.execute(
+            "INSERT INTO ai_calls (id, session_id, workspace_id, provider, model, purpose,
+                                   linked_entity_type, linked_entity_id, context_manifest_json,
+                                   context_hash, context_bytes, status, created_at)
+             VALUES ('call-11', 'sess-11', 'ws-11', 'openai', 'gpt-4o-mini', 'test_fix', 'test_result',
+                     'res-1', '{}', 'h', 2, 'succeeded', ?1)",
+            rusqlite::params![NOW],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO approvals (id, session_id, kind, subject_type, subject_id, status,
+                                    payload_json, payload_hash, requested_at)
+             VALUES ('ap-11', 'sess-11', 'test_write', 'generated_test', 'gen-1', 'pending', '{}', 'ph', ?1)",
+            rusqlite::params![NOW],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO snapshots (id, session_id, workspace_id, purpose, ref_id, dir_path,
+                                    manifest_json, file_count, bytes, state, created_at)
+             VALUES ('snap-11', 'sess-11', 'ws-11', 'fix_apply', 'fix-11', 'snapshots/snap-11', '[]', 0, 0,
+                     'available', ?1)",
+            rusqlite::params![NOW],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO fixes (id, session_id, finding_id, origin, ai_call_id, state,
+                                base_manifest_json, files_json, diff_json, approval_id, snapshot_id,
+                                created_at)
+             VALUES ('fix-11', 'sess-11', NULL, 'ai_test_fix', 'call-11', 'applied', '[]', '[]', '{}',
+                     'ap-11', 'snap-11', ?1)",
+            rusqlite::params![NOW],
+        )
+        .unwrap();
+        // Pre-0011 CHECKs reject the new values.
+        assert!(conn
+            .execute(
+                "INSERT INTO ai_calls (id, session_id, workspace_id, provider, model, purpose,
+                                       context_manifest_json, context_hash, context_bytes, created_at)
+                 VALUES ('call-x', 'sess-11', 'ws-11', 'openai', 'm', 'update_fix', '{}', 'h', 2, ?1)",
+                rusqlite::params![NOW],
+            )
+            .is_err());
+        assert!(conn
+            .execute(
+                "INSERT INTO approvals (id, session_id, kind, subject_type, subject_id, payload_json,
+                                        payload_hash, requested_at)
+                 VALUES ('ap-x', 'sess-11', 'update_fix_apply', 'fix', 'fix-11', '{}', 'ph', ?1)",
+                rusqlite::params![NOW],
+            )
+            .is_err());
+    }
+
+    // Upgrade to schema 11 (0011 rebuilds ai_calls/approvals with FKs off and
+    // adds the packages tables).
+    let db = Database::open(&path, NOW2).unwrap();
+    assert_eq!(db.schema_version(), 11);
+    let conn = db.conn();
+    let fk: i64 = conn.query_row("PRAGMA foreign_keys", [], |r| r.get(0)).unwrap();
+    assert_eq!(fk, 1, "foreign keys are re-enabled after the migration");
+    let fk_violations: i64 = conn
+        .query_row("SELECT COUNT(*) FROM pragma_foreign_key_check", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(fk_violations, 0, "foreign_key_check is clean after 0011");
+
+    // Existing rows survive byte-for-byte and FKs are intact.
+    let call = duyarga_store::repos::ai::get_call(&conn, "call-11").unwrap().unwrap();
+    assert_eq!(call.purpose, "test_fix");
+    assert_eq!(call.status, "succeeded");
+    let fix = duyarga_store::repos::fixes::get(&conn, "fix-11").unwrap().unwrap();
+    assert_eq!(fix.ai_call_id.as_deref(), Some("call-11"), "fixes.ai_call_id was not nulled");
+    assert_eq!(fix.approval_id.as_deref(), Some("ap-11"));
+    assert_eq!(fix.snapshot_id.as_deref(), Some("snap-11"));
+    assert_eq!(fix.origin, "ai_test_fix");
+    let ap = duyarga_store::repos::approvals::get(&conn, "ap-11").unwrap().unwrap();
+    assert_eq!(ap.kind, "test_write");
+    assert_eq!(ap.status, "pending");
+
+    // Extended CHECK vocabularies.
+    conn.execute(
+        "INSERT INTO ai_calls (id, session_id, workspace_id, provider, model, purpose,
+                               linked_entity_type, linked_entity_id, context_manifest_json,
+                               context_hash, context_bytes, created_at)
+         VALUES ('call-11-u', 'sess-11', 'ws-11', 'openai', 'gpt-4o-mini', 'update_fix', 'update',
+                 'upd-11', '{}', 'h', 2, ?1)",
+        rusqlite::params![NOW],
+    )
+    .expect("ai_calls.purpose accepts update_fix");
+    conn.execute(
+        "INSERT INTO approvals (id, session_id, kind, subject_type, subject_id, payload_json,
+                                payload_hash, requested_at)
+         VALUES ('ap-11-u', 'sess-11', 'package_update', 'update', 'upd-11', '{}', 'ph', ?1)",
+        rusqlite::params![NOW],
+    )
+    .expect("approvals.kind accepts package_update");
+    conn.execute(
+        "INSERT INTO approvals (id, session_id, kind, subject_type, subject_id, payload_json,
+                                payload_hash, requested_at)
+         VALUES ('ap-11-f', 'sess-11', 'update_fix_apply', 'fix', 'fix-11', '{}', 'ph', ?1)",
+        rusqlite::params![NOW],
+    )
+    .expect("approvals.kind accepts update_fix_apply");
+    assert!(conn
+        .execute(
+            "INSERT INTO approvals (id, session_id, kind, subject_type, subject_id, payload_json,
+                                    payload_hash, requested_at)
+             VALUES ('ap-11-bad', 'sess-11', 'nope', 'fix', 'fix-11', '{}', 'ph', ?1)",
+            rusqlite::params![NOW],
+        )
+        .is_err());
+
+    // New packages tables enforce their vocabularies and FKs.
+    conn.execute(
+        "INSERT INTO package_inventories (id, session_id, workspace_id, state, created_at)
+         VALUES ('inv-11', 'sess-11', 'ws-11', 'complete', ?1)",
+        rusqlite::params![NOW],
+    )
+    .unwrap();
+    assert!(conn
+        .execute(
+            "INSERT INTO package_inventories (id, session_id, workspace_id, state, created_at)
+             VALUES ('inv-bad', 'sess-11', 'ws-11', 'weird', ?1)",
+            rusqlite::params![NOW],
+        )
+        .is_err());
+    conn.execute(
+        "INSERT INTO inventory_items (id, inventory_id, ecosystem, name, installed_version,
+                                      latest_source, update_type, is_direct, is_dev, is_outdated,
+                                      advisory_count, knowledge)
+         VALUES ('item-11', 'inv-11', 'nuget', 'Newtonsoft.Json', '12.0.3', 'registry', 'major', 1, 0, 1, 0, 'unknown')",
+        [],
+    )
+    .unwrap();
+    assert!(conn
+        .execute(
+            "INSERT INTO inventory_items (id, inventory_id, ecosystem, name)
+             VALUES ('item-bad', 'inv-11', 'pypi', 'x')",
+            [],
+        )
+        .is_err());
+    conn.execute(
+        "INSERT INTO package_advisories (id, inventory_item_id, osv_id, aliases_json, cve_ids_json,
+                                         severity, kb_snapshot_version, knowledge)
+         VALUES ('adv-11', 'item-11', 'GHSA-x', '[]', '[\"CVE-1\"]', 'high', '2026.12.21', 'known')",
+        [],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO update_plans (id, session_id, inventory_id, state, has_major, created_at)
+         VALUES ('plan-11', 'sess-11', 'inv-11', 'proposed', 1, ?1)",
+        rusqlite::params![NOW],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO updates (id, plan_id, session_id, inventory_id, approval_id, state, has_major,
+                              items_json, created_at)
+         VALUES ('upd-11', 'plan-11', 'sess-11', 'inv-11', 'ap-11-u', 'running', 1, '[]', ?1)",
+        rusqlite::params![NOW],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO update_plan_items (id, plan_id, inventory_item_id, package, ecosystem,
+                                        from_version, to_version, update_type)
+         VALUES ('upi-11', 'plan-11', 'item-11', 'Newtonsoft.Json', 'nuget', '12.0.3', '13.0.3', 'major')",
+        [],
+    )
+    .unwrap();
+    // Snapshots already accepted the package purposes from 0004.
+    conn.execute(
+        "INSERT INTO snapshots (id, session_id, workspace_id, purpose, ref_id, dir_path,
+                                manifest_json, file_count, bytes, state, created_at)
+         VALUES ('snap-11-u', 'sess-11', 'ws-11', 'package_update', 'upd-11', 'snapshots/snap-11-u', '[]', 0, 0,
+                 'available', ?1)",
+        rusqlite::params![NOW],
+    )
+    .expect("snapshots.purpose accepts package_update");
+    conn.execute(
+        "INSERT INTO snapshots (id, session_id, workspace_id, purpose, ref_id, dir_path,
+                                manifest_json, file_count, bytes, state, created_at)
+         VALUES ('snap-11-f', 'sess-11', 'ws-11', 'update_fix_apply', 'fix-11', 'snapshots/snap-11-f', '[]',
+                 0, 0, 'available', ?1)",
+        rusqlite::params![NOW],
+    )
+    .expect("snapshots.purpose accepts update_fix_apply");
+
+    // Startup recovery: approved/running updates become failed/APP_RESTARTED.
+    let changed = duyarga_store::repos::packages::recover_running(&conn, NOW2).unwrap();
+    assert_eq!(changed, 1);
+    let upd = duyarga_store::repos::packages::get_update(&conn, "upd-11").unwrap().unwrap();
+    assert_eq!(upd.state, "failed");
+    assert_eq!(upd.error_code.as_deref(), Some("APP_RESTARTED"));
+    assert_eq!(upd.finished_at.as_deref(), Some(NOW2));
+
+    // Deleting the session cascades through inventories/items/advisories/plans/updates.
+    conn.execute("DELETE FROM sessions WHERE id = 'sess-11'", []).unwrap();
+    assert!(duyarga_store::repos::packages::get_inventory(&conn, "inv-11").unwrap().is_none());
+    assert!(duyarga_store::repos::packages::get_item(&conn, "item-11").unwrap().is_none());
+    assert!(duyarga_store::repos::packages::list_advisories(&conn, "item-11").unwrap().is_empty());
+    assert!(duyarga_store::repos::packages::get_plan(&conn, "plan-11").unwrap().is_none());
+    assert!(duyarga_store::repos::packages::get_update(&conn, "upd-11").unwrap().is_none());
+    // fix-11 has no session FK cascade for update_id; the fix row itself cascades via session.
+    let fix_left: i64 = conn
+        .query_row("SELECT COUNT(*) FROM fixes WHERE id = 'fix-11'", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(fix_left, 0);
 }

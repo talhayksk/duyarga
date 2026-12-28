@@ -192,6 +192,7 @@ pub(crate) fn fix_row_to_detail(row: &FixRow) -> Result<FixDetail, ApiError> {
         rerun_run_id: row.rerun_run_id.clone(),
         rerun_outcome: row.rerun_outcome.clone(),
         rerun_note: row.rerun_note.clone(),
+        update_id: row.update_id.clone(),
     })
 }
 
@@ -420,6 +421,7 @@ pub(crate) fn finish_fix_ai_call(
                     session_id: &finding.session_id,
                     finding_id: Some(&finding.id),
                     test_result_id: None,
+                    update_id: None,
                     origin,
                     ai_call_id: Some(&call.id),
                     state: "proposed",
@@ -795,9 +797,15 @@ impl Engine {
                 json!({ "fix_id": fix.id, "guard_result": fix.guard_result }),
             ));
         }
-        let is_test_fix = fix.origin == "ai_test_fix"
-            || (fix.finding_id.is_none() && fix.test_result_id.is_some());
-        let (finding, test_result, workspace) = if is_test_fix {
+        let is_update_fix = fix.origin == "ai_update_fix";
+        let is_test_fix = !is_update_fix
+            && (fix.origin == "ai_test_fix"
+                || (fix.finding_id.is_none() && fix.test_result_id.is_some()));
+        let (finding, test_result, workspace) = if is_update_fix {
+            let (_session, workspace) =
+                crate::test_fix_cmd::load_session_workspace(self, &fix.session_id)?;
+            (None, None, workspace)
+        } else if is_test_fix {
             let test_result_id = fix
                 .test_result_id
                 .clone()
@@ -885,6 +893,15 @@ impl Engine {
                 "location": serde_json::from_str::<Value>(&finding.location_json).unwrap_or(Value::Null),
             });
         }
+        if is_update_fix {
+            payload["origin"] = json!(fix.origin);
+            payload["update_fix"] = json!({
+                "update_id": fix.update_id,
+                "rerun": "full_build_and_tests",
+                "root_cause": detail.root_cause,
+                "test_expectation_changed": fix.test_expectation_changed,
+            });
+        }
         if let Some(result) = &test_result {
             payload["origin"] = json!(fix.origin);
             payload["test_fix"] = json!({
@@ -909,10 +926,7 @@ impl Engine {
         }
         let payload_json = serde_json::to_string(&payload).map_err(|e| ApiError::internal(e.to_string()))?;
         let payload_hash = hash_canonical(&payload).map_err(|e| ApiError::internal(e.to_string()))?;
-        let confirmations = p
-            .confirmations
-            .clone()
-            .filter(|c| c.major_risk.is_some() || c.test_expectation_change.is_some());
+        let confirmations = p.confirmations.clone().filter(|c| !c.is_empty());
         let confirmations_json = confirmations
             .as_ref()
             .map(serde_json::to_string)
@@ -932,7 +946,7 @@ impl Engine {
                     &NewApprovalRow {
                         id: &approval_id,
                         session_id: Some(&fix.session_id),
-                        kind: "fix_apply",
+                        kind: if is_update_fix { "update_fix_apply" } else { "fix_apply" },
                         subject_type: "fix",
                         subject_id: &fix.id,
                         payload_json: &payload_json,
@@ -986,15 +1000,17 @@ impl Engine {
             }
             None => None,
         };
-        let is_test_fix = fix.origin == "ai_test_fix"
-            || (fix.finding_id.is_none() && fix.test_result_id.is_some());
+        let is_update_fix = fix.origin == "ai_update_fix";
+        let is_test_fix = !is_update_fix
+            && (fix.origin == "ai_test_fix"
+                || (fix.finding_id.is_none() && fix.test_result_id.is_some()));
         let workspace = if let Some(finding) = &finding {
             let conn = self.db.conn();
             workspaces::get(&conn, &finding.workspace_id)
                 .map_err(map_store_error)?
                 .ok_or_else(|| ApiError::internal("workspace of the fix is missing"))?
-        } else if is_test_fix {
-            // Test fixes have no finding; the workspace comes from the session (#16).
+        } else if is_test_fix || is_update_fix {
+            // Test/update fixes have no finding; the workspace comes from the session (#16/#20).
             let (_session, workspace) =
                 crate::test_fix_cmd::load_session_workspace(self, &fix.session_id)?;
             workspace
@@ -1385,6 +1401,7 @@ impl Engine {
                         session_id: &finding.session_id,
                         finding_id: Some(&finding.id),
                         test_result_id: None,
+                        update_id: None,
                         origin: "user_edited",
                         ai_call_id: None,
                         state: "proposed",

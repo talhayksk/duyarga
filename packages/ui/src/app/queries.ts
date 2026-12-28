@@ -16,15 +16,21 @@ import {
   errorCode,
   errorMessage,
   fetchAllFindings,
+  toFixProposalView,
   toKbHistoryView,
   toKbUpdateOutcome,
+  toPackageInventoryView,
+  toPackageUpdateView,
   toReportPreviewView,
   toTestDiscoveryView,
   toTestHistoryView,
   toTestRunDetailView,
   toTestScreenshotView,
+  type FixProposalView,
   type KbUpdateOutcome,
   type KbUpdateRunView,
+  type PackageInventoryView,
+  type PackageUpdateView,
   type ReportContentView,
   type ShellData,
   type TestRunDetailView,
@@ -373,5 +379,67 @@ export function useTestScreenshot(
     enabled: testResultId !== null && testResultId !== '',
     retry: false,
     staleTime: Infinity,
+  });
+}
+
+/* ------------------------------------------------------------------ */
+/* Round 10 (#18/#19/#20): package inventory, update, post-update fix  */
+/* ------------------------------------------------------------------ */
+
+/** E-28 live step polling interval while the update is running (#19). */
+export const PACKAGE_UPDATE_POLL_MS = 800;
+
+/** `packages.inventory.latest` — latest stored inventory or null (E-26). */
+export function usePackageInventoryLatest(): UseQueryResult<PackageInventoryView | null> {
+  const { client } = useIpc();
+  return useQuery({
+    queryKey: ['package-inventory', 'latest'],
+    queryFn: async () =>
+      toPackageInventoryView(await client.request('packages.inventory.latest', {})),
+  });
+}
+
+/**
+ * `packages.update.get` — live steps and result of one update (E-28). While the
+ * update is running/verifying the query polls every ~800 ms in addition to
+ * `evt.packages.updated` invalidations.
+ */
+export function usePackageUpdate(
+  updateId: string | null,
+): UseQueryResult<PackageUpdateView | null> {
+  const { client } = useIpc();
+  return useQuery({
+    queryKey: ['package-update', updateId],
+    queryFn: async () =>
+      toPackageUpdateView(
+        await client.request('packages.update.get', { update_id: updateId ?? '' }),
+      ),
+    enabled: updateId !== null && updateId !== '',
+    refetchInterval: (query) => {
+      const state = query.state.data?.state ?? '';
+      return state === 'proposed' || state === 'approved' || state === 'running' || state === 'applied'
+        ? PACKAGE_UPDATE_POLL_MS
+        : false;
+    },
+  });
+}
+
+/** `fix.get` for an `ai_update_fix` proposal of an update (E-29); polls while the rerun settles. */
+export function usePackageUpdateFix(
+  fixId: string | null,
+  active: boolean,
+): UseQueryResult<FixProposalView | null> {
+  const { client } = useIpc();
+  return useQuery({
+    queryKey: ['package-update-fix', fixId],
+    queryFn: async () =>
+      toFixProposalView(await client.request('fix.get', { fix_id: fixId ?? '' })),
+    enabled: fixId !== null && fixId !== '',
+    refetchInterval: (query) => {
+      if (!active) return false;
+      const fix = query.state.data;
+      if (!fix) return PACKAGE_UPDATE_POLL_MS;
+      return fix.state === 'applied' && fix.rescanOutcome === null ? PACKAGE_UPDATE_POLL_MS : false;
+    },
   });
 }

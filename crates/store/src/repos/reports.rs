@@ -72,6 +72,8 @@ pub struct SessionReportData {
     pub test_results: Vec<TestResultRow>,
     /// Generated test proposals of the session (#14), oldest first.
     pub generated_tests: Vec<GeneratedTestRow>,
+    /// Package updates of the session (#19/#20), oldest first.
+    pub updates: Vec<UpdateRow>,
 }
 
 fn query_rows<T>(
@@ -167,6 +169,14 @@ pub fn load_session_report(
     let test_runs = crate::repos::tests::runs_for_session(conn, session_id)?;
     let test_results = crate::repos::tests::results_for_session(conn, session_id)?;
     let generated_tests = crate::repos::generated::list_for_session(conn, session_id)?;
+    let updates = query_rows(
+        conn,
+        &format!(
+            "SELECT {UPDATE_COLUMNS} FROM updates WHERE session_id = ?1 ORDER BY created_at ASC, id ASC"
+        ),
+        session_id,
+        UpdateRow::from_row,
+    )?;
     Ok(Some(SessionReportData {
         session,
         workspace,
@@ -184,5 +194,6 @@ pub fn load_session_report(
         test_runs,
         test_results,
         generated_tests,
+        updates,
     }))
 }

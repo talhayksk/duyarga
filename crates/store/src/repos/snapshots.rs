@@ -35,6 +35,16 @@ pub fn get(conn: &Connection, id: &str) -> Result<Option<SnapshotRow>, StoreErro
         .optional()?)
 }
 
+/// Replaces the stored manifest while the snapshot is still available (the
+/// package update run records the after-state hashes once verification ends).
+pub fn set_manifest(conn: &Connection, id: &str, manifest_json: &str) -> Result<bool, StoreError> {
+    let changed = conn.execute(
+        "UPDATE snapshots SET manifest_json = ?2 WHERE id = ?1 AND state = 'available'",
+        params![id, manifest_json],
+    )?;
+    Ok(changed == 1)
+}
+
 pub fn mark_restored(conn: &Connection, id: &str, restored_at: &str) -> Result<bool, StoreError> {
     let changed = conn.execute(
         "UPDATE snapshots SET state = 'restored', restored_at = ?2 WHERE id = ?1 AND state = 'available'",

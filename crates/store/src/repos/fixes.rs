@@ -6,15 +6,16 @@ use rusqlite::{params, Connection, OptionalExtension};
 
 pub fn insert(conn: &Connection, f: &NewFixRow<'_>) -> Result<(), StoreError> {
     conn.execute(
-        "INSERT INTO fixes (id, session_id, finding_id, test_result_id, origin, ai_call_id, state,
+        "INSERT INTO fixes (id, session_id, finding_id, test_result_id, update_id, origin, ai_call_id, state,
                             base_manifest_json, files_json, diff_json, summary_added, summary_removed,
                             guard_result, touches_tests, test_expectation_changed, created_at, root_cause)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)",
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)",
         params![
             f.id,
             f.session_id,
             f.finding_id,
             f.test_result_id,
+            f.update_id,
             f.origin,
             f.ai_call_id,
             f.state,
@@ -123,6 +124,32 @@ pub fn mark_reverted(conn: &Connection, id: &str, reverted_at: &str) -> Result<b
         params![id, reverted_at],
     )?;
     Ok(changed == 1)
+}
+
+/// Latest fix linked to a package update (`origin='ai_update_fix'`, #20).
+pub fn latest_for_update(conn: &Connection, update_id: &str) -> Result<Option<FixRow>, StoreError> {
+    Ok(conn
+        .query_row(
+            &format!(
+                "SELECT {FIX_COLUMNS} FROM fixes WHERE update_id = ?1 ORDER BY created_at DESC, id DESC LIMIT 1"
+            ),
+            params![update_id],
+            FixRow::from_row,
+        )
+        .optional()?)
+}
+
+/// All fixes linked to a package update, oldest first (#20).
+pub fn list_for_update(conn: &Connection, update_id: &str) -> Result<Vec<FixRow>, StoreError> {
+    let mut stmt = conn.prepare(&format!(
+        "SELECT {FIX_COLUMNS} FROM fixes WHERE update_id = ?1 ORDER BY created_at ASC, id ASC"
+    ))?;
+    let rows = stmt.query_map(params![update_id], FixRow::from_row)?;
+    let mut out = Vec::new();
+    for row in rows {
+        out.push(row?);
+    }
+    Ok(out)
 }
 
 /// Records the single-test rerun of an applied test fix (#16): run id, outcome

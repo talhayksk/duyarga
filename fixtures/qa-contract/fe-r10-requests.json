@@ -1,0 +1,91 @@
+{
+  "round": 10,
+  "tickets": ["#18", "#19", "#20"],
+  "note": "Cross-layer contract fixture for round 10 (package inventory, approved update, post-update AI fix): packages.inventory.latest, packages.inventory.refresh, packages.prepareUpdate (items [{inventory_item_id, to_version}]), approvals.decide (package_update with confirmations {major_ack:true}), packages.update.get, packages.fix.prepareAi, ai.decide (update_fix), fix.get, fix.prepareApply, approvals.decide (fix_apply), fix.revert and packages.update.revert. Placeholders: <INVENTORY_ID>, <INVENTORY_ITEM_ID>, <APPROVAL_ID>, <UPDATE_ID>, <AI_CALL_ID>, <FIX_ID>, <CLIENT_REQUEST_ID>. Consumed by packages/ui/src/r10-cross-layer.test.tsx (FE emits these shapes against the BE-shaped MockTransport) and reusable for a QA cross-layer replay against the real core. FE sends client_request_id as pkg-update-<approval_id> / pkg-fix-<approval_id>; the fixture normalizes it to <CLIENT_REQUEST_ID>.",
+  "steps": [
+    {
+      "step": "packages-inventory-latest",
+      "method": "packages.inventory.latest",
+      "params": {},
+      "expectKeys": ["inventory"]
+    },
+    {
+      "step": "packages-inventory-refresh",
+      "method": "packages.inventory.refresh",
+      "params": {},
+      "expectKeys": ["inventory"]
+    },
+    {
+      "step": "packages-prepare-update",
+      "method": "packages.prepareUpdate",
+      "params": {
+        "inventory_id": "<INVENTORY_ID>",
+        "items": [{ "inventory_item_id": "<INVENTORY_ITEM_ID>", "to_version": "13.0.3" }]
+      },
+      "expectKeys": ["approval_id", "payload_hash", "payload"]
+    },
+    {
+      "step": "approvals-package-update",
+      "method": "approvals.decide",
+      "params": {
+        "approval_id": "<APPROVAL_ID>",
+        "decision": "approve",
+        "confirmations": { "major_ack": true },
+        "client_request_id": "<CLIENT_REQUEST_ID>"
+      },
+      "expectKeys": ["approval", "update_id"]
+    },
+    {
+      "step": "packages-update-get",
+      "method": "packages.update.get",
+      "params": { "update_id": "<UPDATE_ID>" },
+      "expectKeys": ["id", "inventory_id", "session_id", "state", "has_major", "items", "files", "steps"]
+    },
+    {
+      "step": "packages-fix-prepare-ai",
+      "method": "packages.fix.prepareAi",
+      "params": { "update_id": "<UPDATE_ID>" },
+      "expectKeys": ["ai_call_id", "update_id", "provider", "connection_kind", "provider_label", "items", "not_sent"]
+    },
+    {
+      "step": "update-fix-ai-decide",
+      "method": "ai.decide",
+      "params": { "ai_call_id": "<AI_CALL_ID>", "decision": "approve" },
+      "expectKeys": ["ai_call_id", "status", "decision", "fix_id"]
+    },
+    {
+      "step": "update-fix-get",
+      "method": "fix.get",
+      "params": { "fix_id": "<FIX_ID>" },
+      "expectKeys": ["fix_id", "origin", "update_id", "state", "root_cause", "files", "guard_result", "test_expectation_changed"]
+    },
+    {
+      "step": "update-fix-prepare-apply",
+      "method": "fix.prepareApply",
+      "params": { "fix_id": "<FIX_ID>" },
+      "expectKeys": ["approval_id", "fix_id", "payload_hash", "payload", "requires_confirmations"]
+    },
+    {
+      "step": "approvals-update-fix-apply",
+      "method": "approvals.decide",
+      "params": {
+        "approval_id": "<APPROVAL_ID>",
+        "decision": "approve",
+        "client_request_id": "<CLIENT_REQUEST_ID>"
+      },
+      "expectKeys": ["approval", "update_id"]
+    },
+    {
+      "step": "update-fix-revert",
+      "method": "fix.revert",
+      "params": { "fix_id": "<FIX_ID>" },
+      "expectKeys": ["fix_id", "state"]
+    },
+    {
+      "step": "packages-update-revert",
+      "method": "packages.update.revert",
+      "params": { "update_id": "<UPDATE_ID>" },
+      "expectKeys": ["id", "state"]
+    }
+  ]
+}

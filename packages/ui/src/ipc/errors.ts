@@ -185,6 +185,24 @@ const MESSAGES: Record<string, string> = {
   RUNNER_ERROR: 'Test koşucusu beklenmeyen bir hata döndürdü. Testler çalıştırılamadı.',
   SPAWN_FAILED: 'Test koşucusu başlatılamadı. Testler çalıştırılmadı.',
   IO_ERROR: 'Test çalıştırması sırasında dosya okunamadı veya yazılamadı.',
+  /* --- round 10 (#18/#19/#20 package inventory, update, update fix) codes --- */
+  INVENTORY_NOT_FOUND: 'Paket envanteri bulunamadı. Envanteri yeniden çıkarın.',
+  PACKAGE_INVENTORY_NOT_FOUND: 'Paket envanteri bulunamadı. Envanteri yeniden çıkarın.',
+  INVENTORY_READ_FAILED:
+    'Paket envanteri okunamadı. Envanteri yeniden çıkarmayı deneyin.',
+  INVENTORY_BAD_FORMAT:
+    'Paket dosyaları okunamadı (biçim beklenenden farklı). Envanter çıkarılamadı.',
+  INVENTORY_UNREADABLE:
+    'Paket dosyaları okunamadı (erişim izni yok). Envanter çıkarılamadı.',
+  UPDATE_NOT_FOUND: 'Güncelleme kaydı bulunamadı.',
+  PACKAGE_UPDATE_NOT_FOUND: 'Güncelleme kaydı bulunamadı.',
+  UPDATE_INVALID_STATE:
+    'Güncelleme bu adımda bu işlemi kabul etmiyor; ekranı yenileyip yeniden deneyin.',
+  UPDATE_REVERT_CONFLICT: 'Geri alınamaz: dosya güncellemeden sonra değiştirilmiş.',
+  UPDATE_FIX_NOT_APPLICABLE:
+    'Bu güncelleme için AI düzeltmesi uygulanamaz (güncelleme doğrulanmadı durumunda değil). Durum değişmedi.',
+  UPDATE_FIX_BAD_RESPONSE:
+    'AI yanıtı uygulanabilir bir düzeltme içermiyor. Yeniden deneyin.',
 };
 
 const FALLBACK = 'Beklenmeyen bir hata oluştu. Yeniden deneyin.';
@@ -253,5 +271,12 @@ export function userMessageForError(error: ErrorLike): string {
     return MESSAGES.REPORT_WRITE_FAILED as string;
   }
 
-  return MESSAGES[code] ?? FALLBACK;
+  const mapped = MESSAGES[code];
+  if (mapped !== undefined) return mapped;
+  // Unknown inventory/update read failures share one honest read-failure copy.
+  if (code.startsWith('INVENTORY_')) return MESSAGES.INVENTORY_READ_FAILED as string;
+  if (code.startsWith('UPDATE_')) {
+    return 'Güncelleme işlemi tamamlanamadı; ekranı yenileyip yeniden deneyin.';
+  }
+  return FALLBACK;
 }

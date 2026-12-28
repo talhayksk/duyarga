@@ -836,6 +836,8 @@ pub struct NewFixRow<'a> {
     pub finding_id: Option<&'a str>,
     /// Failed test result a test fix repairs (#16); `None` for finding fixes.
     pub test_result_id: Option<&'a str>,
+    /// Package update a post-update fix belongs to (#20); `None` otherwise.
+    pub update_id: Option<&'a str>,
     pub origin: &'a str,
     pub ai_call_id: Option<&'a str>,
     pub state: &'a str,
@@ -1432,3 +1434,355 @@ pub struct NewGeneratedTestRow<'a> {
 }
 
 
+
+// ---------------------------------------------------------------------------
+// packages (#18/#19/#20)
+// ---------------------------------------------------------------------------
+
+pub const PACKAGE_INVENTORY_COLUMNS: &str = "id, session_id, workspace_id, state, dotnet_tfm_json, \
+dotnet_sdk_json, sdk_guidance_json, angular_version, lockfiles_json, summary_json, notes_json, created_at";
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct PackageInventoryRow {
+    pub id: String,
+    pub session_id: String,
+    pub workspace_id: String,
+    pub state: String,
+    pub dotnet_tfm_json: Option<String>,
+    pub dotnet_sdk_json: Option<String>,
+    pub sdk_guidance_json: Option<String>,
+    pub angular_version: Option<String>,
+    pub lockfiles_json: Option<String>,
+    pub summary_json: Option<String>,
+    pub notes_json: Option<String>,
+    pub created_at: String,
+}
+
+impl PackageInventoryRow {
+    pub fn from_row(row: &Row<'_>) -> rusqlite::Result<Self> {
+        Ok(Self {
+            id: row.get("id")?,
+            session_id: row.get("session_id")?,
+            workspace_id: row.get("workspace_id")?,
+            state: row.get("state")?,
+            dotnet_tfm_json: row.get("dotnet_tfm_json")?,
+            dotnet_sdk_json: row.get("dotnet_sdk_json")?,
+            sdk_guidance_json: row.get("sdk_guidance_json")?,
+            angular_version: row.get("angular_version")?,
+            lockfiles_json: row.get("lockfiles_json")?,
+            summary_json: row.get("summary_json")?,
+            notes_json: row.get("notes_json")?,
+            created_at: row.get("created_at")?,
+        })
+    }
+}
+
+pub struct NewPackageInventoryRow<'a> {
+    pub id: &'a str,
+    pub session_id: &'a str,
+    pub workspace_id: &'a str,
+    pub state: &'a str,
+    pub dotnet_tfm_json: Option<&'a str>,
+    pub dotnet_sdk_json: Option<&'a str>,
+    pub sdk_guidance_json: Option<&'a str>,
+    pub angular_version: Option<&'a str>,
+    pub lockfiles_json: Option<&'a str>,
+    pub summary_json: Option<&'a str>,
+    pub notes_json: Option<&'a str>,
+    pub created_at: &'a str,
+}
+
+pub const INVENTORY_ITEM_COLUMNS: &str = "id, inventory_id, ecosystem, name, installed_version, \
+requested_range, is_direct, is_dev, latest_version, latest_source, proposed_version, update_type, \
+is_outdated, advisory_count, source_file, dependency_kind, knowledge, seq";
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct InventoryItemRow {
+    pub id: String,
+    pub inventory_id: String,
+    pub ecosystem: String,
+    pub name: String,
+    pub installed_version: Option<String>,
+    pub requested_range: Option<String>,
+    pub is_direct: bool,
+    pub is_dev: bool,
+    pub latest_version: Option<String>,
+    pub latest_source: String,
+    pub proposed_version: Option<String>,
+    pub update_type: String,
+    pub is_outdated: bool,
+    pub advisory_count: u32,
+    pub source_file: Option<String>,
+    pub dependency_kind: Option<String>,
+    pub knowledge: String,
+    pub seq: u32,
+}
+
+impl InventoryItemRow {
+    pub fn from_row(row: &Row<'_>) -> rusqlite::Result<Self> {
+        Ok(Self {
+            id: row.get("id")?,
+            inventory_id: row.get("inventory_id")?,
+            ecosystem: row.get("ecosystem")?,
+            name: row.get("name")?,
+            installed_version: row.get("installed_version")?,
+            requested_range: row.get("requested_range")?,
+            is_direct: row.get::<_, i64>("is_direct")? != 0,
+            is_dev: row.get::<_, i64>("is_dev")? != 0,
+            latest_version: row.get("latest_version")?,
+            latest_source: row.get("latest_source")?,
+            proposed_version: row.get("proposed_version")?,
+            update_type: row.get("update_type")?,
+            is_outdated: row.get::<_, i64>("is_outdated")? != 0,
+            advisory_count: row.get::<_, i64>("advisory_count")? as u32,
+            source_file: row.get("source_file")?,
+            dependency_kind: row.get("dependency_kind")?,
+            knowledge: row.get("knowledge")?,
+            seq: row.get::<_, i64>("seq")? as u32,
+        })
+    }
+}
+
+pub struct NewInventoryItemRow<'a> {
+    pub id: &'a str,
+    pub inventory_id: &'a str,
+    pub ecosystem: &'a str,
+    pub name: &'a str,
+    pub installed_version: Option<&'a str>,
+    pub requested_range: Option<&'a str>,
+    pub is_direct: bool,
+    pub is_dev: bool,
+    pub latest_version: Option<&'a str>,
+    pub latest_source: &'a str,
+    pub proposed_version: Option<&'a str>,
+    pub update_type: &'a str,
+    pub is_outdated: bool,
+    pub advisory_count: u32,
+    pub source_file: Option<&'a str>,
+    pub dependency_kind: Option<&'a str>,
+    pub knowledge: &'a str,
+    pub seq: u32,
+}
+
+pub const PACKAGE_ADVISORY_COLUMNS: &str = "id, inventory_item_id, osv_id, aliases_json, cve_ids_json, \
+summary, severity, severity_source, cvss_score, cvss_vector, kev, kev_due_date, epss_score, \
+epss_percentile, fixed_versions_json, kb_snapshot_version, knowledge";
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct PackageAdvisoryRow {
+    pub id: String,
+    pub inventory_item_id: String,
+    pub osv_id: String,
+    pub aliases_json: String,
+    pub cve_ids_json: String,
+    pub summary: Option<String>,
+    pub severity: String,
+    pub severity_source: Option<String>,
+    pub cvss_score: Option<f64>,
+    pub cvss_vector: Option<String>,
+    pub kev: Option<bool>,
+    pub kev_due_date: Option<String>,
+    pub epss_score: Option<f64>,
+    pub epss_percentile: Option<f64>,
+    pub fixed_versions_json: String,
+    pub kb_snapshot_version: String,
+    pub knowledge: String,
+}
+
+impl PackageAdvisoryRow {
+    pub fn from_row(row: &Row<'_>) -> rusqlite::Result<Self> {
+        Ok(Self {
+            id: row.get("id")?,
+            inventory_item_id: row.get("inventory_item_id")?,
+            osv_id: row.get("osv_id")?,
+            aliases_json: row.get("aliases_json")?,
+            cve_ids_json: row.get("cve_ids_json")?,
+            summary: row.get("summary")?,
+            severity: row.get("severity")?,
+            severity_source: row.get("severity_source")?,
+            cvss_score: row.get("cvss_score")?,
+            cvss_vector: row.get("cvss_vector")?,
+            kev: row.get::<_, Option<i64>>("kev")?.map(|v| v != 0),
+            kev_due_date: row.get("kev_due_date")?,
+            epss_score: row.get("epss_score")?,
+            epss_percentile: row.get("epss_percentile")?,
+            fixed_versions_json: row.get("fixed_versions_json")?,
+            kb_snapshot_version: row.get("kb_snapshot_version")?,
+            knowledge: row.get("knowledge")?,
+        })
+    }
+}
+
+pub struct NewPackageAdvisoryRow<'a> {
+    pub id: &'a str,
+    pub inventory_item_id: &'a str,
+    pub osv_id: &'a str,
+    pub aliases_json: &'a str,
+    pub cve_ids_json: &'a str,
+    pub summary: Option<&'a str>,
+    pub severity: &'a str,
+    pub severity_source: Option<&'a str>,
+    pub cvss_score: Option<f64>,
+    pub cvss_vector: Option<&'a str>,
+    pub kev: Option<bool>,
+    pub kev_due_date: Option<&'a str>,
+    pub epss_score: Option<f64>,
+    pub epss_percentile: Option<f64>,
+    pub fixed_versions_json: &'a str,
+    pub kb_snapshot_version: &'a str,
+    pub knowledge: &'a str,
+}
+
+pub const UPDATE_PLAN_COLUMNS: &str = "id, session_id, inventory_id, state, has_major, files_json, created_at, decided_at";
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct UpdatePlanRow {
+    pub id: String,
+    pub session_id: String,
+    pub inventory_id: String,
+    pub state: String,
+    pub has_major: bool,
+    pub files_json: String,
+    pub created_at: String,
+    pub decided_at: Option<String>,
+}
+
+impl UpdatePlanRow {
+    pub fn from_row(row: &Row<'_>) -> rusqlite::Result<Self> {
+        Ok(Self {
+            id: row.get("id")?,
+            session_id: row.get("session_id")?,
+            inventory_id: row.get("inventory_id")?,
+            state: row.get("state")?,
+            has_major: row.get::<_, i64>("has_major")? != 0,
+            files_json: row.get("files_json")?,
+            created_at: row.get("created_at")?,
+            decided_at: row.get("decided_at")?,
+        })
+    }
+}
+
+pub struct NewUpdatePlanRow<'a> {
+    pub id: &'a str,
+    pub session_id: &'a str,
+    pub inventory_id: &'a str,
+    pub state: &'a str,
+    pub has_major: bool,
+    pub files_json: &'a str,
+    pub created_at: &'a str,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct UpdatePlanItemRow {
+    pub id: String,
+    pub plan_id: String,
+    pub inventory_item_id: String,
+    pub package: String,
+    pub ecosystem: String,
+    pub from_version: String,
+    pub to_version: String,
+    pub update_type: String,
+}
+
+pub const UPDATE_PLAN_ITEM_COLUMNS: &str =
+    "id, plan_id, inventory_item_id, package, ecosystem, from_version, to_version, update_type";
+
+impl UpdatePlanItemRow {
+    pub fn from_row(row: &Row<'_>) -> rusqlite::Result<Self> {
+        Ok(Self {
+            id: row.get("id")?,
+            plan_id: row.get("plan_id")?,
+            inventory_item_id: row.get("inventory_item_id")?,
+            package: row.get("package")?,
+            ecosystem: row.get("ecosystem")?,
+            from_version: row.get("from_version")?,
+            to_version: row.get("to_version")?,
+            update_type: row.get("update_type")?,
+        })
+    }
+}
+
+pub struct NewUpdatePlanItemRow<'a> {
+    pub id: &'a str,
+    pub plan_id: &'a str,
+    pub inventory_item_id: &'a str,
+    pub package: &'a str,
+    pub ecosystem: &'a str,
+    pub from_version: &'a str,
+    pub to_version: &'a str,
+    pub update_type: &'a str,
+}
+
+pub const UPDATE_COLUMNS: &str = "id, plan_id, session_id, inventory_id, approval_id, snapshot_id, \
+state, has_major, items_json, files_json, steps_json, diff, build_ok, test_summary_json, \
+error_code, error_message, guidance, dotnet_test_run_id, angular_test_run_id, created_at, \
+started_at, finished_at, reverted_at";
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct UpdateRow {
+    pub id: String,
+    pub plan_id: String,
+    pub session_id: String,
+    pub inventory_id: String,
+    pub approval_id: Option<String>,
+    pub snapshot_id: Option<String>,
+    pub state: String,
+    pub has_major: bool,
+    pub items_json: String,
+    pub files_json: String,
+    pub steps_json: String,
+    pub diff: Option<String>,
+    pub build_ok: Option<bool>,
+    pub test_summary_json: Option<String>,
+    pub error_code: Option<String>,
+    pub error_message: Option<String>,
+    pub guidance: Option<String>,
+    pub dotnet_test_run_id: Option<String>,
+    pub angular_test_run_id: Option<String>,
+    pub created_at: String,
+    pub started_at: Option<String>,
+    pub finished_at: Option<String>,
+    pub reverted_at: Option<String>,
+}
+
+impl UpdateRow {
+    pub fn from_row(row: &Row<'_>) -> rusqlite::Result<Self> {
+        Ok(Self {
+            id: row.get("id")?,
+            plan_id: row.get("plan_id")?,
+            session_id: row.get("session_id")?,
+            inventory_id: row.get("inventory_id")?,
+            approval_id: row.get("approval_id")?,
+            snapshot_id: row.get("snapshot_id")?,
+            state: row.get("state")?,
+            has_major: row.get::<_, i64>("has_major")? != 0,
+            items_json: row.get("items_json")?,
+            files_json: row.get("files_json")?,
+            steps_json: row.get("steps_json")?,
+            diff: row.get("diff")?,
+            build_ok: row.get::<_, Option<i64>>("build_ok")?.map(|v| v != 0),
+            test_summary_json: row.get("test_summary_json")?,
+            error_code: row.get("error_code")?,
+            error_message: row.get("error_message")?,
+            guidance: row.get("guidance")?,
+            dotnet_test_run_id: row.get("dotnet_test_run_id")?,
+            angular_test_run_id: row.get("angular_test_run_id")?,
+            created_at: row.get("created_at")?,
+            started_at: row.get("started_at")?,
+            finished_at: row.get("finished_at")?,
+            reverted_at: row.get("reverted_at")?,
+        })
+    }
+}
+
+pub struct NewUpdateRow<'a> {
+    pub id: &'a str,
+    pub plan_id: &'a str,
+    pub session_id: &'a str,
+    pub inventory_id: &'a str,
+    pub approval_id: Option<&'a str>,
+    pub state: &'a str,
+    pub has_major: bool,
+    pub items_json: &'a str,
+    pub created_at: &'a str,
+}

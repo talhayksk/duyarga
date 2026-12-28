@@ -42,4 +42,8 @@ rerun_outcome: string | null,
 /**
  * Fixed Turkish note when the rerun could not verify the fix (e.g. skipped / not run) (#16).
  */
-rerun_note: string | null, };
+rerun_note: string | null, 
+/**
+ * Package update a post-update fix belongs to (`origin = ai_update_fix`, #20); null otherwise.
+ */
+update_id?: string, };
