@@ -41,7 +41,7 @@ use duyarga_forge::github::{
 };
 use duyarga_forge::gitcli::{
     self, build_git_args, commit_args, commit_subject_args, current_branch_args, git_env,
-    is_git_missing, parse_numstat_z, parse_status_porcelain_v2, push_args, remote_url_args,
+    is_git_missing, parse_numstat_z, parse_status_porcelain_v2, remote_url_args,
     rev_parse_verify_args, switch_create_args, toplevel_args, toplevel_matches, validate_branch_name,
     validate_message, validate_relative_path, validate_remote_name, GitRunner, GitRunRequest,
     GitRunResult, GIT_MUTATION_TIMEOUT_SECS, GIT_PUSH_TIMEOUT_SECS, GIT_READ_TIMEOUT_SECS,
@@ -95,6 +95,7 @@ impl ForgeRuntime {
             Err(_) => Arc::new(UnavailableGitHubTransport),
         };
         let client_id = duyarga_forge::github_client_id_from_env();
+        gitcli::cleanup_stale_askpass_dirs();
         Self {
             transport,
             git: Arc::new(gitcli::SystemGitRunner),
@@ -2770,16 +2771,34 @@ fn run_push(
         .name
         .clone()
         .unwrap_or_else(|| "origin".to_string());
+    // S2-02: while the one-shot GIT_ASKPASS helper/token file exists, the push
+    // runs with a fresh EMPTY `core.hooksPath` so a repo-controlled `pre-push`
+    // hook cannot run or read the helper. Commit/branch hooks are unchanged.
+    let hooks = match gitcli::create_empty_hooks_dir() {
+        Ok(h) => h,
+        Err(err) => {
+            return OpResult::failed(
+                "failed",
+                ErrorCode::GitActionFailed,
+                ApiError::with_details(
+                    ErrorCode::GitActionFailed,
+                    err.message,
+                    json!({ "reason": "git_io", "retryable": false }),
+                ),
+            )
+        }
+    };
     let result = match run_git(
         engine,
         Path::new(&workspace.path),
-        push_args(&remote, &payload.branch),
+        gitcli::push_args_with_hooks_dir(&remote, &payload.branch, &hooks.dir),
         GIT_PUSH_TIMEOUT_SECS,
         Some(token.to_string()),
     ) {
         Ok(r) => r,
         Err(err) => return OpResult::failed("failed", ErrorCode::GitActionFailed, err),
     };
+    drop(hooks);
     let summary = output_summary_of(&result, Some(token));
     if result.success {
         let mut op = OpResult::success();

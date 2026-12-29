@@ -1,10 +1,12 @@
 //! System `git` CLI wrapper (architecture §6.5).
 //!
-//! * Every invocation is `git -C <workspace> -c color.ui=false -c
-//!   core.pager=cat -c credential.helper= -c core.sshCommand= -c
-//!   http.https://github.com/.extraheader= <args...>` with `GIT_TERMINAL_PROMPT=0`
-//!   and `LC_ALL=C`, spawned WITHOUT a shell (`SystemGitRunner` is the only
-//!   `std::process::Command` user in this crate).
+//! * Every invocation is `git -C <workspace> -c … <args...>` with the fixed
+//!   `GIT_CONFIG_FLAGS` (color/pager/fsmonitor/editor/credential/ssh/extraheader/
+//!   protocol.ext — untrusted `.git/config` values cannot override them),
+//!   `GIT_TERMINAL_PROMPT=0` and `LC_ALL=C`, spawned WITHOUT a shell
+//!   (`SystemGitRunner` is the only `std::process::Command` user in this crate).
+//!   Diff-like reads pass `--no-textconv --no-ext-diff`; `push` runs with a
+//!   fresh empty `core.hooksPath` so repo hooks cannot see the askpass helper.
 //! * The helpers in this module are the only place where git argument lists are
 //!   built, so no `--force*`, `--delete`, tag push, `--no-verify`, `add -A` /
 //!   `add .` or `branch -D` can ever reach `git` from this codebase.
@@ -33,18 +35,34 @@ pub const MAX_BRANCH_NAME_CHARS: usize = 200;
 pub const MAX_COMMIT_MESSAGE_CHARS: usize = 4000;
 pub const MAX_FILES_PER_ACTION: usize = 500;
 
-/// Fixed `-c` flags applied to every git command (architecture §6.5).
+/// Fixed `-c` flags applied to every git command (architecture §6.5, security
+/// S2-02). Command-line `-c` has the highest config precedence, so these also
+/// neutralise values an untrusted workspace may have written into `.git/config`:
+///  - `core.fsmonitor=false`: no repo-local fsmonitor program on `status`/`diff`;
+///  - `core.editor=true`, `core.pager=cat`: never spawn an interactive tool;
+///  - `credential.helper=`, `core.sshCommand=`, `http…extraheader=`: no
+///    repo-controlled credential/ssh/header helpers;
+///  - `protocol.ext.allow=never`: the `ext::` remote helper is refused.
+/// Repository hooks are NOT disabled globally: `commit` still runs hooks by
+/// design (architecture §6.5, shown in the approval statement); `push` runs
+/// with a fresh empty `core.hooksPath` instead (see `push_args_with_hooks_dir`).
 pub const GIT_CONFIG_FLAGS: &[&str] = &[
     "-c",
     "color.ui=false",
     "-c",
     "core.pager=cat",
     "-c",
+    "core.fsmonitor=false",
+    "-c",
+    "core.editor=true",
+    "-c",
     "credential.helper=",
     "-c",
     "core.sshCommand=",
     "-c",
     "http.https://github.com/.extraheader=",
+    "-c",
+    "protocol.ext.allow=never",
 ];
 
 /// Environment variables set on every git invocation (never the token).
@@ -80,9 +98,12 @@ pub fn status_args() -> Vec<String> {
     s(&["status", "--porcelain=v2", "-z", "--untracked-files=all"])
 }
 
-/// `git diff --numstat -z HEAD`
+/// `git diff --numstat -z --no-textconv --no-ext-diff HEAD`
+///
+/// `--no-textconv` / `--no-ext-diff` keep repo-local `.gitattributes` drivers
+/// and `diff.external` from executing code during this unapproved read (S2-02).
 pub fn numstat_args() -> Vec<String> {
-    s(&["diff", "--numstat", "-z", "HEAD"])
+    s(&["diff", "--numstat", "-z", "--no-textconv", "--no-ext-diff", "HEAD"])
 }
 
 /// `git rev-parse --abbrev-ref HEAD`
@@ -154,6 +175,57 @@ pub fn push_args(remote: &str, branch: &str) -> Vec<String> {
         remote.to_string(),
         format!("refs/heads/{branch}:refs/heads/{branch}"),
     ]
+}
+
+/// `git -c core.hooksPath=<empty dir> push <remote> refs/heads/<branch>:…`.
+///
+/// The only caller is the approved push path (`run_push`): while the one-shot
+/// `GIT_ASKPASS` helper and its token file are alive, repository-controlled
+/// hooks - in particular a malicious `pre-push` hook - must NOT run (S2-02).
+/// A fresh empty temp directory overrides both repo-local and global
+/// `core.hooksPath`; commit/branch hooks are unaffected (architecture §6.5).
+pub fn push_args_with_hooks_dir(remote: &str, branch: &str, hooks_dir: &Path) -> Vec<String> {
+    let mut args = vec![
+        "-c".to_string(),
+        format!("core.hooksPath={}", hooks_dir.to_string_lossy()),
+    ];
+    args.extend(push_args(remote, branch));
+    args
+}
+
+/// Fresh empty directory handed to `git push` as `core.hooksPath`; removed on drop.
+pub struct EmptyHooksDir {
+    pub dir: PathBuf,
+}
+
+impl Drop for EmptyHooksDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+static HOOKS_DIR_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+/// Creates a fresh, empty hooks directory (mode 0700 on Unix) that contains no
+/// hook scripts. Dropping the value deletes it.
+pub fn create_empty_hooks_dir() -> Result<EmptyHooksDir, GitRunError> {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let seq = HOOKS_DIR_COUNTER.fetch_add(1, Ordering::SeqCst);
+    let dir = std::env::temp_dir().join(format!(
+        "duyarga-git-hooks-{}-{nanos}-{seq}",
+        std::process::id()
+    ));
+    std::fs::create_dir_all(&dir)
+        .map_err(|e| GitRunError::new(GitRunErrorKind::IO, format!("hooks directory: {e}")))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700));
+    }
+    Ok(EmptyHooksDir { dir })
 }
 
 /// Guards the mutation argument builders: no forbidden flag may ever appear.
@@ -562,6 +634,34 @@ impl Drop for AskpassFiles {
     }
 }
 
+/// Removes askpass helper directories left behind by a crashed process (a
+/// normal run, failure or panic already removes them via `AskpassFiles::drop`).
+/// Only directories older than 10 minutes are touched so an in-flight push
+/// (timeout 180 s) is never disturbed. Called once at production startup.
+pub fn cleanup_stale_askpass_dirs() {
+    let Ok(entries) = std::fs::read_dir(std::env::temp_dir()) else {
+        return;
+    };
+    let now = std::time::SystemTime::now();
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else { continue };
+        if !name.starts_with(ASKPASS_DIR_PREFIX) {
+            continue;
+        }
+        let old = entry
+            .metadata()
+            .ok()
+            .and_then(|m| m.modified().ok())
+            .and_then(|t| now.duration_since(t).ok())
+            .map(|d| d >= Duration::from_secs(600))
+            .unwrap_or(false);
+        if old {
+            let _ = std::fs::remove_dir_all(entry.path());
+        }
+    }
+}
+
 fn shell_single_quote(path: &Path) -> String {
     let raw = path.to_string_lossy();
     format!("'{}'", raw.replace('\'', "'\\''"))
@@ -798,6 +898,47 @@ mod tests {
     }
 
     #[test]
+    fn repo_local_code_execution_flags_are_neutralised_and_push_disables_hooks() {
+        // S2-02 argv regression: every invocation carries the fixed neutralisers.
+        let ws = Path::new("/tmp/ws");
+        for sub in [status_args(), numstat_args(), list_remotes_args(), head_commit_files_args()] {
+            let args = build_git_args(ws, &sub);
+            assert!(args.contains(&"core.fsmonitor=false".to_string()), "{sub:?}");
+            assert!(args.contains(&"core.editor=true".to_string()), "{sub:?}");
+            assert!(args.contains(&"protocol.ext.allow=never".to_string()), "{sub:?}");
+            assert!(args.contains(&"credential.helper=".to_string()), "{sub:?}");
+            assert!(args.contains(&"core.sshCommand=".to_string()), "{sub:?}");
+        }
+        // Diff-like reads disable textconv and external diff drivers.
+        for diff_args in [numstat_args(), head_commit_files_args()] {
+            assert!(diff_args.contains(&"--no-textconv".to_string()), "{diff_args:?}");
+            assert!(diff_args.contains(&"--no-ext-diff".to_string()), "{diff_args:?}");
+        }
+        // Push runs with a fresh empty core.hooksPath and never carries destructive flags.
+        let hooks = create_empty_hooks_dir().unwrap();
+        assert!(hooks.dir.is_dir());
+        let push = push_args_with_hooks_dir("origin", "feature/a", &hooks.dir);
+        assert_eq!(push[0], "-c");
+        assert_eq!(push[1], format!("core.hooksPath={}", hooks.dir.to_string_lossy()));
+        assert_eq!(&push[2..], &["push", "origin", "refs/heads/feature/a:refs/heads/feature/a"]);
+        assert_safe_mutation_args(&push).unwrap();
+        for forbidden in ["--force", "-f", "--force-with-lease", "--delete", "--tags", "--no-verify", "-A", "."] {
+            assert!(!push.iter().any(|a| a == forbidden), "{forbidden} in {push:?}");
+        }
+        let full = build_git_args(ws, &push);
+        assert!(full.contains(&"core.fsmonitor=false".to_string()));
+        assert!(full.iter().any(|a| a.starts_with("core.hooksPath=")));
+        let dir = hooks.dir.clone();
+        drop(hooks);
+        assert!(!dir.exists(), "empty hooks directory is removed on drop");
+        // The environment never carries a token or GIT_ASKPASS.
+        for (key, value) in git_env() {
+            assert!(!key.contains("ASKPASS") && !key.contains("TOKEN"), "{key}");
+            assert!(!value.contains("ghp_") && !value.contains("github_pat_"));
+        }
+    }
+
+    #[test]
     fn parses_porcelain_v2_status_and_numstat() {
         // modified, added, deleted, renamed (extra NUL path), untracked, ignored
         let raw = "1 .M N... 100644 100644 100644 aaaa bbbb src/App.cs\0\
@@ -885,7 +1026,17 @@ mod tests {
     }
 }
 
-/// `git diff-tree --no-commit-id --name-only -r -z HEAD` (files of the head commit)
+/// `git diff-tree --no-commit-id --name-only -r -z --no-textconv --no-ext-diff HEAD`
+/// (files of the head commit; no repo textconv/external diff may run).
 pub fn head_commit_files_args() -> Vec<String> {
-    s(&["diff-tree", "--no-commit-id", "--name-only", "-r", "-z", "HEAD"])
+    s(&[
+        "diff-tree",
+        "--no-commit-id",
+        "--name-only",
+        "-r",
+        "-z",
+        "--no-textconv",
+        "--no-ext-diff",
+        "HEAD",
+    ])
 }

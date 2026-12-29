@@ -105,6 +105,17 @@ jobs:
         with:
           workspaces: "."
 
+      # Supply-chain gate (S2-03): vulnerabilities fail the job (exit 1),
+      # unmaintained/yanked crates are warnings. Requires cargo-audit
+      # (`cargo install cargo-audit --locked`). Verified locally 2026-12-29:
+      # exit 0 - 0 vulnerabilities, 5 allowed warnings (chrono/zbus* unmaintained,
+      # field-offset yanked; the zbus entries are Linux-only dependencies).
+      - name: Install cargo-audit
+        run: cargo install cargo-audit --locked
+
+      - name: Audit Rust dependencies
+        run: cargo audit
+
       - name: Test workspace
         shell: cmd
         run: scripts\cargo-msvc.cmd test --workspace

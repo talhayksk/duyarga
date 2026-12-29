@@ -3,7 +3,8 @@
  * single-action [Durdur] (also Ctrl+Shift+X / Cmd+Shift+X → runtime.stopAll),
  * AI status, KB status and offline note. Onboarding screens render outside it.
  */
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
+import { createPortal } from 'react-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
 import type { ShellData } from '../../ipc/adapters';
@@ -31,21 +32,170 @@ import { useTestsStore } from '../../state/testsStore';
 import { recallTestRunStarted } from '../../state/testRunHint';
 import { useKbStore } from '../../state/kbStore';
 import { AiKeyLink } from '../../components/AiKeyLink';
-import { BrandLockup } from '../../components/Brand';
+import { BrandMark } from '../../components/Brand';
 import { Button } from '../../components/Button';
 import { KbErrorBanner } from '../../components/KbErrorBanner';
 import { cx } from '../../components/cx';
 import styles from '../screens.module.css';
 
+type NavIconName = 'panel' | 'security' | 'tests' | 'git' | 'monitoring' | 'report' | 'settings';
+
 const NAV_ITEMS = [
-  { to: '/', label: 'Panel', end: true, enabled: true },
-  { to: '/security', label: 'Güvenlik', end: false, enabled: true },
-  { to: '/tests', label: 'Testler', end: false, enabled: true },
-  { to: '/git', label: 'Git/CI', end: false, enabled: true },
-  { to: '/monitoring', label: 'İzleme', end: false, enabled: false },
-  { to: '/reports', label: 'Kanıt Raporu', end: false, enabled: true },
-  { to: '/settings/privacy', label: 'Ayarlar', end: false, enabled: true },
-] as const;
+  { to: '/', label: 'Panel', icon: 'panel', end: true, enabled: true },
+  { to: '/security', label: 'Güvenlik', icon: 'security', end: false, enabled: true },
+  { to: '/tests', label: 'Testler', icon: 'tests', end: false, enabled: true },
+  { to: '/git', label: 'Git/CI', icon: 'git', end: false, enabled: true },
+  { to: '/monitoring', label: 'İzleme', icon: 'monitoring', end: false, enabled: false },
+  { to: '/reports', label: 'Kanıt raporu', icon: 'report', end: false, enabled: true },
+  // `/settings` matches every settings tab (privacy, kb, ai, ...) via NavLink prefix matching.
+  { to: '/settings', label: 'Ayarlar', icon: 'settings', end: false, enabled: true },
+] as const satisfies readonly {
+  to: string;
+  label: string;
+  icon: NavIconName;
+  end: boolean;
+  enabled: boolean;
+}[];
+
+/**
+ * Nav link with an accessible tooltip (rail mode, hover and keyboard focus).
+ * The tooltip is portalled to <body> with role="tooltip" and wired through
+ * aria-describedby so it is never clipped by the scrolling 64 px sidebar;
+ * NavLink keeps React Router's aria-current / active handling.
+ */
+function NavTooltipLink({
+  to,
+  end,
+  label,
+  icon,
+}: {
+  to: string;
+  end: boolean;
+  label: string;
+  icon: NavIconName;
+}) {
+  const triggerRef = useRef<HTMLAnchorElement>(null);
+  const [position, setPosition] = useState<{ top: number; left: number } | null>(null);
+  const tooltipId = `nav-tooltip-${icon}`;
+
+  function show() {
+    const rect = triggerRef.current?.getBoundingClientRect();
+    setPosition(rect ? { top: rect.top + rect.height / 2, left: rect.right + 8 } : null);
+  }
+
+  function hide() {
+    setPosition(null);
+  }
+
+  return (
+    <>
+      <NavLink
+        ref={triggerRef}
+        to={to}
+        end={end}
+        aria-label={label}
+        aria-describedby={position ? tooltipId : undefined}
+        title={label}
+        className={({ isActive }) => cx(styles.navLink, isActive && styles.navLinkActive)}
+        onPointerEnter={show}
+        onPointerLeave={hide}
+        onFocus={show}
+        onBlur={hide}
+        onKeyDown={(event) => {
+          if (event.key === 'Escape') hide();
+        }}
+      >
+        <NavIcon name={icon} />
+        <span className={styles.navLabel}>{label}</span>
+      </NavLink>
+      {position
+        ? createPortal(
+            <div
+              id={tooltipId}
+              role="tooltip"
+              className={styles.navTooltip}
+              style={{ top: position.top, left: position.left }}
+            >
+              {label}
+            </div>,
+            document.body,
+          )
+        : null}
+    </>
+  );
+}
+
+/** 20 px inline line icons for the shell navigation (1.6 stroke, same language as badges). */
+function NavIcon({ name }: { name: NavIconName }) {
+  const shapes: Record<NavIconName, ReactNode> = {
+    panel: (
+      <>
+        <rect x="3" y="3" width="6.5" height="6.5" rx="1" />
+        <rect x="10.5" y="3" width="6.5" height="6.5" rx="1" />
+        <rect x="3" y="10.5" width="6.5" height="6.5" rx="1" />
+        <rect x="10.5" y="10.5" width="6.5" height="6.5" rx="1" />
+      </>
+    ),
+    security: (
+      <>
+        <path d="M10 2.5 16 4.8v4.6c0 3.7-2.4 6.6-6 8.1-3.6-1.5-6-4.4-6-8.1V4.8L10 2.5Z" />
+        <path d="m7 10 2.2 2.2L13.2 8" />
+      </>
+    ),
+    tests: (
+      <>
+        <path d="M6.5 3h7" />
+        <path d="M8 3v4.2L4.4 14a2 2 0 0 0 1.8 3h7.6a2 2 0 0 0 1.8-3L12 7.2V3" />
+        <path d="M6.4 12h7.2" />
+      </>
+    ),
+    git: (
+      <>
+        <circle cx="6" cy="5" r="1.8" />
+        <circle cx="6" cy="15" r="1.8" />
+        <circle cx="14.5" cy="7.5" r="1.8" />
+        <path d="M6 6.8v6.4" />
+        <path d="M14.5 9.3c0 2.6-2 3.7-4.4 4.1-1.6 .3-3 .6-3.6 1.2" />
+      </>
+    ),
+    monitoring: (
+      <>
+        <path d="M2.5 10.5h3.2l2-5 3.1 9 2.2-6 1.4 2h3.1" />
+      </>
+    ),
+    report: (
+      <>
+        <path d="M5 2.5h7l3 3v12H5z" />
+        <path d="M12 2.5v3h3" />
+        <path d="M7.5 10h5M7.5 13h5" />
+      </>
+    ),
+    settings: (
+      <>
+        <path d="M3 6h14M3 10h14M3 14h14" />
+        <circle cx="7" cy="6" r="1.6" />
+        <circle cx="13" cy="10" r="1.6" />
+        <circle cx="8.5" cy="14" r="1.6" />
+      </>
+    ),
+  };
+  return (
+    <span className={styles.navIcon} aria-hidden="true">
+      <svg
+        viewBox="0 0 20 20"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="1.6"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+        focusable="false"
+        aria-hidden="true"
+      >
+        {shapes[name]}
+      </svg>
+    </span>
+  );
+}
 
 export function AppShell({ shell }: { shell: ShellData }) {
   const { client } = useIpc();
@@ -83,6 +233,8 @@ export function AppShell({ shell }: { shell: ShellData }) {
     limit: TEST_HISTORY_LIMIT,
   });
   const [menuOpen, setMenuOpen] = useState(false);
+  const menuButtonRef = useRef<HTMLButtonElement>(null);
+  const sidebarRef = useRef<HTMLElement>(null);
 
   // #33: BYOK/CLI/local status label comes from `ai.keyStatus` (connection_kind
   // + provider_label). Only fetched while the bootstrap reports a connection,
@@ -170,21 +322,6 @@ export function AppShell({ shell }: { shell: ShellData }) {
     [client, queryClient, setAnnouncement],
   );
 
-  // Ctrl+Shift+X / Cmd+Shift+X stops a running active test (onaysız).
-  useEffect(() => {
-    if (!activeRun || running) return;
-    const runId = activeRun.id;
-    function onKeyDown(event: KeyboardEvent) {
-      const modifier = event.ctrlKey || event.metaKey;
-      if (modifier && event.shiftKey && event.key.toLowerCase() === 'x') {
-        event.preventDefault();
-        void stopActiveRun(runId);
-      }
-    }
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [activeRun, running, stopActiveRun]);
-
   // Round 7 (#13/#15): test-run indicator. Live counters come from
   // `evt.tests.progress` into testsStore; `tests.history` recovers a running
   // run after a reload; [Durdur] is a single action (`tests.cancel`).
@@ -230,48 +367,85 @@ export function AppShell({ shell }: { shell: ShellData }) {
     [client, queryClient, setAnnouncement],
   );
 
-  // Ctrl+Shift+X / Cmd+Shift+X also cancels a running test run (onaysız).
+  // Global single-action stop shortcut (UX §6.1): Ctrl+Shift+X / Cmd+Shift+X
+  // stops every running piece of work (passive scan, active test, test run).
+  // One helper owns the listener; Esc only closes dialogs and the mobile menu.
   useEffect(() => {
-    if (!activeTestRun) return;
-    const runId = activeTestRun.id;
     function onKeyDown(event: KeyboardEvent) {
       const modifier = event.ctrlKey || event.metaKey;
-      if (modifier && event.shiftKey && event.key.toLowerCase() === 'x') {
-        event.preventDefault();
-        void stopTestRun(runId);
-      }
+      if (!(modifier && event.shiftKey && event.key.toLowerCase() === 'x')) return;
+      const targets: Array<() => void> = [];
+      if (running) targets.push(() => void stopRunning());
+      if (activeRun) targets.push(() => void stopActiveRun(activeRun.id));
+      if (activeTestRun) targets.push(() => void stopTestRun(activeTestRun.id));
+      if (targets.length === 0) return;
+      event.preventDefault();
+      for (const stop of targets) stop();
     }
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [activeTestRun, stopTestRun]);
+  }, [running, stopRunning, activeRun, stopActiveRun, activeTestRun, stopTestRun]);
 
-  // Global single-action stop shortcut (UX §6.1). Esc only closes dialogs.
-  useEffect(() => {
-    function onKeyDown(event: KeyboardEvent) {
-      if (!running) return;
-      const modifier = event.ctrlKey || event.metaKey;
-      if (modifier && event.shiftKey && event.key.toLowerCase() === 'x') {
-        event.preventDefault();
-        void stopRunning();
-      }
-    }
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [running, stopRunning]);
-
-  // Close the narrow-window menu on navigation and on Escape.
+  // Close the narrow-window menu on navigation.
   useEffect(() => {
     setMenuOpen(false);
   }, [location.pathname]);
 
+  const closeMenu = useCallback(
+    (returnFocus: boolean) => {
+      setMenuOpen(false);
+      if (returnFocus) menuButtonRef.current?.focus();
+    },
+    [],
+  );
+
+  // Narrow-window drawer (UX-05): focus moves into the menu, Tab cycles inside
+  // it, Esc / backdrop / close button close it and return focus to "Menü",
+  // and the page behind the scrim does not scroll.
   useEffect(() => {
     if (!menuOpen) return;
+    const aside = sidebarRef.current;
+    if (!aside) return;
+    const focusables = () =>
+      Array.from(
+        aside.querySelectorAll<HTMLElement>(
+          'a[href], button:not([disabled]):not([aria-disabled="true"]), [tabindex]:not([tabindex="-1"])',
+        ),
+      );
+    (aside.querySelector<HTMLElement>('nav a[href]') ?? focusables()[0])?.focus();
+
+    const previousOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+
     function onKeyDown(event: KeyboardEvent) {
-      if (event.key === 'Escape') setMenuOpen(false);
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        closeMenu(true);
+        return;
+      }
+      if (event.key !== 'Tab') return;
+      const items = focusables();
+      if (items.length === 0) return;
+      const first = items[0]!;
+      const last = items[items.length - 1]!;
+      const active = document.activeElement;
+      if (event.shiftKey) {
+        if (active === first || !aside!.contains(active)) {
+          event.preventDefault();
+          last.focus();
+        }
+      } else if (active === last || !aside!.contains(active)) {
+        event.preventDefault();
+        first.focus();
+      }
     }
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [menuOpen]);
+
+    document.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.body.style.overflow = previousOverflow;
+      document.removeEventListener('keydown', onKeyDown);
+    };
+  }, [menuOpen, closeMenu]);
 
   function skipToContent(event: React.MouseEvent<HTMLAnchorElement>) {
     event.preventDefault();
@@ -292,11 +466,32 @@ export function AppShell({ shell }: { shell: ShellData }) {
         İçeriğe geç
       </a>
 
-      <aside id="app-nav" className={cx(styles.sidebar, menuOpen && styles.sidebarOpen)}>
+      {menuOpen ? (
+        <div
+          className={styles.navScrim}
+          data-testid="nav-scrim"
+          aria-hidden="true"
+          onClick={() => closeMenu(true)}
+        />
+      ) : null}
+
+      <aside
+        ref={sidebarRef}
+        id="app-nav"
+        className={cx(styles.sidebar, menuOpen && styles.sidebarOpen)}
+        role={menuOpen ? 'dialog' : undefined}
+        aria-modal={menuOpen ? true : undefined}
+        aria-label={menuOpen ? 'Ana menü' : undefined}
+      >
         <div className={styles.sidebarBrand}>
-          <BrandLockup height={22} />
+          <BrandMark size={24} tone="dark" className={styles.sidebarBrandMark} />
           {menuOpen ? (
-            <Button variant="link" small onClick={() => setMenuOpen(false)}>
+            <Button
+              variant="link"
+              small
+              className={styles.menuClose}
+              onClick={() => closeMenu(true)}
+            >
               Menüyü kapat
             </Button>
           ) : null}
@@ -307,17 +502,22 @@ export function AppShell({ shell }: { shell: ShellData }) {
             {NAV_ITEMS.map((item) =>
               item.enabled ? (
                 <li key={item.label}>
-                  <NavLink
+                  <NavTooltipLink
                     to={item.to}
                     end={item.end}
-                    className={({ isActive }) => cx(styles.navLink, isActive && styles.navLinkActive)}
-                  >
-                    <span className={styles.navLabel}>{item.label}</span>
-                  </NavLink>
+                    label={item.label}
+                    icon={item.icon}
+                  />
                 </li>
               ) : (
                 <li key={item.label}>
-                  <span className={styles.navDisabled} aria-disabled="true">
+                  <span
+                    className={styles.navDisabled}
+                    aria-disabled="true"
+                    title={item.label}
+                    aria-label={item.label}
+                  >
+                    <NavIcon name={item.icon} />
                     <span className={styles.navLabel}>{item.label}</span>
                     <span className={styles.soonTag}>yakında</span>
                   </span>
@@ -348,10 +548,16 @@ export function AppShell({ shell }: { shell: ShellData }) {
 
       <div className={styles.shellBody}>
         <header className={styles.topbar}>
+          <span className={styles.topbarBrand}>
+            <BrandMark size={24} className={styles.topbarBrandMark} />
+          </span>
+
           <Button
+            ref={menuButtonRef}
             className={styles.menuButton}
             variant="secondary"
             small
+            aria-label="Menüyü aç"
             aria-expanded={menuOpen}
             aria-controls="app-nav"
             onClick={() => setMenuOpen(true)}

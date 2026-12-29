@@ -91,8 +91,15 @@ fn summarize_stack(trace: &str) -> String {
 /// Bounded source window around the failure location (≤120 lines, ±20 lines
 /// before the line, architecture §8.3). Path stays in the label so the model
 /// knows which relative file the window belongs to.
-fn file_window_item(root: &Path, file: &str, line: Option<i64>) -> Option<StoredItem> {
+fn file_window_item(
+    root: &Path,
+    file: &str,
+    line: Option<i64>,
+    rules: &duyarga_scan::rules::RuleEngine,
+) -> Option<StoredItem> {
     let content = read_text(root, file, MAX_EDIT_FILE_BYTES).ok()?;
+    // S2-01: canonical secret redaction before the window enters the manifest.
+    let content = crate::engine::redact_ai_context(rules, &content);
     let lines: Vec<&str> = content.lines().collect();
     if lines.is_empty() {
         return None;
@@ -292,8 +299,12 @@ pub(crate) fn finish_test_fix_ai_call(
     let guard_result = guard.result.as_str().to_string();
     let base_manifest_json = serde_json::to_string(&patch.base_manifest())
         .map_err(|e| ApiError::internal(e.to_string()))?;
-    let files_json =
-        serde_json::to_string(&patch.file_items()).map_err(|e| ApiError::internal(e.to_string()))?;
+    let rules = engine.rules_snapshot();
+    let files_json = serde_json::to_string(&crate::engine::redacted_fix_file_items(
+        &rules,
+        patch.file_items(),
+    ))
+    .map_err(|e| ApiError::internal(e.to_string()))?;
     let mut diff_value = json!({
         "schema": "duyarga.fixdiff/v1",
         "summary": patch.summary,
@@ -613,7 +624,8 @@ impl Engine {
             &test_result_item_content(&result),
         ));
         if let Some(file) = result.location_file.as_deref().map(str::trim).filter(|f| !f.is_empty()) {
-            if let Some(item) = file_window_item(root, file, result.location_line) {
+            let rules = self.rules_snapshot();
+            if let Some(item) = file_window_item(root, file, result.location_line, &rules) {
                 items.push(item);
             }
         }

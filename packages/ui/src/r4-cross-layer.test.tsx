@@ -146,7 +146,7 @@ describe('round 4 request shapes match the cross-layer fixture (#09/#10)', () =>
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
 
     // (c) #10: E-12 preview (navigation) → reports.preview; [Dışa aktar] → reports.export.
-    await user.click(screen.getByRole('link', { name: 'Kanıt Raporu' }));
+    await user.click(screen.getByRole('link', { name: 'Kanıt raporu' }));
     await screen.findByRole('heading', { level: 1, name: REPORT_SCREEN_TITLE });
     await screen.findByRole('heading', { level: 2, name: 'Özet' });
     await user.click(screen.getByRole('button', { name: 'Dışa aktar' }));

@@ -1880,9 +1880,21 @@ impl HybridGitRunner {
 
 impl GitRunner for HybridGitRunner {
     fn run(&self, request: &GitRunRequest) -> Result<GitRunResult, GitRunError> {
+        // S2-02: an approved push adds `-c core.hooksPath=<empty dir>` before
+        // the subcommand; skip that extra config pair when locating the verb.
+        let mut sub_index = 2 + duyarga_forge::gitcli::GIT_CONFIG_FLAGS.len();
+        if request.args.get(sub_index).map(|s| s.as_str()) == Some("-c")
+            && request
+                .args
+                .get(sub_index + 1)
+                .map(|s| s.starts_with("core.hooksPath="))
+                .unwrap_or(false)
+        {
+            sub_index += 2;
+        }
         let sub = request
             .args
-            .get(2 + duyarga_forge::gitcli::GIT_CONFIG_FLAGS.len())
+            .get(sub_index)
             .map(|s| s.as_str())
             .unwrap_or("");
         if sub == "push" {

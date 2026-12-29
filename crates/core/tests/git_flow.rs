@@ -705,9 +705,17 @@ fn push_requires_github_connection_blocks_protected_branch_and_uses_safe_argv() 
     assert_eq!(pushes.len(), 1);
     let push = &pushes[0];
     let tail: Vec<&str> = push.args.iter().skip(2 + duyarga_forge::gitcli::GIT_CONFIG_FLAGS.len()).map(|s| s.as_str()).collect();
+    // S2-02: push runs with a fresh empty core.hooksPath so repo hooks cannot
+    // run while the GIT_ASKPASS helper is alive.
+    assert_eq!(tail[0], "-c");
+    assert!(
+        tail[1].starts_with("core.hooksPath=") && tail[1].len() > "core.hooksPath=".len(),
+        "empty hooksPath override: {:?}",
+        tail[1]
+    );
     assert_eq!(
-        tail,
-        vec!["push", "origin", "refs/heads/feature/x:refs/heads/feature/x"],
+        &tail[2..],
+        &["push", "origin", "refs/heads/feature/x:refs/heads/feature/x"],
         "explicit refspec, no force/delete/tags"
     );
     for forbidden in ["--force", "-f", "--force-with-lease", "--delete", "--tags", "--no-verify", "-A"] {

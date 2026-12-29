@@ -140,8 +140,10 @@ describe('E-04 shell test-run indicator', () => {
       seen.push(request.method);
       return originalCall(request);
     };
-    renderApp(mock, '/');
-    await screen.findByRole('heading', { level: 1, name: 'Panel' });
+    renderApp(mock, '/security');
+    await screen.findByRole('heading', { level: 1, name: 'Güvenlik' });
+    // The shell itself never calls tests.history for the top-bar recovery
+    // when no test run was started (the dashboard B card owns its own read).
     expect(seen).not.toContain('tests.history');
     expect(screen.queryByTestId('test-run-indicator')).not.toBeInTheDocument();
   });

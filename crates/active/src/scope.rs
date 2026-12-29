@@ -73,6 +73,65 @@ pub fn normalize_origin(raw: &str) -> Result<String, ActiveError> {
     Ok(url.origin().ascii_serialization())
 }
 
+fn hex_nibble(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
+}
+
+/// Decodes every valid `%XX` escape once (invalid escapes are left untouched).
+fn percent_decode_once(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out: Vec<u8> = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let (Some(hi), Some(lo)) = (hex_nibble(bytes[i + 1]), hex_nibble(bytes[i + 2])) {
+                out.push((hi << 4) | lo);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn has_traversal_shape(path: &str) -> bool {
+    if path.contains('\\') {
+        return true;
+    }
+    path.split('/').any(|seg| seg == "." || seg == "..")
+}
+
+fn has_encoded_dot_or_separator(path: &str) -> bool {
+    let lower = path.to_ascii_lowercase();
+    lower.contains("%2e") || lower.contains("%2f") || lower.contains("%5c")
+}
+
+/// True when `path` hides a dot segment, backslash or encoded `/`, `.` or `\`
+/// (`%2e`, `%2f`, `%5c`), including double encoding (`%252e`) (S2-06). Scope
+/// checks treat such a path as out of scope so a server that percent-decodes
+/// can never be sent a path that resolves outside the authorized `path_prefix`.
+pub fn path_has_encoded_traversal(path: &str) -> bool {
+    let mut current = path.to_string();
+    for _ in 0..4 {
+        if has_traversal_shape(&current) || has_encoded_dot_or_separator(&current) {
+            return true;
+        }
+        let decoded = percent_decode_once(&current);
+        if decoded == current {
+            return false;
+        }
+        current = decoded;
+    }
+    has_traversal_shape(&current) || has_encoded_dot_or_separator(&current)
+}
+
 /// Validates a scope path (`path_prefix`, protected path or probe path):
 /// absolute, no traversal, no query/fragment, bounded.
 pub fn validate_scope_path(raw: &str) -> Result<String, ActiveError> {
@@ -88,6 +147,12 @@ pub fn validate_scope_path(raw: &str) -> Result<String, ActiveError> {
     }
     if path.contains("..") {
         return Err(scope_err("path", "path must not contain '..'"));
+    }
+    if path_has_encoded_traversal(path) {
+        return Err(scope_err(
+            "path",
+            "path must not contain encoded dot segments, slashes or backslashes",
+        ));
     }
     if path.contains('?') || path.contains('#') || path.contains('\\') {
         return Err(scope_err("path", "path must not contain '?', '#' or '\\'"));
@@ -158,8 +223,12 @@ pub fn validate_param_name(raw: &str) -> Result<String, ActiveError> {
 }
 
 /// True when `path` is `prefix` itself or below it on a segment boundary.
-/// `/` covers every path.
+/// `/` covers every path. A path or prefix with hidden encoded traversal
+/// (`%2e%2e`, `%2f`, `%5c`, double-encoded forms) never matches (S2-06).
 pub fn path_in_prefix(path: &str, prefix: &str) -> bool {
+    if path_has_encoded_traversal(path) || path_has_encoded_traversal(prefix) {
+        return false;
+    }
     if prefix == "/" {
         return path.starts_with('/');
     }
@@ -276,5 +345,70 @@ mod tests {
         reordered.reverse();
         reordered.push(t[0].clone());
         assert_eq!(scope_hash(&reordered), scope_hash(&t));
+    }
+
+    #[test]
+    fn encoded_traversal_and_separators_never_match_the_prefix() {
+        let targets = normalize_targets(&[("https://app.example".into(), "/app".into())]).unwrap();
+        // Direct prefix checks (no URL normalisation in between) - S2-06.
+        for path in [
+            "/app/%2e%2e/admin",
+            "/app/%2E%2E/admin",
+            "/app/..%2fadmin",
+            "/app/%2e/admin",
+            "/app/%252e%252e/admin",
+            "/app/x%2f..%2f..%2fadmin",
+            "/app/%5c..%5cadmin",
+            "/app/x%5c",
+        ] {
+            assert!(
+                !path_in_prefix(path, "/app"),
+                "{path} must not be inside /app"
+            );
+        }
+        assert!(path_in_prefix("/app", "/app"));
+        assert!(path_in_prefix("/app/items", "/app"));
+        assert!(path_in_prefix("/app/a%20b", "/app"));
+        assert!(!path_in_prefix("/application", "/app"));
+
+        // Full URL scope check: the encoded forms are out of scope, normal ones stay in.
+        for raw in [
+            "https://app.example/app/%2e%2e/admin",
+            "https://app.example/app/%2E%2E/admin",
+            "https://app.example/app/..%2fadmin",
+            "https://app.example/app/%252e%252e/admin",
+            "https://app.example/app/%5c..%5cadmin",
+        ] {
+            let url = Url::parse(raw).unwrap();
+            assert!(!scope_contains(&targets, &url), "{raw} -> {:?}", url.path());
+        }
+        assert!(scope_contains(
+            &targets,
+            &Url::parse("https://app.example/app/items").unwrap()
+        ));
+        assert!(scope_contains(
+            &targets,
+            &Url::parse("https://app.example/app/a%20b").unwrap()
+        ));
+
+        // Helper and scope-path validation reject encoded traversal/separators.
+        assert!(path_has_encoded_traversal("/app/%2e%2e"));
+        assert!(path_has_encoded_traversal("/app/%252e%252e/x"));
+        assert!(path_has_encoded_traversal("/app/a%2fb"));
+        assert!(path_has_encoded_traversal("/app/a%5cb"));
+        assert!(!path_has_encoded_traversal("/app/a%20b"));
+        assert!(!path_has_encoded_traversal("/app/items"));
+        for bad in [
+            "/app/%2e%2e",
+            "/app/%2E%2E/x",
+            "/app/%2f",
+            "/app/%5c",
+            "/app/%252e%252e",
+            "/app/x%2e",
+        ] {
+            assert!(validate_scope_path(bad).is_err(), "{bad} must be rejected");
+        }
+        assert!(validate_scope_path("/app/items").is_ok());
+        assert!(validate_scope_path("/api/v2/items").is_ok());
     }
 }

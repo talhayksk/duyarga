@@ -5,11 +5,16 @@
  * NOT_A_PROJECT_ROOT note, with [Yine de seç]), selected (path + detected
  * signals + [Devam et]).
  *
+ * When an active workspace already exists (opened via "Değiştir") every state
+ * offers [Vazgeç, panele dön] (UX-03): the screen is full-screen onboarding
+ * without the shell, so this is the only way back. Result/alert states are
+ * announced (role="status" / role="alert") and receive focus.
+ *
  * Folder picking: inside Tauri the "Klasör seç" action opens the OS folder
  * dialog (plugin-dialog `open({ directory: true })`) and inspects the picked
  * path; in the browser preview/tests the labelled "Klasör yolu" input is used.
  */
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useQueryClient } from '@tanstack/react-query';
 import type { WorkspaceDetection } from '../../ipc/contract';
@@ -47,6 +52,19 @@ export function WorkspaceSelectScreen({ shell }: { shell: ShellData }) {
   const [error, setError] = useState<ScreenError | null>(null);
   const [choosing, setChoosing] = useState(false);
 
+  const resultHeadingRef = useRef<HTMLHeadingElement>(null);
+  const alertRef = useRef<HTMLDivElement>(null);
+
+  const hasActiveWorkspace = shell.activeWorkspace !== null;
+  const view = result ? toDetectionView(result) : null;
+  const outcome = inspectingPath === null ? (view ? 'result' : notRoot || error ? 'error' : null) : null;
+
+  // Move focus to the outcome heading / alert so screen readers announce it.
+  useEffect(() => {
+    if (outcome === 'result') resultHeadingRef.current?.focus();
+    else if (outcome === 'error') alertRef.current?.focus();
+  }, [outcome, view, notRoot, error]);
+
   async function inspect(rawPath: string) {
     const path = rawPath.trim();
     if (!path) return;
@@ -57,8 +75,8 @@ export function WorkspaceSelectScreen({ shell }: { shell: ShellData }) {
     setInspectingPath(path);
     try {
       const detection = await client.request('workspace.detect', { path });
-      const view = toDetectionView(detection);
-      if (view.notAProjectRoot) setNotRoot({ path });
+      const nextView = toDetectionView(detection);
+      if (nextView.notAProjectRoot) setNotRoot({ path });
       else setResult(detection);
     } catch (e) {
       setError({ message: errorMessage(e), path });
@@ -107,11 +125,18 @@ export function WorkspaceSelectScreen({ shell }: { shell: ShellData }) {
     openPicker();
   }
 
-  const hasActiveWorkspace = shell.activeWorkspace !== null;
-  const view = result ? toDetectionView(result) : null;
+  function cancelToDashboard() {
+    navigate('/');
+  }
+
+  const cancelAction = hasActiveWorkspace ? (
+    <Button variant="secondary" onClick={cancelToDashboard} disabled={choosing}>
+      Vazgeç, panele dön
+    </Button>
+  ) : null;
 
   return (
-    <OnboardingLayout>
+    <OnboardingLayout step={2}>
       <ScreenTitle>Çalışma klasörü seçimi</ScreenTitle>
 
       {inspectingPath !== null ? (
@@ -122,10 +147,20 @@ export function WorkspaceSelectScreen({ shell }: { shell: ShellData }) {
           <p className={styles.muted}>
             Klasör okunabilirliği ve proje kökü denetleniyor. Bu adım çevrimdışı çalışır.
           </p>
+          {hasActiveWorkspace ? <div className={styles.consentActions}>{cancelAction}</div> : null}
         </section>
       ) : view ? (
-        <section className={styles.card} aria-labelledby="selected-folder-title">
-          <h2 id="selected-folder-title" className={styles.cardTitle}>
+        <section
+          className={styles.card}
+          aria-labelledby="selected-folder-title"
+          role="status"
+        >
+          <h2
+            id="selected-folder-title"
+            className={styles.cardTitle}
+            tabIndex={-1}
+            ref={resultHeadingRef}
+          >
             Seçilen klasör
           </h2>
           <p>
@@ -144,10 +179,12 @@ export function WorkspaceSelectScreen({ shell }: { shell: ShellData }) {
             <Button variant="secondary" onClick={() => void handleSelectFolder()} disabled={choosing}>
               Başka klasör seç
             </Button>
+            {cancelAction}
           </div>
         </section>
       ) : notRoot ? (
         <ErrorBox
+          focusRef={alertRef}
           message={NOT_A_PROJECT_ROOT_MESSAGE}
           actionLabel="Başka klasör seç"
           onAction={() => void handleSelectFolder()}
@@ -160,14 +197,18 @@ export function WorkspaceSelectScreen({ shell }: { shell: ShellData }) {
             >
               Yine de seç
             </Button>
+            {cancelAction}
           </div>
         </ErrorBox>
       ) : error ? (
         <ErrorBox
+          focusRef={alertRef}
           message={error.message}
           actionLabel="Başka klasör seç"
           onAction={() => void handleSelectFolder()}
-        />
+        >
+          {hasActiveWorkspace ? <div className={styles.consentActions}>{cancelAction}</div> : null}
+        </ErrorBox>
       ) : pickerOpen ? (
         <form
           className={styles.card}
@@ -201,11 +242,7 @@ export function WorkspaceSelectScreen({ shell }: { shell: ShellData }) {
             <Button type="submit" variant="primary" disabled={pathInput.trim().length === 0}>
               Klasör seç
             </Button>
-            {hasActiveWorkspace ? (
-              <Button variant="secondary" onClick={() => navigate('/')}>
-                Vazgeç, panele dön
-              </Button>
-            ) : null}
+            {cancelAction}
           </div>
         </form>
       ) : (
@@ -215,11 +252,7 @@ export function WorkspaceSelectScreen({ shell }: { shell: ShellData }) {
               <Button variant="primary" onClick={() => void handleSelectFolder()}>
                 Klasör seç
               </Button>
-              {hasActiveWorkspace ? (
-                <Button variant="secondary" onClick={() => navigate('/')}>
-                  Vazgeç, panele dön
-                </Button>
-              ) : null}
+              {cancelAction}
             </>
           }
         >

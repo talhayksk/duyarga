@@ -1,9 +1,10 @@
 //! Allowlisted CLI agent transport (#33, architecture §12.4-C).
 //!
 //! The agent table, binary names, arguments and prompt feeding are fixed in
-//! code; callers cannot supply a binary or arbitrary arguments. This module is
-//! the ONLY place in the workspace that starts a process
-//! (`std::process::Command`, enforced by the e2e boundary test).
+//! code; callers cannot supply a binary or arbitrary arguments.
+//! `std::process::Command` is used only here, in `crates/forge/src/gitcli.rs`
+//! (git CLI), `crates/packages/src/runner.rs` (dotnet/npm) and `crates/testkit`
+//! (dotnet test / Node sidecar) - enforced by the e2e boundary test.
 //!
 //! Security rules: direct spawn (no user-controlled shell), prompt via stdin
 //! (never in argv), neutral empty working directory under the app data dir
@@ -239,6 +240,9 @@ impl CliExecutor for ProcessCliExecutor {
 
     fn run(&self, request: &CliRequest) -> Result<CliOutput, AiError> {
         let agent = request.agent;
+        // S2-07: the timeout covers the whole exchange (spawn, stdin write,
+        // stdout/stderr drain), not just the wait loop.
+        let started = Instant::now();
         // Direct spawn of the located binary; the user environment is inherited
         // unchanged; the working directory is the neutral empty temp dir.
         let mut child = Command::new(&request.binary)
@@ -249,12 +253,17 @@ impl CliExecutor for ProcessCliExecutor {
             .stderr(Stdio::piped())
             .spawn()
             .map_err(|_| cli_failed(agent, "The CLI agent could not be started."))?;
-        if let Some(mut stdin) = child.stdin.take() {
-            if let Some(bytes) = &request.stdin {
-                let _ = stdin.write_all(bytes);
+        // S2-07: write stdin from its own thread BEFORE any reader wait, so a
+        // prompt larger than the pipe buffer can never deadlock against a child
+        // that writes stdout while still reading stdin. Dropping stdin closes
+        // the pipe so the agent sees EOF.
+        let stdin_pipe = child.stdin.take();
+        let stdin_bytes = request.stdin.clone();
+        let stdin_handle = std::thread::spawn(move || {
+            if let (Some(mut stdin), Some(bytes)) = (stdin_pipe, stdin_bytes) {
+                let _ = stdin.write_all(&bytes);
             }
-            // dropping stdin closes the pipe so the agent sees EOF
-        }
+        });
         let max = request.max_stdout_bytes;
         let overflow = Arc::new(AtomicBool::new(false));
         let stdout_pipe = child.stdout.take();
@@ -296,7 +305,7 @@ impl CliExecutor for ProcessCliExecutor {
             }
             bytes
         });
-        let deadline = Instant::now() + Duration::from_secs(request.timeout_secs);
+        let deadline = started + Duration::from_secs(request.timeout_secs);
         let mut timed_out = false;
         let mut status: Option<std::process::ExitStatus> = None;
         loop {
@@ -325,6 +334,9 @@ impl CliExecutor for ProcessCliExecutor {
             }
             std::thread::sleep(Duration::from_millis(10));
         }
+        // The child is gone (exit, kill or timeout), so the pipe ends close and
+        // all helper threads finish; join them before returning the result.
+        let _ = stdin_handle.join();
         let stdout = stdout_handle.join().unwrap_or_default();
         let stderr_bytes = stderr_handle.join().unwrap_or(0);
         Ok(CliOutput {

@@ -554,8 +554,16 @@ fn collect_workspace_files(root: &Path) -> Vec<String> {
     out
 }
 
-fn bounded_excerpt(root: &Path, rel: &str, max_chars: usize) -> Option<String> {
+fn bounded_excerpt(
+    root: &Path,
+    rel: &str,
+    max_chars: usize,
+    rules: &duyarga_scan::rules::RuleEngine,
+) -> Option<String> {
     let text = read_text(root, rel, MAX_EDIT_FILE_BYTES).ok()?;
+    // S2-01: redact BEFORE truncating so a secret cut at the excerpt boundary
+    // can never slip through either.
+    let text = crate::engine::redact_ai_context(rules, &text);
     let total = text.chars().count();
     let mut out: String = text.chars().take(max_chars).collect();
     if total > max_chars {
@@ -570,6 +578,7 @@ fn bounded_excerpt(root: &Path, rel: &str, max_chars: usize) -> Option<String> {
 pub(crate) fn build_project_context_items(
     root: &Path,
     selection: &TestGenerateSelection,
+    rules: &duyarga_scan::rules::RuleEngine,
 ) -> Result<Vec<StoredItem>, ApiError> {
     let discovery = discover_dotnet(root);
     let mut items = Vec::new();
@@ -618,7 +627,7 @@ pub(crate) fn build_project_context_items(
         .or_else(|| discovery.test_projects.first().map(|p| p.rel_path.clone()))
         .or_else(|| project_files.iter().find(|p| p.to_ascii_lowercase().ends_with(".csproj")).cloned());
     if let Some(rel) = csproj_candidate {
-        if let Some(excerpt) = bounded_excerpt(root, &rel, MAX_CSPROJ_EXCERPT_CHARS) {
+        if let Some(excerpt) = bounded_excerpt(root, &rel, MAX_CSPROJ_EXCERPT_CHARS, rules) {
             items.push(build_item(
                 "csproj_excerpt",
                 &format!("Proje dosyası: {rel}"),
@@ -647,7 +656,7 @@ pub(crate) fn build_project_context_items(
     ));
 
     for (idx, rel) in test_files.iter().take(MAX_TEST_FILE_EXCERPTS).enumerate() {
-        if let Some(excerpt) = bounded_excerpt(root, rel, MAX_TEST_FILE_EXCERPT_CHARS) {
+        if let Some(excerpt) = bounded_excerpt(root, rel, MAX_TEST_FILE_EXCERPT_CHARS, rules) {
             items.push(build_item(
                 &format!("test_file_{}", idx + 1),
                 &format!("Mevcut test dosyası: {rel}"),
@@ -791,9 +800,10 @@ fn collect_dir_files(dir: &Path, root: &Path, depth: usize, out: &mut Vec<String
 pub(crate) fn build_e2e_project_context_items(
     root: &Path,
     _selection: &TestGenerateSelection,
+    rules: &duyarga_scan::rules::RuleEngine,
 ) -> Result<Vec<StoredItem>, ApiError> {
     let mut items = Vec::new();
-    let angular_excerpt = bounded_excerpt(root, "angular.json", MAX_E2E_ANGULAR_EXCERPT_CHARS)
+    let angular_excerpt = bounded_excerpt(root, "angular.json", MAX_E2E_ANGULAR_EXCERPT_CHARS, rules)
         .unwrap_or_else(|| "yok".to_string());
     items.push(build_item(
         "angular_json",
@@ -801,7 +811,7 @@ pub(crate) fn build_e2e_project_context_items(
         "project",
         &angular_excerpt,
     ));
-    let package_excerpt = bounded_excerpt(root, "package.json", MAX_E2E_PACKAGE_EXCERPT_CHARS)
+    let package_excerpt = bounded_excerpt(root, "package.json", MAX_E2E_PACKAGE_EXCERPT_CHARS, rules)
         .unwrap_or_else(|| "yok".to_string());
     items.push(build_item(
         "package_json",
@@ -845,7 +855,7 @@ pub(crate) fn build_e2e_project_context_items(
         if taken >= MAX_E2E_CANDIDATE_APP_FILES {
             break;
         }
-        if let Some(excerpt) = bounded_excerpt(root, rel, MAX_E2E_APP_FILE_EXCERPT_CHARS) {
+        if let Some(excerpt) = bounded_excerpt(root, rel, MAX_E2E_APP_FILE_EXCERPT_CHARS, rules) {
             taken += 1;
             items.push(build_item(
                 &format!("app_file_{taken}"),
@@ -1746,12 +1756,13 @@ impl Engine {
             instruction,
         )];
         items.extend(build_selection_items(target, &selection)?);
+        let rules = self.rules_snapshot();
         match target {
             TestGenerationTarget::Dotnet => {
-                items.extend(build_project_context_items(root, &selection)?);
+                items.extend(build_project_context_items(root, &selection, &rules)?);
             }
             TestGenerationTarget::AngularE2e => {
-                items.extend(build_e2e_project_context_items(root, &selection)?);
+                items.extend(build_e2e_project_context_items(root, &selection, &rules)?);
             }
         }
         let ctx = StoredContext {

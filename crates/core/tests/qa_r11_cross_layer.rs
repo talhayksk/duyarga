@@ -547,9 +547,16 @@ fn fe_round11_requests_replay_git_flow_ci_auto_plan_and_report() {
         .skip(2 + duyarga_forge::gitcli::GIT_CONFIG_FLAGS.len())
         .map(|s| s.as_str())
         .collect();
+    // S2-02: push disables repo hooks with a fresh empty core.hooksPath.
+    assert_eq!(tail[0], "-c");
+    assert!(
+        tail[1].starts_with("core.hooksPath=") && tail[1].len() > "core.hooksPath=".len(),
+        "empty hooksPath override: {:?}",
+        tail[1]
+    );
     assert_eq!(
-        tail,
-        vec!["push", "origin", "refs/heads/feature/qa-fix:refs/heads/feature/qa-fix"],
+        &tail[2..],
+        &["push", "origin", "refs/heads/feature/qa-fix:refs/heads/feature/qa-fix"],
         "explicit refspec, no force/delete/tags"
     );
     for forbidden in ["--force", "-f", "--force-with-lease", "--delete", "--tags", "--no-verify", "-A", "."] {

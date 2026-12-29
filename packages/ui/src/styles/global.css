@@ -1,4 +1,5 @@
 @import './tokens.css';
+@import './fonts.css';
 
 *,
 *::before,
@@ -16,7 +17,7 @@ body {
   margin: 0;
   font-family: var(--font-sans);
   font-size: var(--text-base);
-  line-height: 1.5;
+  line-height: var(--leading-body);
   color: var(--color-text);
   background: var(--color-canvas);
   -webkit-font-smoothing: antialiased;
@@ -28,9 +29,9 @@ h2,
 h3,
 h4 {
   margin: 0;
-  font-weight: 600;
-  line-height: 1.25;
-  color: var(--color-ink);
+  font-weight: var(--weight-semibold);
+  line-height: var(--leading-tight);
+  color: var(--color-text);
 }
 
 p {
@@ -48,6 +49,11 @@ a {
   color: var(--color-link);
   text-decoration-thickness: 1px;
   text-underline-offset: 2px;
+  transition: color var(--duration-fast) ease;
+}
+
+a:hover {
+  text-decoration-thickness: 2px;
 }
 
 button,
@@ -63,6 +69,7 @@ pre,
 kbd {
   font-family: var(--font-mono);
   font-size: 0.92em;
+  line-height: var(--leading-code);
 }
 
 pre {
@@ -79,15 +86,26 @@ code {
   overflow-wrap: anywhere;
 }
 
-/* Visible focus ring on every interactive element; never removed. */
+/* Visible focus ring on every interactive element (VS-09: one global rule). */
 :focus-visible {
   outline: var(--focus-ring-width) solid var(--color-focus);
   outline-offset: var(--focus-ring-offset);
 }
 
-/* Programmatic focus targets (screen headings, main) do not need a ring. */
-[tabindex='-1']:focus:not(:focus-visible) {
+/*
+ * Programmatic focus targets (screen headings, dialog titles, main) never draw
+ * the full-width focus rectangle (VS-05). They are not keyboard tab stops
+ * (`tabindex=-1`); interactive controls keep the ring above.
+ */
+[tabindex='-1']:focus,
+[tabindex='-1']:focus-visible {
   outline: none;
+}
+
+/* The skip link moves focus to <main>; keep the ring visible on that target. */
+main[tabindex='-1']:focus-visible {
+  outline: var(--focus-ring-width) solid var(--color-focus);
+  outline-offset: calc(var(--focus-ring-offset) * -1);
 }
 
 .sr-only {
@@ -106,7 +124,7 @@ code {
   position: absolute;
   left: var(--space-3);
   top: -100px;
-  z-index: 100;
+  z-index: var(--z-skip);
   padding: var(--space-2) var(--space-4);
   background: var(--color-ink);
   color: var(--color-paper);
@@ -118,6 +136,26 @@ code {
 
 .skipLink:focus {
   top: var(--space-3);
+}
+
+/* High contrast / forced colours (VS-13): system colours for borders and
+   active states; the badge pattern language (shape + text + border style) is
+   preserved by not forcing colours on decorative fills. */
+@media (forced-colors: active) {
+  :focus-visible {
+    outline: 2px solid Highlight;
+  }
+
+  button,
+  input,
+  select,
+  textarea {
+    border: 1px solid ButtonText;
+  }
+
+  a {
+    color: LinkText;
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {

@@ -1303,11 +1303,13 @@ fn kb_status_and_offline_guarantee() {
     assert!(ai_cmd_src.contains("self.ai_runtime.transport"));
 
     // #33/#13-#15 process boundary: `std::process::Command` (and `Command::new`)
-    // exists ONLY in crates/ai/src/cli.rs and crates/testkit/** (dotnet test
-    // spawning + the Node sidecar client) across the whole workspace source tree.
+    // exists ONLY in crates/ai/src/cli.rs, crates/forge/src/gitcli.rs (git CLI),
+    // crates/packages/src/runner.rs (dotnet/npm processes) and crates/testkit/**
+    // (dotnet test spawning + the Node sidecar client) across the whole workspace
+    // source tree (S2-08: forge + packages are scanned too).
     let member_src_dirs = [
         "contract", "store", "wsops", "knowledge", "scan", "ai", "fix", "report", "active", "testkit",
-        "core", "kbgen", "app",
+        "core", "kbgen", "app", "forge", "packages",
     ];
     let mut command_files: Vec<String> = Vec::new();
     let mut loopback_literal_files: Vec<String> = Vec::new();
@@ -1326,15 +1328,17 @@ fn kb_status_and_offline_guarantee() {
                 loopback_literal_files.push(rel.clone());
             }
             // Direct use of the HTTP client / keychain crates is confined to
-            // crates/ai (reqwest + keyring), crates/knowledge (reqwest only) and
-            // crates/active (reqwest + rustls: the only active-test HTTP path).
+            // crates/ai (reqwest + keyring), crates/knowledge (reqwest only),
+            // crates/active (reqwest + rustls: the only active-test HTTP path),
+            // crates/forge (github.rs only, asserted below) and crates/packages
+            // (registry.rs only, asserted below).
             if member != "ai" {
                 assert!(
                     !text.contains("keyring::"),
                     "{rel} must not use the keychain crate directly"
                 );
             }
-            if member != "ai" && member != "knowledge" && member != "active" && member != "forge" {
+            if member != "ai" && member != "knowledge" && member != "active" && member != "forge" && member != "packages" {
                 assert!(
                     !text.contains("reqwest::"),
                     "{rel} must not use the HTTP client directly"
@@ -1351,10 +1355,12 @@ fn kb_status_and_offline_guarantee() {
         command_files,
         vec![
             "crates/ai/src/cli.rs",
+            "crates/forge/src/gitcli.rs",
+            "crates/packages/src/runner.rs",
             "crates/testkit/src/dotnet.rs",
             "crates/testkit/src/sidecar.rs",
         ],
-        "std::process::Command is allowed only in crates/ai/src/cli.rs and crates/testkit (dotnet.rs, sidecar.rs)"
+        "std::process::Command is allowed only in crates/ai/src/cli.rs, crates/forge/src/gitcli.rs, crates/packages/src/runner.rs and crates/testkit (dotnet.rs, sidecar.rs)"
     );
     assert_eq!(
         loopback_literal_files,

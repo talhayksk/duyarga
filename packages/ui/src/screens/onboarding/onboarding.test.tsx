@@ -426,16 +426,18 @@ describe('E-03 project detection and module availability', () => {
     expect(screen.getByRole('button', { name: 'Başka klasör seç' })).toBeInTheDocument();
   });
 
-  it('shows the "Proje türü belirleniyor…" step list while re-detecting an active workspace', async () => {
+  it('shows a single honest loading line ("Proje türü belirleniyor…") while re-detecting an active workspace', async () => {
     const mock = createMock();
     await seedReady(mock);
     const release = mock.hold('workspace.detect');
     renderApp(mock, '/onboarding/detect');
 
     expect(await screen.findByText('Proje türü belirleniyor…')).toBeInTheDocument();
-    expect(screen.getByText('Dosyalar sayılıyor')).toBeInTheDocument();
-    expect(screen.getByText('.NET/Angular bileşenleri aranıyor')).toBeInTheDocument();
-    expect(screen.getByText('Git uzak deposu okunuyor')).toBeInTheDocument();
+    expect(screen.getByText('Proje türü belirleniyor…')).toHaveAttribute('role', 'status');
+    // The old static three-item LOADING_STEPS list is gone (UX-26).
+    expect(screen.queryByText('Dosyalar sayılıyor')).not.toBeInTheDocument();
+    expect(screen.queryByText('.NET/Angular bileşenleri aranıyor')).not.toBeInTheDocument();
+    expect(screen.queryByText('Git uzak deposu okunuyor')).not.toBeInTheDocument();
 
     release();
     expect(

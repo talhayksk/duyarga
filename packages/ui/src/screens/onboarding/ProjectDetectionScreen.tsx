@@ -2,7 +2,8 @@
  * E-03 — Proje tanıma ve modül uygunluğu.
  * Shows the BE detection: project type(s), file counts, unsupported files,
  * detection notes and the A/B/C/D module cards derived from `modules`.
- * Detection is read-only; [Panele git] enters the shell.
+ * Detection is read-only. The primary action is [Panele git] for a supported
+ * project and [Başka klasör seç] for an unsupported one (UX-07).
  */
 import { useQuery } from '@tanstack/react-query';
 import { Navigate, useNavigate } from 'react-router-dom';
@@ -17,12 +18,6 @@ import { ScreenTitle } from '../../components/ScreenTitle';
 import { cx } from '../../components/cx';
 import { OnboardingLayout } from './OnboardingLayout';
 import styles from '../screens.module.css';
-
-const LOADING_STEPS = [
-  'Dosyalar sayılıyor',
-  '.NET/Angular bileşenleri aranıyor',
-  'Git uzak deposu okunuyor',
-];
 
 export function ProjectDetectionScreen({ shell }: { shell: ShellData }) {
   const { client } = useIpc();
@@ -54,22 +49,18 @@ export function ProjectDetectionScreen({ shell }: { shell: ShellData }) {
 
   if (pending === null && fallback.isPending) {
     return (
-      <OnboardingLayout>
+      <OnboardingLayout step={3}>
         <ScreenTitle>Proje tanıma ve modül uygunluğu</ScreenTitle>
         <section className={styles.card}>
           <p role="status" className={styles.lead}>
             Proje türü belirleniyor…
           </p>
-          <ol className={styles.steps}>
-            {LOADING_STEPS.map((text, index) => (
-              <li key={text} className={styles.stepItem}>
-                <span className={styles.stepIndex} aria-hidden="true">
-                  {index + 1}
-                </span>
-                <span>{text}</span>
-              </li>
-            ))}
-          </ol>
+          <p className={styles.muted}>
+            Dosyalar ve proje bileşenleri okunuyor. Bu adım çevrimdışı çalışır.
+          </p>
+          <div className={styles.loadingBar} aria-hidden="true">
+            <span className={styles.loadingBarFill} />
+          </div>
         </section>
       </OnboardingLayout>
     );
@@ -77,12 +68,15 @@ export function ProjectDetectionScreen({ shell }: { shell: ShellData }) {
 
   if (pending === null && fallback.isError) {
     return (
-      <OnboardingLayout>
+      <OnboardingLayout step={3}>
         <ScreenTitle>Proje tanıma ve modül uygunluğu</ScreenTitle>
         <ErrorBox message={errorMessage(fallback.error)} />
         <div className={styles.consentActions}>
           <Button variant="primary" onClick={goChooseFolder}>
             Başka klasör seç
+          </Button>
+          <Button variant="secondary" onClick={goDashboard}>
+            Panele git
           </Button>
         </div>
       </OnboardingLayout>
@@ -93,7 +87,7 @@ export function ProjectDetectionScreen({ shell }: { shell: ShellData }) {
   const view = toDetectionView(detection);
 
   return (
-    <OnboardingLayout>
+    <OnboardingLayout step={3}>
       <ScreenTitle>Proje tanıma ve modül uygunluğu</ScreenTitle>
 
       {!view.supported ? (
@@ -102,7 +96,11 @@ export function ProjectDetectionScreen({ shell }: { shell: ShellData }) {
         </Callout>
       ) : null}
 
-      <section className={styles.card} aria-labelledby="detected-project-title">
+      <section
+        className={styles.card}
+        aria-labelledby="detected-project-title"
+        role="status"
+      >
         <h2 id="detected-project-title" className={styles.cardTitle}>
           Algılanan proje: {view.projectTypeLabel}
         </h2>
@@ -155,12 +153,25 @@ export function ProjectDetectionScreen({ shell }: { shell: ShellData }) {
       </section>
 
       <div className={styles.consentActions}>
-        <Button variant="primary" onClick={goDashboard}>
-          Panele git
-        </Button>
-        <Button variant="secondary" onClick={goChooseFolder}>
-          Başka klasör seç
-        </Button>
+        {view.supported ? (
+          <>
+            <Button variant="primary" onClick={goDashboard}>
+              Panele git
+            </Button>
+            <Button variant="secondary" onClick={goChooseFolder}>
+              Başka klasör seç
+            </Button>
+          </>
+        ) : (
+          <>
+            <Button variant="primary" onClick={goChooseFolder}>
+              Başka klasör seç
+            </Button>
+            <Button variant="secondary" onClick={goDashboard}>
+              Panele git
+            </Button>
+          </>
+        )}
       </div>
     </OnboardingLayout>
   );

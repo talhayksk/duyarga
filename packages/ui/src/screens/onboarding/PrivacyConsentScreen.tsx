@@ -63,7 +63,7 @@ export function PrivacyConsentScreen({ shell }: { shell: ShellData }) {
 
   if (exited) {
     return (
-      <OnboardingLayout>
+      <OnboardingLayout step={1}>
         <ScreenTitle>Duyarga'dan çıkıldı</ScreenTitle>
         <p className={styles.lead}>
           Kabul etmediğiniz için hiçbir veri işlenmedi. Duyarga'yı kapatabilirsiniz.
@@ -73,7 +73,7 @@ export function PrivacyConsentScreen({ shell }: { shell: ShellData }) {
   }
 
   return (
-    <OnboardingLayout>
+    <OnboardingLayout step={1}>
       <ScreenTitle>{PRIVACY_HEADING}</ScreenTitle>
       <PrivacyNotice blockLevel={2} />
       {saveError ? (
@@ -81,7 +81,7 @@ export function PrivacyConsentScreen({ shell }: { shell: ShellData }) {
       ) : null}
       <div className={styles.consentActions}>
         <Button variant="primary" onClick={handleAccept} disabled={grant.isPending}>
-          Kabul ediyorum ve başla
+          {grant.isPending ? 'Kabul ediliyor…' : 'Kabul ediyorum ve başla'}
         </Button>
         <Button
           variant="secondary"

@@ -1,6 +1,6 @@
 /**
  * #10 — E-12 evidence report screen + navigation:
- *  - shell nav "Kanıt Raporu" active and the E-16 [Kanıt raporu] button opens
+ *  - shell nav "Kanıt raporu" active and the E-16 [Kanıt raporu] button opens
  *    E-12 preselected for that session;
  *  - empty state (no session yet) + [Taramayı başlat];
  *  - preview sections derived from the session (only present sections render,
@@ -88,14 +88,14 @@ async function openReports(mock: ReturnType<typeof createMock>, route = '/report
 }
 
 describe('#10 navigation and empty state (E-12)', () => {
-  it('activates "Kanıt Raporu" in the shell navigation and shows the empty state with [Taramayı başlat]', async () => {
+  it('activates "Kanıt raporu" in the shell navigation and shows the empty state with [Taramayı başlat]', async () => {
     const mock = createMock();
     await seedReady(mock);
     const { user } = renderApp(mock, '/');
     await screen.findByRole('heading', { level: 1, name: 'Panel' });
 
     const nav = screen.getByRole('navigation', { name: 'Ana gezinme' });
-    const reportsLink = within(nav).getByRole('link', { name: 'Kanıt Raporu' });
+    const reportsLink = within(nav).getByRole('link', { name: 'Kanıt raporu' });
     await user.click(reportsLink);
     expect(reportsLink).toHaveAttribute('aria-current', 'page');
     await screen.findByRole('heading', { level: 1, name: REPORT_SCREEN_TITLE });

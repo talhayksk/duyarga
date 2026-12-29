@@ -62,12 +62,19 @@ pub fn parse_remote_url(raw: &str) -> ParsedRemote {
         return empty("");
     }
 
-    // scp-like syntax: [user@]host:path (no scheme).
+    // scp-like syntax: [user@]host:path (no scheme). A hand-made `.git/config`
+    // entry may put `user:pass@` in front of the host; strip everything up to
+    // the last `@` that precedes the first `/` (and is followed by a `:`), so
+    // no userinfo or credential leaks into `url_sanitized` (S1-03 / S2-09).
     if !url.contains("://") {
-        if let Some((left, path)) = url.split_once(':') {
+        let authority_end = url.find('/').unwrap_or(url.len());
+        let at = url[..authority_end].rfind('@');
+        let userinfo_end = at.filter(|idx| url[*idx + 1..].contains(':')).map(|idx| idx + 1);
+        let without_userinfo = &url[userinfo_end.unwrap_or(0)..];
+        if let Some((left, path)) = without_userinfo.split_once(':') {
             let drive_like = left.len() == 1 && left.chars().all(|c| c.is_ascii_alphabetic());
             if !left.contains('/') && !drive_like && !path.starts_with('\\') {
-                let host = left.rsplit_once('@').map(|(_, h)| h).unwrap_or(left).to_ascii_lowercase();
+                let host = left.to_ascii_lowercase();
                 let path = path.trim_start_matches('/');
                 if host == GITHUB_HOST {
                     if let Some((owner, repo)) = split_owner_repo(path) {
@@ -87,10 +94,11 @@ pub fn parse_remote_url(raw: &str) -> ParsedRemote {
                 };
                 return ParsedRemote {
                     kind: GitRemoteKind::Other,
-                    host: Some(host),
+                    host: Some(host.clone()),
                     owner,
                     repo,
-                    url_sanitized: url.to_string(),
+                    // Rebuilt from the stripped authority: never the raw URL.
+                    url_sanitized: format!("{host}:{path}"),
                 };
             }
         }
@@ -196,5 +204,37 @@ mod tests {
         let empty = parse_remote_url("   ");
         assert_eq!(empty.kind, GitRemoteKind::Other);
         assert_eq!(empty.url_sanitized, "");
+    }
+
+    #[test]
+    fn scp_like_remotes_strip_userinfo_and_credentials_from_the_sanitized_url() {
+        // S2-09: non-GitHub scp-like remotes used to return the raw URL.
+        let plain = parse_remote_url("git@gitlab.com:group/project.git");
+        assert_eq!(plain.kind, GitRemoteKind::Other);
+        assert_eq!(plain.host.as_deref(), Some("gitlab.com"));
+        assert_eq!(plain.owner.as_deref(), Some("group"));
+        assert_eq!(plain.repo.as_deref(), Some("project"));
+        assert_eq!(plain.url_sanitized, "gitlab.com:group/project.git");
+        assert!(!plain.url_sanitized.contains('@'));
+
+        let secret_userinfo = parse_remote_url("user:SuperSecretPass@gitlab.example:team/app.git");
+        assert_eq!(secret_userinfo.kind, GitRemoteKind::Other);
+        assert_eq!(secret_userinfo.host.as_deref(), Some("gitlab.example"));
+        assert_eq!(
+            secret_userinfo.url_sanitized,
+            "gitlab.example:team/app.git"
+        );
+        assert!(!secret_userinfo.url_sanitized.contains("SuperSecretPass"));
+        assert!(!secret_userinfo.url_sanitized.contains("user:"));
+
+        // GitHub scp-like with extra userinfo never leaks either.
+        let gh = parse_remote_url("user:token@github.com:acme/app.git");
+        assert_eq!(gh.kind, GitRemoteKind::Github);
+        assert_eq!(gh.url_sanitized, "github.com:acme/app");
+
+        // Local Windows path with '@' is not treated as userinfo.
+        let local = parse_remote_url("C:\\repos\\a@b\\app");
+        assert_eq!(local.kind, GitRemoteKind::Other);
+        assert_eq!(local.url_sanitized, "C:\\repos\\a@b\\app");
     }
 }

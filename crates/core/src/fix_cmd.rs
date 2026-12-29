@@ -399,8 +399,12 @@ pub(crate) fn finish_fix_ai_call(
     let guard_result = guard.result.as_str().to_string();
     let base_manifest_json = serde_json::to_string(&patch.base_manifest())
         .map_err(|e| ApiError::internal(e.to_string()))?;
-    let files_json =
-        serde_json::to_string(&patch.file_items()).map_err(|e| ApiError::internal(e.to_string()))?;
+    let rules = engine.rules_snapshot();
+    let files_json = serde_json::to_string(&crate::engine::redacted_fix_file_items(
+        &rules,
+        patch.file_items(),
+    ))
+    .map_err(|e| ApiError::internal(e.to_string()))?;
     let mut diff_value = json!({
         "schema": "duyarga.fixdiff/v1",
         "summary": patch.summary,
@@ -559,7 +563,11 @@ impl Engine {
         let root = Path::new(&workspace.path);
         let content = read_text(root, &file_path, duyarga_wsops::path::MAX_EDIT_FILE_BYTES)
             .map_err(|e| fix_not_applicable(finding_id, &format!("target_file_unreadable: {:?}", e.kind)))?;
-        let (file_label, file_content) = file_item(&file_path, &content, finding.start_line);
+        // S2-01: file content enters the AI manifest only after canonical secret
+        // redaction; raw secret values never reach the manifest, DB/WAL or provider.
+        let rules = self.rules_snapshot();
+        let redacted = crate::engine::redact_ai_context(&rules, &content);
+        let (file_label, file_content) = file_item(&file_path, &redacted, finding.start_line);
         let finding_content = finding_item_content(&finding)?;
         let mut items = Vec::new();
         if own_instruction.is_some() {
@@ -1377,8 +1385,12 @@ impl Engine {
         }
         let base_manifest_json = serde_json::to_string(&patch.base_manifest())
             .map_err(|e| ApiError::internal(e.to_string()))?;
-        let files_json = serde_json::to_string(&patch.file_items())
-            .map_err(|e| ApiError::internal(e.to_string()))?;
+        let rules = self.rules_snapshot();
+        let files_json = serde_json::to_string(&crate::engine::redacted_fix_file_items(
+            &rules,
+            patch.file_items(),
+        ))
+        .map_err(|e| ApiError::internal(e.to_string()))?;
         let mut diff_value = json!({
             "schema": "duyarga.fixdiff/v1",
             "summary": patch.summary,

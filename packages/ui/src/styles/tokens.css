@@ -1,18 +1,20 @@
 /*
- * Duyarga design tokens — brand kit v1.0 (.team/05-brand.md §7.1–7.2).
+ * Duyarga design tokens - brand kit v1.0 (.team/05-brand.md §7.1-7.2),
+ * consolidated per the design round token table (.team/13-uiux-review-visual.md §3).
  * Light theme is primary for v1.0 (paper background, white cards).
+ * This file is the single source of raw colours and shadows; UI CSS outside
+ * this file must reference tokens only (enforced by tokens.test.ts).
  */
 :root {
   color-scheme: light;
 
-  /* Brand palette */
+  /* Brand palette (hex values unchanged) */
   --color-ink: #0e1f26;
   --color-ink-800: #16303a;
-  --color-ink-700: #1e4150;
-  --color-amber: #cc641c;
+  --color-ink-700: #1e4150; /* decorative divider on dark only, never a border */
+  --color-amber: #cc641c; /* brand accent: logo / graphic dot only, never small text */
   --color-amber-700: #a8500f;
   --color-amber-300: #f4b45f;
-  --color-amber-200: #f8cf96;
   --color-paper: #f6f4ef;
   --color-white: #ffffff;
   --color-mist: #e9eeef;
@@ -21,24 +23,42 @@
   --color-border: #74868e;
   --color-hairline: #dad5ca; /* decorative separators only, never borders or focus */
 
-  /* Semantic */
+  /* Semantic aliases (light surfaces) */
   --color-text: var(--color-ink);
   --color-text-secondary: var(--color-steel);
   --color-surface: var(--color-white);
+  --color-surface-muted: var(--color-paper);
   --color-canvas: var(--color-paper);
   --color-focus: var(--color-amber-700); /* 5.00:1 on paper, 5.50:1 on white */
   --color-link: var(--color-amber-700);
 
+  /* Semantic aliases (dark surfaces: sidebar, KB banner) */
+  --color-text-on-dark: var(--color-paper);
+  --color-text-secondary-on-dark: var(--color-steel-300);
+  --color-link-on-dark: var(--color-amber-300); /* 9.29:1 on ink */
+  --color-focus-on-dark: var(--color-amber-300); /* 9.29:1 on ink, 7.60:1 on ink-800 */
+
+  /* Overlays and decorative diff tones */
+  --color-scrim: rgba(14, 31, 38, 0.5);
+  --color-diff-add-bg: #e6f0e4; /* ink 14.44:1, steel 5.28:1; meaning stays in +/- and label */
+  --color-diff-del-bg: #f5e7e2; /* ink 13.96:1, steel 5.11:1 */
+
   /* Typography */
   --font-sans: Inter, 'Segoe UI', system-ui, Arial, sans-serif;
   --font-mono: 'JetBrains Mono', Consolas, 'Courier New', monospace;
-  --text-xs: 0.8125rem; /* 13px — body never smaller than this */
+  --text-xs: 0.8125rem; /* 13px - body never smaller than this */
   --text-sm: 0.875rem;
   --text-base: 0.9375rem;
   --text-md: 1rem;
   --text-lg: 1.125rem;
   --text-xl: 1.375rem;
   --text-2xl: 1.75rem;
+  --weight-medium: 500;
+  --weight-semibold: 600;
+  --leading-tight: 1.25;
+  --leading-body: 1.5;
+  --leading-code: 1.45;
+  --measure: 72ch;
 
   /* Spacing and shape */
   --space-1: 4px;
@@ -50,12 +70,33 @@
   --radius-sm: 4px;
   --radius-md: 8px;
   --radius-lg: 12px;
+  --radius-pill: 999px;
+
+  /* Border widths */
+  --border-hairline: 1px;
+  --border-strong: 2px;
+  --border-accent: 4px;
+  --border-error: 6px;
 
   /* Interaction */
   --target-min: 44px; /* all buttons, inputs, row actions >= 44x44 (UX §6.1) */
   --focus-ring-width: 2px;
   --focus-ring-offset: 2px;
+  --duration-fast: 120ms;
+  --duration-progress: 200ms;
   --shadow-card: 0 1px 2px rgba(14, 31, 38, 0.08);
+  --shadow-panel: -8px 0 24px rgba(14, 31, 38, 0.2);
+  --shadow-panel-open: 8px 0 24px rgba(14, 31, 38, 0.35);
+  --shadow-modal: 0 12px 32px rgba(14, 31, 38, 0.28);
+
+  /* Layout and stacking */
   --layout-sidebar: 240px;
   --layout-rail: 64px;
+  --sticky-topbar: 56px; /* compact topbar height; QA re-measures at 320 px */
+  --z-bulk: 30; /* sticky bulk bar sits above the topbar */
+  --z-topbar: 20;
+  --z-drawer: 50;
+  --z-menu: 60;
+  --z-modal: 70;
+  --z-skip: 100;
 }

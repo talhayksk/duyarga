@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { screen, within } from '@testing-library/react';
+import { screen, waitFor, within } from '@testing-library/react';
 import {
   createMock,
   renderApp,
@@ -27,7 +27,7 @@ describe('E-04 shell', () => {
     expect(screen.getByRole('main')).toBeInTheDocument();
     expect(screen.getByRole('link', { name: 'İçeriğe geç' })).toBeInTheDocument();
 
-    // Navigation: six enabled routes (Panel, Güvenlik, Testler, Git/CI, Kanıt Raporu, Ayarlar),
+    // Navigation: six enabled routes (Panel, Güvenlik, Testler, Git/CI, Kanıt raporu, Ayarlar),
     // and only "İzleme" is still disabled with "yakında" (Git/CI is live since #21/#22/#23).
     const nav = screen.getByRole('navigation', { name: 'Ana gezinme' });
     const panelLink = within(nav).getByRole('link', { name: 'Panel' });
@@ -35,7 +35,7 @@ describe('E-04 shell', () => {
     expect(within(nav).getByRole('link', { name: 'Güvenlik' })).toBeInTheDocument();
     expect(within(nav).getByRole('link', { name: 'Testler' })).toBeInTheDocument();
     expect(within(nav).getByRole('link', { name: 'Git/CI' })).toBeInTheDocument();
-    expect(within(nav).getByRole('link', { name: 'Kanıt Raporu' })).toBeInTheDocument();
+    expect(within(nav).getByRole('link', { name: 'Kanıt raporu' })).toBeInTheDocument();
     expect(within(nav).getByRole('link', { name: 'Ayarlar' })).toBeInTheDocument();
 
     for (const label of ['İzleme']) {
@@ -103,7 +103,10 @@ describe('E-05 dashboard', () => {
     expect(screen.getByRole('button', { name: 'Taramayı başlat' })).toBeInTheDocument();
 
     const modules = screen.getByRole('list', { name: 'Modül durumu' });
-    expect(within(modules).getAllByText('Henüz çalıştırılmadı')).toHaveLength(3);
+    // B (Testler) reads `tests.history`, so it settles after the empty-state paint.
+    await waitFor(() =>
+      expect(within(modules).getAllByText('Henüz çalıştırılmadı')).toHaveLength(3),
+    );
     const items = within(modules).getAllByRole('listitem');
     expect(within(items[0]!).getByText('Güvenlik')).toBeInTheDocument();
     expect(within(items[3]!).getByText('İzleme')).toBeInTheDocument();
@@ -122,7 +125,9 @@ describe('E-05 dashboard', () => {
 
     const modules = screen.getByRole('list', { name: 'Modül durumu' });
     expect(await within(modules).findByText('6 bulgu: 6 açık')).toBeInTheDocument();
-    expect(within(modules).getAllByText('Henüz çalıştırılmadı')).toHaveLength(2);
+    await waitFor(() =>
+      expect(within(modules).getAllByText('Henüz çalıştırılmadı')).toHaveLength(2),
+    );
 
     await user.click(screen.getByRole('button', { name: 'İnteraktif raporu aç' }));
     expect(

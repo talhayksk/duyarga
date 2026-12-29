@@ -393,7 +393,10 @@ pub fn parse_osv_zip(bytes: &[u8], expected_ecosystem: &str) -> Result<Vec<Advis
         if entry.is_dir() {
             continue;
         }
-        let name = entry.name().to_string();
+        let name = entry
+            .name()
+            .map(|n| n.to_string())
+            .map_err(|e| KbFormatError::new(format!("OSV zip entry {index} has an invalid name: {e}")))?;
         if !name.ends_with(".json") {
             continue;
         }

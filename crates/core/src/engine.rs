@@ -64,6 +64,34 @@ pub fn sha256_hex(bytes: &[u8]) -> String {
     format!("{:x}", hasher.finalize())
 }
 
+/// Canonical redaction for any file content placed into an AI context manifest
+/// (architecture §8.2, §8.3-3, security S2-01): the active scan rule engine's
+/// secret rules (seed + installed rule packs) followed by the report mask layer
+/// (which also covers AI-provider key shapes outside the seed packs). Every
+/// file-content manifest item passes through this BEFORE it is hashed,
+/// persisted in `ai_calls.context_manifest_json` and rendered into a provider
+/// request or CLI prompt; non-secret code is left unchanged.
+pub(crate) fn redact_ai_context(rules: &RuleEngine, text: &str) -> String {
+    duyarga_report::redact(&rules.redact(text))
+}
+
+/// Redacts the unified-diff display items stored in `fixes.files_json` (the
+/// diff context around an edit can quote incidental secrets from the file,
+/// S2-01). The exact `find`/`replace` edits used for applying live in
+/// `fixes.diff_json` and are not changed here.
+pub(crate) fn redacted_fix_file_items(
+    rules: &RuleEngine,
+    items: Vec<duyarga_contract::commands::FixFileItem>,
+) -> Vec<duyarga_contract::commands::FixFileItem> {
+    items
+        .into_iter()
+        .map(|mut item| {
+            item.diff = redact_ai_context(rules, &item.diff);
+            item
+        })
+        .collect()
+}
+
 /// Configuration of an `Engine` instance. `Default` uses the production HTTP
 /// fetcher, the embedded rule-signing trust list, the rule-pack channel base
 /// URL and the current time as "started at"; tests inject a `MemoryFetcher`,

@@ -5,9 +5,9 @@
 //! update run.
 //!
 //! Boundaries: no SQL (the core persists through `store`), no AI, no workspace
-//! writes inside inventory extraction. `std::process::Command` lives only in
-//! `runner.rs`; the HTTP client lives only in `registry.rs` and only ever
-//! calls the two allowlisted registry hosts.
+//! writes inside inventory extraction. Process spawning through the standard
+//! `Command` type lives only in `runner.rs`; the HTTP client lives only in
+//! `registry.rs` and only ever calls the two allowlisted registry hosts.
 
 #![forbid(unsafe_code)]
 
