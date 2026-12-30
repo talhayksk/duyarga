@@ -20,6 +20,7 @@ import {
   mapPlaywrightReport,
   outputExcerpt,
   reportErrors,
+  resolveBundledBrowsersPath,
   resolveConfigPath,
   resolvePlaywrightCli,
 } from './playwright.js';
@@ -90,6 +91,13 @@ export function runE2e({ workspace, runDir, params, emit, register }) {
       FORCE_COLOR: '0',
       PLAYWRIGHT_JSON_OUTPUT_FILE: reportPath,
     };
+    // Bundled browsers (#29): use `<runner>/vendor/ms-playwright` only when the
+    // caller did not set PLAYWRIGHT_BROWSERS_PATH and the directory exists.
+    const bundledBrowsersPath = resolveBundledBrowsersPath(process.env);
+    if (bundledBrowsersPath !== null) {
+      env.PLAYWRIGHT_BROWSERS_PATH = bundledBrowsersPath;
+      process.env.PLAYWRIGHT_BROWSERS_PATH = bundledBrowsersPath;
+    }
     delete env.NODE_OPTIONS;
     delete env.DUYARGA_PLAYWRIGHT_CLI;
     const args = buildPlaywrightArgs(cliPath, configPath, params?.filter, runDir);

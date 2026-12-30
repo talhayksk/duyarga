@@ -48,7 +48,7 @@ describe('#21/#22/#23 E-12 report "Git/CI eylemleri" section', () => {
 
     const sectionHeading = await screen.findByRole('heading', { level: 2, name: 'Git/CI eylemleri' });
     const toc = screen.getByRole('navigation', { name: 'İçindekiler' });
-    expect(within(toc).getByRole('button', { name: 'Git/CI eylemleri' })).toBeInTheDocument();
+    expect(within(toc).getByRole('button', { name: /^Git\/CI eylemleri/ })).toBeInTheDocument();
     const section = sectionHeading.closest('section')!;
 
     // Three deterministic tables (actions, PR + CI, auto-plan steps).

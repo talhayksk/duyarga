@@ -1,0 +1,8 @@
+{
+  "version": 1,
+  "algorithm": "RSA-2048 SPKI DER (base64)",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAzVqRyofs67clUt6AC9ItLXCu5z3mSAxpY8aGyCwzxt/Uh3r3ahuPYteSg8OZO3eRpGqLThd6h6XNCmNWmGk1szeRlhyA7/AITRQve/E7HBPi5W8c9P0DZ9qmtn1Q2x1LTDLgfr59WOzT/Bq5Ku5GHXqp7W8sPDUpNb1AL9wPi7LVDLy0uOEtzx5DB6mYYqbHMHgyb6HbRAutggPv4zXXSV7AFRngY/NoINjWpqaY82aDMDxze0xoEyHVNgUaGeqFWBTYbZdnhDsWHzEeMFhVindMmPgWUvSXEPldPqaVErkLdN1cVLw4PbxFV31T0s1Dy3qJrx/iX+P6nrb8NUsr5wIDAQAB",
+  "id": "ocjmidhlcjendanhhifhfbfebmoldoin",
+  "allowed_origin": "chrome-extension://ocjmidhlcjendanhhifhfbfebmoldoin/",
+  "native_messaging_host": "com.duyarga.bridge"
+}

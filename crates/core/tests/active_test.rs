@@ -799,8 +799,20 @@ fn approve_runs_all_four_classes_persists_evidenced_findings_and_feeds_report() 
     assert!(auth_text.contains("yerel kullanıcı"));
     assert!(auth_text.contains(ORIGIN));
     assert!(auth_text.contains(STATEMENT));
-    let finding_items: Vec<&Value> = items
+    assert_eq!(items.len(), 1, "only the authorization item is section-level");
+    let groups = active_section["groups"].as_array().unwrap();
+    assert!(!groups.is_empty(), "active findings are grouped");
+    assert!(groups.iter().all(|g| g["tables"].as_array().unwrap().is_empty()));
+    for group in groups {
+        let group_items = group["items"].as_array().unwrap();
+        assert_eq!(group_items.len() as u64, group["count"].as_u64().unwrap());
+        assert!(group_items
+            .iter()
+            .all(|i| i["title"].as_str().unwrap().starts_with("Aktif bulgu")));
+    }
+    let finding_items: Vec<&Value> = groups
         .iter()
+        .flat_map(|g| g["items"].as_array().unwrap().iter())
         .filter(|i| i["title"].as_str().unwrap().starts_with("Aktif bulgu"))
         .collect();
     assert_eq!(finding_items.len(), 11);

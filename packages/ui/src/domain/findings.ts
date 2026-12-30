@@ -29,6 +29,7 @@ import {
   formatLocationFilterLabel,
   isCodeLocation,
 } from './labels';
+import { findingFamily, type FindingFamily, type SeverityCounts } from './findingFamilies';
 
 /** Finding plus the optional detail-only fingerprint (list items omit it; mock/tests may provide it). */
 export type SortableFinding = FindingListItem & { fingerprint?: string };
@@ -45,6 +46,42 @@ export interface FindingQueryFilter {
 }
 
 export type FindingSort = 'severity_rank:desc' | 'severity_rank:asc' | 'file:asc';
+
+/**
+ * E-17 `Sırala` option (architecture §14.3-b / UX review §3.2): the three
+ * grouped options plus the two ungrouped options that keep the old flat list.
+ */
+export type FindingSortOption = 'groups:severity' | 'groups:count' | 'groups:title' | FindingSort;
+
+export type FindingGroupSort = 'severity' | 'count' | 'title';
+
+export const FINDING_SORT_OPTIONS: readonly { value: FindingSortOption; label: string }[] = [
+  { value: 'groups:severity', label: 'Gruplar: önem (yüksekten düşüğe)' },
+  { value: 'groups:count', label: 'Gruplar: bulgu sayısı (çoktan aza)' },
+  { value: 'groups:title', label: 'Gruplar: aile adı (A–Z)' },
+  { value: 'file:asc', label: 'Gruplamadan: dosya (A–Z)' },
+  { value: 'severity_rank:asc', label: 'Gruplamadan: önem (düşükten yükseğe)' },
+];
+
+export const DEFAULT_FINDING_SORT: FindingSortOption = 'groups:severity';
+
+/**
+ * Deterministic auto open/close threshold (architecture §14.3-b): total
+ * findings <= 12 -> every group open; > 12 -> first group + single-finding
+ * groups open only.
+ */
+export const AUTO_OPEN_THRESHOLD = 12;
+
+/** Copy dictionary (UX review §3.4 / #34). */
+export const GROUPS_EXPAND_ALL = 'Tümünü aç';
+export const GROUPS_COLLAPSE_ALL = 'Tümünü kapat';
+export const GROUPS_HINT = 'Aynı zafiyet ailesindeki bulgular tek başlık altında toplanır.';
+export const GROUP_SELECT_ALL = 'Gruptakileri seç';
+
+/** "Filtre etkin: n / m bulgu". */
+export function filterActiveSummary(matched: number, total: number): string {
+  return `Filtre etkin: ${matched} / ${total} bulgu`;
+}
 
 /** Plain code-unit comparison: deterministic across locales and platforms. */
 export function compareText(a: string, b: string): number {
@@ -188,6 +225,170 @@ export function groupFindingsBySeverity(sorted: readonly SortableFinding[]): Sev
     }
   }
   return groups;
+}
+
+/** Family key/title of a finding (architecture §14.1). */
+export function findingGroupFamily(finding: FindingListItem): FindingFamily {
+  return findingFamily({
+    origin: finding.origin,
+    rule_id: finding.rule_id,
+    cwe_id: finding.cwe_id,
+    cwe_title: finding.cwe_title,
+    location: finding.location,
+  });
+}
+
+function compareTextTr(a: string, b: string): number {
+  return a.localeCompare(b, 'tr');
+}
+
+interface LocationTuple {
+  text: string;
+  line: number;
+}
+
+function locationTuple(location: FindingListItem['location']): LocationTuple {
+  if ('url' in location) return { text: location.url, line: 0 };
+  if (isCodeLocation(location)) return { text: location.file, line: location.start_line };
+  return { text: location.package, line: 0 };
+}
+
+/**
+ * Within-group order (architecture §14.1): severity -> KEV -> EPSS ->
+ * location (file A–Z line asc / package A–Z / URL A–Z) -> title (tr-TR) ->
+ * finding_id.
+ */
+export function compareFindingsInGroup(a: SortableFinding, b: SortableFinding): number {
+  const bySeverity = SEVERITY_RANK[b.severity] - SEVERITY_RANK[a.severity];
+  if (bySeverity !== 0) return bySeverity;
+
+  const kevA = a.dependency?.kev === true ? 1 : 0;
+  const kevB = b.dependency?.kev === true ? 1 : 0;
+  if (kevB !== kevA) return kevB - kevA;
+
+  const epssA = a.dependency?.epss ?? -1;
+  const epssB = b.dependency?.epss ?? -1;
+  if (epssB !== epssA) return epssB - epssA;
+
+  const locA = locationTuple(a.location);
+  const locB = locationTuple(b.location);
+  const byLocation = compareText(locA.text, locB.text);
+  if (byLocation !== 0) return byLocation;
+  if (locA.line !== locB.line) return locA.line - locB.line;
+
+  const byTitle = compareTextTr(a.title, b.title);
+  if (byTitle !== 0) return byTitle;
+  return compareText(a.finding_id, b.finding_id);
+}
+
+export interface FindingGroup {
+  key: string;
+  title: string;
+  count: number;
+  highestSeverity: Severity | null;
+  severityCounts: SeverityCounts;
+  statusCounts: Record<FindingStatus, number>;
+  items: SortableFinding[];
+}
+
+function highestSeverityOf(findings: readonly FindingListItem[]): Severity | null {
+  let best: Severity | null = null;
+  for (const finding of findings) {
+    if (best === null || SEVERITY_RANK[finding.severity] > SEVERITY_RANK[best]) {
+      best = finding.severity;
+    }
+  }
+  return best;
+}
+
+function severityRankOf(group: FindingGroup): number {
+  return group.highestSeverity === null ? -1 : SEVERITY_RANK[group.highestSeverity];
+}
+
+function compareGroupsByImportance(a: FindingGroup, b: FindingGroup): number {
+  const bySeverity = severityRankOf(b) - severityRankOf(a);
+  if (bySeverity !== 0) return bySeverity;
+  if (b.count !== a.count) return b.count - a.count;
+  const byTitle = compareTextTr(a.title, b.title);
+  if (byTitle !== 0) return byTitle;
+  return compareText(a.key, b.key);
+}
+
+/** Groups findings by family (architecture §14.1); empty groups are never produced. */
+export function groupFindingsByFamily(
+  findings: readonly SortableFinding[],
+  sort: FindingGroupSort = 'severity',
+): FindingGroup[] {
+  const buckets = new Map<string, { family: FindingFamily; items: SortableFinding[] }>();
+  for (const finding of findings) {
+    const family = findingGroupFamily(finding);
+    const bucket = buckets.get(family.key);
+    if (bucket) bucket.items.push(finding);
+    else buckets.set(family.key, { family, items: [finding] });
+  }
+
+  const groups: FindingGroup[] = [...buckets.values()].map(({ family, items }) => {
+    const sortedItems = [...items].sort(compareFindingsInGroup);
+    return {
+      key: family.key,
+      title: family.title,
+      count: sortedItems.length,
+      highestSeverity: highestSeverityOf(sortedItems),
+      severityCounts: countFindingsBySeverity(sortedItems),
+      statusCounts: countFindingsByStatus(sortedItems),
+      items: sortedItems,
+    };
+  });
+
+  if (sort === 'count') {
+    return groups.sort((a, b) => {
+      if (b.count !== a.count) return b.count - a.count;
+      return compareGroupsByImportance(a, b);
+    });
+  }
+  if (sort === 'title') {
+    return groups.sort((a, b) => {
+      const byTitle = compareTextTr(a.title, b.title);
+      return byTitle !== 0 ? byTitle : compareText(a.key, b.key);
+    });
+  }
+  return groups.sort(compareGroupsByImportance);
+}
+
+/** Translation of the E-17 sort option into the group sort or the flat list sort. */
+export function groupSortOf(sort: FindingSortOption): FindingGroupSort | null {
+  if (sort === 'groups:severity') return 'severity';
+  if (sort === 'groups:count') return 'count';
+  if (sort === 'groups:title') return 'title';
+  return null;
+}
+
+/**
+ * Default expanded group keys (architecture §14.3-b): filtering/all matched
+ * groups open; total <= AUTO_OPEN_THRESHOLD -> all open; otherwise the first
+ * group (importance -> count -> title -> key) plus single-finding groups.
+ */
+export function autoOpenGroupKeys(
+  groups: readonly FindingGroup[],
+  filterActive: boolean,
+  threshold: number = AUTO_OPEN_THRESHOLD,
+): string[] {
+  if (groups.length === 0) return [];
+  if (filterActive) return groups.map((group) => group.key);
+  const total = groups.reduce((sum, group) => sum + group.count, 0);
+  if (total <= threshold) return groups.map((group) => group.key);
+  const firstKey = [...groups].sort(compareGroupsByImportance)[0]!.key;
+  return groups
+    .filter((group) => group.key === firstKey || group.count === 1)
+    .map((group) => group.key);
+}
+
+/** Group heading accessible name: "<title>, N bulgu, [en yüksek <Önem>, ]açık|daraltılmış". */
+export function groupToggleAccessibleName(group: FindingGroup, expanded: boolean): string {
+  const parts = [group.title, `${group.count} bulgu`];
+  if (group.highestSeverity) parts.push(`en yüksek ${SEVERITY_LABELS[group.highestSeverity]}`);
+  parts.push(expanded ? 'açık' : 'daraltılmış');
+  return parts.join(', ');
 }
 
 export interface FileFilterOption {

@@ -33,10 +33,13 @@ describe('#33 AI discovery copy helpers', () => {
     expect(connectingStatusText('Yerel model — Ollama (llama3.2)')).toBe(
       'Bağlanıyor… Yerel model — Ollama (llama3.2)',
     );
+    // #38 UX-20: the top announcement is only a short confirmation with the provider label.
     expect(connectedAnnouncement('CLI: opencode (kendi oturumu)')).toBe(
-      'Bağlandı: CLI: opencode (kendi oturumu)',
+      'Bağlantı kuruldu: CLI: opencode (kendi oturumu)',
     );
-    expect(connectedAnnouncement('Yerel model — Ollama')).toBe('Bağlandı: Yerel model — Ollama');
+    expect(connectedAnnouncement('Yerel model - Ollama')).toBe(
+      'Bağlantı kuruldu: Yerel model - Ollama',
+    );
   });
 
   it('parses the agent and server name from connection labels', () => {

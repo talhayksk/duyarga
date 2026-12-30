@@ -180,10 +180,98 @@ export const TEST_OUTCOME_LABELS: Record<TestOutcome, string> = {
 const OUTCOME_RANK: Record<TestOutcome, number> = { failed: 0, skipped: 1, passed: 2 };
 
 /* ------------------------------------------------------------------ */
+/* E-30 failed-test class grouping (#34-FE)                            */
+/* ------------------------------------------------------------------ */
+
+export const TEST_GROUP_OTHER = 'Diğer testler';
+/** Passed / skipped single groups start collapsed above this count. */
+export const TEST_GROUP_COLLAPSE_ABOVE = 5;
+
+export interface TestClassGroup<T> {
+  key: string;
+  title: string;
+  count: number;
+  items: T[];
+}
+
+/**
+ * Class title of one failed test (UX review §3.5 / #34): prefix before the
+ * last `.` of the test name; else the location file; else "Diğer testler".
+ */
+export function testClassTitle(
+  result: Pick<TestResultView, 'name' | 'locationFile'>,
+): string {
+  const name = result.name.trim();
+  const dot = name.lastIndexOf('.');
+  if (dot > 0) {
+    const prefix = name.slice(0, dot);
+    if (prefix !== '') return prefix;
+  }
+  if (result.locationFile && result.locationFile.trim() !== '') return result.locationFile;
+  return TEST_GROUP_OTHER;
+}
+
+function testClassSlug(title: string): string {
+  return title
+    .toLocaleLowerCase('tr-TR')
+    .replace(/ğ/g, 'g')
+    .replace(/ü/g, 'u')
+    .replace(/ş/g, 's')
+    .replace(/ı/g, 'i')
+    .replace(/ö/g, 'o')
+    .replace(/ç/g, 'c')
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '');
+}
+
+/** Groups failed tests by test class; order: failed count desc -> class name (tr-TR). */
+export function groupFailedTestsByClass<
+  T extends Pick<TestResultView, 'name' | 'locationFile' | 'outcome'>,
+>(results: readonly T[]): TestClassGroup<T>[] {
+  const buckets = new Map<string, TestClassGroup<T>>();
+  for (const result of results) {
+    if (result.outcome !== 'failed') continue;
+    const title = testClassTitle(result);
+    const key = `class-${testClassSlug(title)}`;
+    const existing = buckets.get(key);
+    if (existing) {
+      existing.items.push(result);
+      existing.count += 1;
+    } else {
+      buckets.set(key, { key, title, count: 1, items: [result] });
+    }
+  }
+  return [...buckets.values()].sort((a, b) => {
+    if (b.count !== a.count) return b.count - a.count;
+    return a.title.localeCompare(b.title, 'tr');
+  });
+}
+
+/** "<Sınıf> — N kaldı" (E-30 failed-test group heading). */
+export function testClassGroupHeading(title: string, count: number): string {
+  return `${title} — ${count} kaldı`;
+}
+
+export function testPassedGroupLabel(count: number): string {
+  return `Geçti (${count})`;
+}
+
+export function testSkippedGroupLabel(count: number): string {
+  return `Atlandı (${count})`;
+}
+
+/** Passed / skipped groups start collapsed when they hold more than 5 tests (#34-FE E-30). */
+export function testGroupStartsCollapsed(count: number): boolean {
+  return count > TEST_GROUP_COLLAPSE_ABOVE;
+}
+
+/* ------------------------------------------------------------------ */
 /* E-33 fixed copy                                                     */
 /* ------------------------------------------------------------------ */
 
 export const TEST_DETAIL_TITLE = 'Başarısız test ayrıntısı';
+/** #38 UX-14: passed/skipped tests use the neutral detail heading. */
+export const TEST_DETAIL_TITLE_OTHER = 'Test ayrıntısı';
 export const TEST_DETAIL_BACK = 'Testlere dön';
 export const TEST_DETAIL_LOADING = 'Test sonucu yükleniyor…';
 export const TEST_DETAIL_MESSAGE_LABEL = 'Hata mesajı';
@@ -218,6 +306,17 @@ export const TEST_DETAIL_AI_SOON = 'AI ile açıklama ve düzeltme yakında.';
 /** Outcome -> fixed Turkish label ("geçti" / "kaldı" / "atlandı"). */
 export function testOutcomeLabel(outcome: TestOutcome): string {
   return TEST_OUTCOME_LABELS[outcome];
+}
+
+/** E-33 H1 depends on the outcome: failed -> "Başarısız test ayrıntısı", else "Test ayrıntısı". */
+export function testDetailTitle(outcome: TestOutcome): string {
+  return outcome === 'failed' ? TEST_DETAIL_TITLE : TEST_DETAIL_TITLE_OTHER;
+}
+
+/** Empty failure messages are not rendered as an empty box; returns null then. */
+export function testDetailMessageText(message: string | null | undefined): string | null {
+  const text = message ?? '';
+  return text.trim() === '' ? null : text;
 }
 
 export function testRunStatusLabel(status: string): string {

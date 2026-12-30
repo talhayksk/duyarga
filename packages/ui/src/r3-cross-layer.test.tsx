@@ -155,7 +155,7 @@ describe('round 3 request shapes match the cross-layer fixture (#06/#07/#08)', (
     render(<App transport={recording} />);
 
     // E-07: connect a key (OpenAI, default model).
-    await screen.findByRole('heading', { level: 1, name: 'AI anahtarı' });
+    await screen.findByRole('heading', { level: 2, name: 'AI anahtarı' });
     await waitFor(() => expect(screen.getByLabelText('Sağlayıcı')).toHaveValue('openai'));
     await user.type(screen.getByLabelText('API anahtarı'), 'sk-fixture-0000-7kQ2');
     await user.click(screen.getByRole('button', { name: 'Bağlan ve doğrula' }));
@@ -214,7 +214,7 @@ describe('round 3 request shapes match the cross-layer fixture (#06/#07/#08)', (
 
     // (e) E-07 remove key.
     await user.click(screen.getByRole('link', { name: 'Ayarlar' }));
-    await screen.findByRole('heading', { level: 1, name: 'Gizlilik' });
+    await screen.findByRole('heading', { level: 2, name: 'Gizlilik' });
     await user.click(screen.getByRole('link', { name: 'AI' }));
     await screen.findByTestId('ai-key-status');
     await user.click(screen.getByRole('button', { name: 'Bağlantıyı kes' }));

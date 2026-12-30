@@ -1,0 +1,4 @@
+# The runner stage is filled by scripts/package-windows.ps1 (packages/runner minus test/,
+# plus optional vendor/playwright and vendor/ms-playwright). Generated files in this
+# directory except .keep are ignored by git; tauri.conf.json bundles this directory as
+# "runner/" next to duyarga.exe.

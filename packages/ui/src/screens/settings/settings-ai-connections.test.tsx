@@ -54,7 +54,7 @@ describe('#33 E-07 connected card variants and disconnect copy', () => {
     const user2 = userEvent.setup();
     render(<App transport={recording} />);
 
-    await screen.findByRole('heading', { level: 1, name: 'AI anahtarı' });
+    await screen.findByRole('heading', { level: 2, name: 'AI anahtarı' });
     const heading = await screen.findByTestId('ai-key-status');
     expect(heading).toHaveTextContent(
       'Bağlı: OpenAI • Anahtar: ••••••••7kQ2 • Son kullanım: —',
@@ -82,7 +82,7 @@ describe('#33 E-07 connected card variants and disconnect copy', () => {
     expect(await screen.findByText(AI_SETTINGS_EMPTY_COPY)).toBeInTheDocument();
     expect(screen.getByText(AI_DISCONNECTED_NOTICE)).toHaveAttribute('role', 'status');
     await waitFor(() =>
-      expect(screen.getByRole('heading', { level: 1, name: 'AI anahtarı' })).toHaveFocus(),
+      expect(screen.getByRole('heading', { level: 2, name: 'AI anahtarı' })).toHaveFocus(),
     );
     expect(mock.getState().aiKey).toBeNull();
     await waitFor(() => expect(screen.getByText(/AI: Bağlı değil/)).toBeInTheDocument());
@@ -105,7 +105,7 @@ describe('#33 E-07 connected card variants and disconnect copy', () => {
     await seedReady(mock);
     mock.connectAi({ kind: 'cli', agentId: 'opencode' });
     const { user } = renderApp(mock, '/settings/ai');
-    await screen.findByRole('heading', { level: 1, name: 'AI anahtarı' });
+    await screen.findByRole('heading', { level: 2, name: 'AI anahtarı' });
 
     const heading = await screen.findByTestId('ai-key-status');
     expect(heading).toHaveTextContent('Bağlı: CLI: opencode (kendi oturumu)');
@@ -130,7 +130,7 @@ describe('#33 E-07 connected card variants and disconnect copy', () => {
     expect(await screen.findByText(AI_SETTINGS_EMPTY_COPY)).toBeInTheDocument();
     expect(screen.getByText(AI_DISCONNECTED_NOTICE)).toBeInTheDocument();
     await waitFor(() =>
-      expect(screen.getByRole('heading', { level: 1, name: 'AI anahtarı' })).toHaveFocus(),
+      expect(screen.getByRole('heading', { level: 2, name: 'AI anahtarı' })).toHaveFocus(),
     );
     expect(mock.getState().aiKey).toBeNull();
     await waitFor(() => expect(screen.getByText(/AI: Bağlı değil/)).toBeInTheDocument());
@@ -145,7 +145,7 @@ describe('#33 E-07 connected card variants and disconnect copy', () => {
     await seedReady(mock);
     mock.connectAi({ kind: 'local', endpoint: MOCK_LOCAL_OLLAMA, model: 'llama3.2' });
     const { user } = renderApp(mock, '/settings/ai');
-    await screen.findByRole('heading', { level: 1, name: 'AI anahtarı' });
+    await screen.findByRole('heading', { level: 2, name: 'AI anahtarı' });
 
     const heading = await screen.findByTestId('ai-key-status');
     expect(heading).toHaveTextContent('Bağlı: Yerel model — Ollama');
@@ -171,7 +171,7 @@ describe('#33 E-07 connected card variants and disconnect copy', () => {
 
     expect(await screen.findByText(AI_SETTINGS_EMPTY_COPY)).toBeInTheDocument();
     await waitFor(() =>
-      expect(screen.getByRole('heading', { level: 1, name: 'AI anahtarı' })).toHaveFocus(),
+      expect(screen.getByRole('heading', { level: 2, name: 'AI anahtarı' })).toHaveFocus(),
     );
     expect(mock.getState().aiKey).toBeNull();
     await waitFor(() => expect(screen.getByText(/AI: Bağlı değil/)).toBeInTheDocument());
@@ -182,7 +182,7 @@ describe('#33 E-07 connected card variants and disconnect copy', () => {
     await seedReady(mock);
     mock.connectAi({ provider: 'openai', apiKey: 'sk-test-1234-7kQ2' });
     const { user } = renderApp(mock, '/settings/ai');
-    await screen.findByRole('heading', { level: 1, name: 'AI anahtarı' });
+    await screen.findByRole('heading', { level: 2, name: 'AI anahtarı' });
     await discoveryRows();
 
     await user.click(screen.getByRole('button', { name: 'Bağlan: claude CLI' }));
@@ -215,7 +215,7 @@ describe('#33 E-07 connected card variants and disconnect copy', () => {
     await seedReady(mock);
     mock.connectAi({ provider: 'openai', apiKey: 'sk-test-1234-7kQ2' });
     const { user } = renderApp(mock, '/settings/ai');
-    await screen.findByRole('heading', { level: 1, name: 'AI anahtarı' });
+    await screen.findByRole('heading', { level: 2, name: 'AI anahtarı' });
     const region = await discoveryRows();
     const cliButton = within(region).getByRole('button', { name: 'Bağlan: opencode CLI' });
 
@@ -252,7 +252,7 @@ describe('#33 E-07 connected card variants and disconnect copy', () => {
     const mock = createMock();
     await seedReady(mock);
     renderApp(mock, '/settings/ai');
-    await screen.findByRole('heading', { level: 1, name: 'AI anahtarı' });
+    await screen.findByRole('heading', { level: 2, name: 'AI anahtarı' });
     const region = await discoveryRows();
     expect(screen.queryByTestId('ai-key-status')).not.toBeInTheDocument();
 

@@ -92,7 +92,7 @@ describe('#19/#20 E-12 report "Paket güncellemeleri" section', () => {
       name: 'Paket güncellemeleri',
     });
     const toc = screen.getByRole('navigation', { name: 'İçindekiler' });
-    expect(within(toc).getByRole('button', { name: 'Paket güncellemeleri' })).toBeInTheDocument();
+    expect(within(toc).getByRole('button', { name: /^Paket güncellemeleri/ })).toBeInTheDocument();
     const section = sectionHeading.closest('section')!;
 
     // update-1: verified (build ok, counters, diff body).

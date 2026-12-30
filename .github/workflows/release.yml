@@ -1,0 +1,294 @@
+# Duyarga release workflow (#29, #32) — active. See crates/app/bundle/UPDATE.md.
+#
+# Trigger: push of a version tag `v*` (e.g. v0.1.0), or a manual run.
+# Manual runs default to dry_run=true: they build and upload workflow artifacts
+# but do not create/update a GitHub Release.
+#
+# Jobs:
+#   windows  cargo audit -> scripts/package-windows.ps1 (UI build, cargo test
+#            --workspace, runner + locked Playwright vendor staging, NSIS
+#            per-user installer, SHA256SUMS) -> upload dist-release/
+#   release  builds latest.json from the signed installer (.sig) and creates or
+#            updates the GitHub Release for the tag, then uploads latest.json.
+#            Requires updater signatures: refuses to publish without a .sig.
+#
+# Security (round 3, S3-06):
+#   - Least privilege: the workflow default is `contents: read`; only the
+#     `release` job can write (`contents: write`).
+#   - A real (non-dry-run) build requires Authenticode + updater signing
+#     secrets and a real updater public key: package-windows.ps1 fails the
+#     `windows` job without them. A manual dry run passes -DryRun and never
+#     reaches the `release` job (`if:` below).
+#   - Tag/version values are passed to bash through `env:` (never interpolated
+#     into `run:`) and validated against ^v<semver>$ before they are used in
+#     asset names, URLs or gh arguments.
+#   - The `release` environment should have required reviewers configured in
+#     the repository settings (outside this file) so a tag push cannot publish
+#     without human approval.
+#   - Known supply-chain gap: the third-party actions below are referenced by
+#     version tag (actions/checkout@v5, ...), not pinned to a commit SHA. Pin
+#     them to full commit SHAs once the SHAs are verified against the upstream
+#     repositories in CI (do not paste unverified SHAs).
+#
+# Secrets (environment "release", names only — see crates/app/bundle/UPDATE.md):
+#   TAURI_SIGNING_PRIVATE_KEY, TAURI_SIGNING_PRIVATE_KEY_PASSWORD
+#   WINDOWS_CERTIFICATE, WINDOWS_CERTIFICATE_PASSWORD
+# Secrets cannot be referenced in `if:`; they are mapped to job env and checked
+# in shell steps. Without them a tag push fails the `windows` job before
+# building; an unsigned package is only possible with -DryRun, which never
+# publishes (the release job requires a .sig and is skipped on dry runs).
+#
+# Not active yet (P2 files exist but are unverified — see .team/07-build-p2.md):
+#   - macos job (macos-14): bundle/macos/scripts/package-macos.sh (dmg/pkg),
+#     Developer ID signing + notarization (APPLE_* / NOTARY_PROFILE), NE
+#     embedding. Add only when P2 is validated on a macOS runner; add
+#     darwin-* keys (.app.tar.gz, not .dmg) to latest.json then.
+#   - linux job (ubuntu-22.04): bundle/linux/scripts/package-linux.sh (deb/rpm,
+#     GPG via LINUX_GPG_*), D systemd unit; the eBPF object is not built yet.
+#     Add only when P2 is validated; latest.json keys are linux-x86_64-deb and
+#     linux-x86_64-rpm.
+#   - browser extension: packages/extension AMO unlisted signing (v1.0 out of scope).
+
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Build and upload workflow artifacts only (skip the GitHub Release job)"
+        type: boolean
+        required: false
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  windows:
+    name: Windows package (NSIS, x64)
+    runs-on: windows-latest
+    permissions:
+      contents: read
+    # Secrets come from the "release" environment. A tag push is a publish
+    # build: package-windows.ps1 requires the Authenticode certificate, the
+    # updater signing key and a real updater public key.
+    environment: release
+    env:
+      TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+      TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+      WINDOWS_CERTIFICATE: ${{ secrets.WINDOWS_CERTIFICATE }}
+      WINDOWS_CERTIFICATE_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Setup Node 22
+        uses: actions/setup-node@v5
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: packages/ui/package-lock.json
+
+      - name: Rust toolchain (stable MSVC)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: stable-x86_64-pc-windows-msvc
+
+      - name: Cache cargo registry and build directory
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-cargo-release-${{ hashFiles('Cargo.lock') }}
+
+      - name: Cache Tauri tools (NSIS is downloaded on first bundle)
+        uses: actions/cache@v4
+        with:
+          path: '~\AppData\Local\tauri'
+          key: ${{ runner.os }}-tauri-tools-${{ hashFiles('crates/app/tauri.windows.conf.json') }}
+
+      - name: Install cargo-audit
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-audit
+
+      - name: cargo audit
+        run: cargo audit
+
+      - name: Signing configuration
+        shell: pwsh
+        run: |
+          if ($env:TAURI_SIGNING_PRIVATE_KEY) { Write-Host "Updater signing: ENABLED" } else { Write-Host "Updater signing: NOT SET" }
+          if ($env:WINDOWS_CERTIFICATE -and $env:WINDOWS_CERTIFICATE_PASSWORD) { Write-Host "Authenticode: ENABLED" } else { Write-Host "Authenticode: NOT SET" }
+          Write-Host "A non-dry-run build (tag push) fails in package-windows.ps1 when any signing input or the updater public key is missing."
+
+      - name: Package Windows (UI build, cargo test --workspace, locked runner + Playwright vendor, NSIS)
+        shell: pwsh
+        env:
+          DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run == true }}
+        run: |
+          $dryRun = $env:DRY_RUN -eq 'true'
+          if ($dryRun) {
+            Write-Host "DRY RUN: unsigned test build allowed; the release job is skipped on dry runs"
+            .\scripts\package-windows.ps1 -OutDir dist-release -TauriCliVersion 2.13.1 -DryRun
+          } else {
+            .\scripts\package-windows.ps1 -OutDir dist-release -TauriCliVersion 2.13.1
+          }
+
+      - name: Checksums
+        shell: pwsh
+        run: |
+          Get-Content dist-release\SHA256SUMS.txt
+          Get-ChildItem dist-release | Select-Object Name, Length
+
+      - name: Upload Windows package artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-package
+          path: dist-release/
+          if-no-files-found: error
+
+  release:
+    name: GitHub Release + latest.json
+    runs-on: ubuntu-latest
+    needs: [windows]
+    if: github.event_name == 'push' || inputs.dry_run == false
+    # Required reviewers on this environment (repository setting, outside this
+    # file) are the human approval gate for publishing.
+    environment: release
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Refuse to publish with a placeholder updater public key
+        shell: bash
+        run: |
+          set -euo pipefail
+          PUBKEY="$(jq -r '.plugins.updater.pubkey // ""' crates/app/tauri.conf.json)"
+          if [[ -z "$PUBKEY" || "$PUBKEY" =~ ^(APP_UPDATE_PUBKEY|REPLACE_ME|PLACEHOLDER|CHANGEME|TODO)$ ]]; then
+            echo "::error::plugins.updater.pubkey is empty or a placeholder; set the real minisign public key in crates/app/tauri.conf.json before publishing"
+            exit 1
+          fi
+          DECODED="$(printf '%s' "$PUBKEY" | base64 -d 2>/dev/null || true)"
+          if [[ "$DECODED" != *"untrusted comment:"* && "$DECODED" != RW* ]]; then
+            echo "::error::plugins.updater.pubkey is not a base64-encoded minisign public key"
+            exit 1
+          fi
+          echo "plugins.updater.pubkey is a base64-encoded minisign public key"
+
+      - name: Download Windows package artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: windows-package
+          path: dist-release
+
+      - name: Determine tag and version
+        id: ver
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "${GITHUB_REF_TYPE}" == "tag" ]]; then
+            TAG="${GITHUB_REF_NAME}"
+          else
+            V=$(sed -n '/^\[workspace\.package\]/,/^\[/p' Cargo.toml | sed -n 's/^version *= *"\(.*\)"/\1/p' | head -n1)
+            TAG="v${V}"
+          fi
+          # The tag becomes an asset name, a URL path and a gh release argument.
+          # Accept only v<semver> (ASCII digits, dots and an optional
+          # pre-release suffix) and refuse anything else.
+          if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::release tag '${TAG}' does not match v<major>.<minor>.<patch>[-prerelease]"
+            exit 1
+          fi
+          VERSION="${TAG#v}"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "TAG=${TAG} VERSION=${VERSION}"
+
+      - name: Build latest.json from the signed installer
+        shell: bash
+        env:
+          TAG: ${{ steps.ver.outputs.tag }}
+          VERSION: ${{ steps.ver.outputs.version }}
+        run: |
+          set -euo pipefail
+          ASSET="Duyarga_${VERSION}_x64-setup.exe"
+          INSTALLER="dist-release/${ASSET}"
+          if [[ ! -f "$INSTALLER" ]]; then
+            echo "::error::installer ${ASSET} not found in dist-release"
+            ls -la dist-release
+            exit 1
+          fi
+          if [[ ! -f "${INSTALLER}.sig" ]]; then
+            echo "::error::updater signature ${ASSET}.sig is missing - set TAURI_SIGNING_PRIVATE_KEY; refusing to publish an unsigned update manifest"
+            exit 1
+          fi
+          # Release integrity: the build's SHA256SUMS.txt (installer, .sig and
+          # runner-SHA256SUMS.txt) must verify before anything is published.
+          (cd dist-release && sha256sum -c SHA256SUMS.txt)
+          URL="https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}/${ASSET}"
+          PUB_DATE="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          jq -n \
+            --arg version "$VERSION" \
+            --arg notes "Duyarga ${VERSION} - see CHANGELOG.md" \
+            --arg pub_date "$PUB_DATE" \
+            --arg signature "$(cat "${INSTALLER}.sig")" \
+            --arg url "$URL" \
+            '{version: $version, notes: $notes, pub_date: $pub_date, platforms: {"windows-x86_64": {signature: $signature, url: $url}}}' \
+            > dist-release/latest.json
+          cat dist-release/latest.json
+          # Add the generated manifest to the published checksum list.
+          (cd dist-release && sha256sum latest.json >> SHA256SUMS.txt && cat SHA256SUMS.txt)
+
+      - name: Extract CHANGELOG section for the release notes
+        shell: bash
+        env:
+          VERSION: ${{ steps.ver.outputs.version }}
+        run: |
+          set -euo pipefail
+          awk -v ver "$VERSION" '
+            /^## \[/ {
+              in_sec = ($0 ~ "\\[" ver "\\]")
+              if (!in_sec && found) exit
+              if (in_sec) found = 1
+            }
+            in_sec { print }
+          ' CHANGELOG.md > release-notes.md
+          if [[ ! -s release-notes.md ]]; then
+            echo "Duyarga ${VERSION} - see CHANGELOG.md" > release-notes.md
+          fi
+          cat release-notes.md
+
+      - name: Create or update GitHub Release and upload latest.json
+        shell: bash
+        env:
+          TAG: ${{ steps.ver.outputs.tag }}
+          VERSION: ${{ steps.ver.outputs.version }}
+        run: |
+          set -euo pipefail
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" dist-release/* --clobber
+          else
+            gh release create "$TAG" dist-release/* \
+              --title "Duyarga ${VERSION}" \
+              --notes-file release-notes.md \
+              --latest
+          fi
+          # latest.json must sit in the release marked "latest" so that
+          # https://github.com/<owner>/<repo>/releases/latest/download/latest.json
+          # resolves for appUpdate.check.
+          gh release upload "$TAG" dist-release/latest.json --clobber
+          gh release view "$TAG" --json url,isDraft,isPrerelease,tagName

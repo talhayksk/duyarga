@@ -1,0 +1,44 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "bundle": {
+    "targets": ["deb", "rpm"],
+    "linux": {
+      "deb": {
+        "depends": [
+          "libwebkit2gtk-4.1-0",
+          "libgtk-3-0"
+        ],
+        "recommends": [
+          "nodejs"
+        ],
+        "section": "utils",
+        "priority": "optional",
+        "files": {
+          "/usr/bin/duyarga-d-service": "../../target/release/duyarga-d-service",
+          "/usr/bin/duyarga-nm-host": "../../target/release/duyarga-nm-host",
+          "/usr/bin/runner": "./bundle/runner"
+        },
+        "postInstallScript": "./bundle/linux/deb/postinst",
+        "preRemoveScript": "./bundle/linux/deb/prerm",
+        "postRemoveScript": "./bundle/linux/deb/postrm"
+      },
+      "rpm": {
+        "depends": [
+          "webkit2gtk4.1",
+          "gtk3"
+        ],
+        "recommends": [
+          "nodejs"
+        ],
+        "release": "1",
+        "files": {
+          "/usr/bin/duyarga-d-service": "../../target/release/duyarga-d-service",
+          "/usr/bin/duyarga-nm-host": "../../target/release/duyarga-nm-host",
+          "/usr/bin/runner": "./bundle/runner"
+        },
+        "preRemoveScript": "./bundle/linux/rpm/preun.sh",
+        "postRemoveScript": "./bundle/linux/rpm/postun.sh"
+      }
+    }
+  }
+}

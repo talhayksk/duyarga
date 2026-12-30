@@ -46,6 +46,7 @@ import type {
   AutoPlan,
   Consent,
   ConsentsListResult,
+  DStatus,
   FindingDetail,
   FindingsCounts,
   FindingListItem,
@@ -82,6 +83,20 @@ export function useConsents(): UseQueryResult<ConsentsListResult> {
   return useQuery({
     queryKey: ['consents'],
     queryFn: () => client.request('consents.list', {}),
+  });
+}
+
+/**
+ * `d.status` for the shell summaries (Panel D card, top-bar D indicator, S5b).
+ * Callers gate `enabled` so first-run and other flows keep their minimal
+ * request set (the bootstrap D summary covers the disabled state).
+ */
+export function useDStatus(enabled: boolean): UseQueryResult<DStatus> {
+  const { client } = useIpc();
+  return useQuery({
+    queryKey: ['d-status'],
+    queryFn: () => client.request('d.status', {}),
+    enabled,
   });
 }
 

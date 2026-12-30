@@ -139,7 +139,7 @@ fn finding(
 #[test]
 fn open_configures_pragmas_and_records_migrations() {
     let (db, _dir) = open_db("pragmas");
-    assert_eq!(db.schema_version(), 12);
+    assert_eq!(db.schema_version(), 14);
     let conn = db.conn();
     let journal: String = conn
         .query_row("PRAGMA journal_mode", [], |r| r.get(0))
@@ -175,6 +175,8 @@ fn open_configures_pragmas_and_records_migrations() {
             (10, "e2e_runs".to_string(), NOW.to_string()),
             (11, "packages_updates".to_string(), NOW.to_string()),
             (12, "git_ci_autoplan".to_string(), NOW.to_string()),
+            (13, "d_monitoring".to_string(), NOW.to_string()),
+            (14, "app_update".to_string(), NOW.to_string()),
         ]
     );
 }
@@ -464,7 +466,7 @@ fn reopening_an_up_to_date_database_is_a_noop() {
         settings::set(&db.conn(), "telemetry_enabled", &serde_json::json!(false), NOW).unwrap();
     }
     let db = Database::open(&path, NOW2).unwrap();
-    assert_eq!(db.schema_version(), 12);
+    assert_eq!(db.schema_version(), 14);
     assert!(!dir.join("backups").exists(), "no backup when nothing is pending");
     let value = settings::get(&db.conn(), "telemetry_enabled").unwrap();
     assert_eq!(value, Some(serde_json::json!(false)));
@@ -481,7 +483,7 @@ fn pending_migration_takes_a_backup_first_and_prunes_old_ones() {
     }
     // Same database opened by the newer build -> pending migrations + backup.
     let db = Database::open(&path, NOW2).unwrap();
-    assert_eq!(db.schema_version(), 12);
+    assert_eq!(db.schema_version(), 14);
     let backups: Vec<PathBuf> = std::fs::read_dir(dir.join("backups"))
         .unwrap()
         .map(|e| e.unwrap().path())
@@ -1264,7 +1266,7 @@ fn migration_0006_preserves_ai_rows_fk_links_and_extends_the_provider_check() {
     // Upgrade to the latest schema: migration 0006 rebuilds both tables with foreign keys off
     // (and later migrations apply on top).
     let db = Database::open(&path, NOW2).unwrap();
-    assert_eq!(db.schema_version(), 12);
+    assert_eq!(db.schema_version(), 14);
     assert!(dir.join("backups").exists(), "pre-5 backup was taken");
     let mut backup_names: Vec<String> = std::fs::read_dir(dir.join("backups"))
         .unwrap()
@@ -1459,7 +1461,7 @@ fn migration_0007_adds_active_testing_tables_and_rebuilds_approvals_without_null
 
     // Upgrade to the latest schema: migration 0007 rebuilds `approvals` with foreign keys off.
     let db = Database::open(&path, NOW2).unwrap();
-    assert_eq!(db.schema_version(), 12);
+    assert_eq!(db.schema_version(), 14);
     let conn = db.conn();
     let fk: i64 = conn.query_row("PRAGMA foreign_keys", [], |r| r.get(0)).unwrap();
     assert_eq!(fk, 1, "foreign keys are re-enabled after the migration");
@@ -1632,7 +1634,7 @@ fn migration_0008_adds_test_runs_and_results_with_constraints_and_recovery() {
     // Upgrade to the latest schema: migration 0008 applies on the schema-7 DB
     // (and 0009/0010 apply on top; the 0008 tables/constraints stay as asserted).
     let db = Database::open(&path, NOW2).unwrap();
-    assert_eq!(db.schema_version(), 12);
+    assert_eq!(db.schema_version(), 14);
     let conn = db.conn();
 
     // A run row starts as running with zero totals.
@@ -2023,7 +2025,7 @@ fn migration_0009_adds_generated_tests_and_test_fix_columns_preserving_rows() {
     // Upgrade to schema 10 (migration 0009 rebuilds ai_calls/approvals with FKs off;
     // 0010 extends the test framework CHECKs).
     let db = Database::open(&path, NOW2).unwrap();
-    assert_eq!(db.schema_version(), 12);
+    assert_eq!(db.schema_version(), 14);
     let conn = db.conn();
     let fk: i64 = conn.query_row("PRAGMA foreign_keys", [], |r| r.get(0)).unwrap();
     assert_eq!(fk, 1, "foreign keys are re-enabled after the migration");
@@ -2266,7 +2268,7 @@ fn migration_0010_extends_test_framework_checks_and_preserves_runs_results_and_l
     // Upgrade to schema 10 (migration 0010 rebuilds both test tables with the
     // `angular_e2e` framework value and FKs off + foreign_key_check).
     let db = Database::open(&path, NOW2).unwrap();
-    assert_eq!(db.schema_version(), 12);
+    assert_eq!(db.schema_version(), 14);
     let conn = db.conn();
     let fk: i64 = conn.query_row("PRAGMA foreign_keys", [], |r| r.get(0)).unwrap();
     assert_eq!(fk, 1, "foreign keys are re-enabled after the migration");
@@ -2458,7 +2460,7 @@ fn migration_11_packages_updates_preserves_schema_10_rows_and_extends_checks() {
     // Upgrade to schema 11 (0011 rebuilds ai_calls/approvals with FKs off and
     // adds the packages tables).
     let db = Database::open(&path, NOW2).unwrap();
-    assert_eq!(db.schema_version(), 12);
+    assert_eq!(db.schema_version(), 14);
     let conn = db.conn();
     let fk: i64 = conn.query_row("PRAGMA foreign_keys", [], |r| r.get(0)).unwrap();
     assert_eq!(fk, 1, "foreign keys are re-enabled after the migration");
@@ -2639,9 +2641,9 @@ fn migration_12_git_ci_autoplan_preserves_schema_11_rows_and_adds_tables() {
             .is_err());
     }
 
-    // Upgrade to schema 12.
+    // Upgrade to the latest schema.
     let db = Database::open(&path, NOW2).unwrap();
-    assert_eq!(db.schema_version(), 12);
+    assert_eq!(db.schema_version(), 14);
     let conn = db.conn();
     let fk: i64 = conn.query_row("PRAGMA foreign_keys", [], |r| r.get(0)).unwrap();
     assert_eq!(fk, 1, "foreign keys are re-enabled after the migration");
@@ -2815,4 +2817,819 @@ fn migration_12_git_ci_autoplan_preserves_schema_11_rows_and_adds_tables() {
         )
         .unwrap();
     assert_eq!(remaining, 0, "session delete cascades through the module C tables");
+}
+
+#[test]
+fn migration_13_d_monitoring_schema_constraints_repo_and_recovery() {
+    use duyarga_contract::d_event::{
+        DBrowser, DBytesQuality, DCaptureBackend, DContentVisibility, DDirection,
+        DExtensionInstallState, DExtensionKind, DHostSource, DPlatform, DProtocol,
+        DRecordsAction, DServiceState, DStopReason,
+    };
+    use duyarga_store::repos::d as d_repo;
+    use duyarga_store::repos::d::DEventQuery;
+
+    let dir = temp_dir("mig13");
+    let path = dir.join("duyarga.db");
+
+    // Schema-12 database with a granted d_activation consent.
+    {
+        let db = Database::open_with_migrations(&path, &MIGRATIONS[..12], NOW).unwrap();
+        assert_eq!(db.schema_version(), 12);
+        let conn = db.conn();
+        conn.execute(
+            "INSERT INTO consents (id, kind, text_id, text_version, text_sha256, subject_label,
+                                   granted, granted_at, revoked_at, related_session_id)
+             VALUES ('c-act', 'd_activation', 'd_disclosure.v1', '1.0', ?1, 'yerel kullanıcı', 1, ?2, NULL, NULL)",
+            rusqlite::params!["0".repeat(64), NOW],
+        )
+        .unwrap();
+        for table in [
+            "d_service_state",
+            "d_monitoring_periods",
+            "d_events",
+            "d_extension_events",
+            "d_extension_installations",
+        ] {
+            let exists: i64 = conn
+                .query_row(
+                    "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = ?1",
+                    rusqlite::params![table],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(exists, 0, "{table} must not exist before 0013");
+        }
+    }
+
+    // Upgrade to schema 13.
+    let db = Database::open(&path, NOW2).unwrap();
+    assert_eq!(db.schema_version(), 14);
+    let conn = db.conn();
+    let fk: i64 = conn.query_row("PRAGMA foreign_keys", [], |r| r.get(0)).unwrap();
+    assert_eq!(fk, 1, "foreign keys stay enabled after 0013");
+    let fk_violations: i64 = conn
+        .query_row("SELECT COUNT(*) FROM pragma_foreign_key_check", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(fk_violations, 0, "foreign_key_check is clean after 0013");
+
+    let indexes: Vec<String> = {
+        let mut stmt = conn
+            .prepare(
+                "SELECT name FROM sqlite_master WHERE type = 'index'
+                 AND (name LIKE 'idx_d_events%' OR name LIKE 'idx_d_ext_events%') ORDER BY name",
+            )
+            .unwrap();
+        let rows = stmt.query_map([], |r| r.get(0)).unwrap();
+        rows.map(|r| r.unwrap()).collect()
+    };
+    assert_eq!(
+        indexes,
+        vec![
+            "idx_d_events_app_ts".to_string(),
+            "idx_d_events_host_ts".to_string(),
+            "idx_d_events_ip_ts".to_string(),
+            "idx_d_events_period".to_string(),
+            "idx_d_events_period_ts".to_string(),
+            "idx_d_events_ts".to_string(),
+            "idx_d_ext_events_period".to_string(),
+            "idx_d_ext_events_ts".to_string(),
+        ]
+    );
+
+    // No seed rows: state/periods/events/installations start empty.
+    assert!(d_repo::get_state(&conn).unwrap().is_none());
+    assert!(d_repo::list_periods(&conn).unwrap().is_empty());
+    assert!(d_repo::list_installations(&conn).unwrap().is_empty());
+
+    // d_service_state CHECKs + FK RESTRICT on consent_id.
+    assert!(conn
+        .execute(
+            "INSERT INTO d_service_state (id, state, platform) VALUES (2, 'disabled', 'windows')",
+            [],
+        )
+        .is_err(), "id must be 1");
+    assert!(conn
+        .execute(
+            "INSERT INTO d_service_state (id, state, platform) VALUES (1, 'paused', 'windows')",
+            [],
+        )
+        .is_err());
+    assert!(conn
+        .execute(
+            "INSERT INTO d_service_state (id, state, platform) VALUES (1, 'disabled', 'solaris')",
+            [],
+        )
+        .is_err());
+    let mut state = d_repo::new_state_row(DPlatform::Windows);
+    state.state = DServiceState::Disabled;
+    state.consent_id = Some("c-act".into());
+    d_repo::upsert_state(&conn, &state).unwrap();
+    assert_eq!(d_repo::get_state(&conn).unwrap().unwrap().state, DServiceState::Disabled);
+    assert!(conn.execute("DELETE FROM consents WHERE id = 'c-act'", []).is_err(), "consent_id is ON DELETE RESTRICT");
+
+    // d_monitoring_periods CHECKs + defaults.
+    d_repo::insert_period(&conn, &NewDMonitoringPeriodRow { id: "p1", started_at: NOW })
+        .unwrap();
+    let p1 = d_repo::get_period(&conn, "p1").unwrap().unwrap();
+    assert_eq!(p1.records_action, DRecordsAction::Pending);
+    assert_eq!(p1.event_count, 0);
+    assert_eq!(d_repo::open_period(&conn).unwrap().unwrap().id, "p1");
+    assert!(conn
+        .execute(
+            "INSERT INTO d_monitoring_periods (id, started_at, stop_reason) VALUES ('p-bad', ?1, 'bored')",
+            rusqlite::params![NOW],
+        )
+        .is_err());
+    assert!(conn
+        .execute(
+            "INSERT INTO d_monitoring_periods (id, started_at, records_action) VALUES ('p-bad2', ?1, 'forgotten')",
+            rusqlite::params![NOW],
+        )
+        .is_err());
+    d_repo::insert_period(&conn, &NewDMonitoringPeriodRow { id: "p2", started_at: NOW2 })
+        .unwrap();
+
+    // d_events: insert via repository + CHECK rejections + autoincrement order.
+    fn new_event<'a>(uuid: &'a str, ts: &'a str, app: &'a str, host: Option<&'a str>, period: Option<&'a str>) -> NewDEventRow<'a> {
+        NewDEventRow {
+            event_uuid: uuid,
+            period_id: period,
+            ts_utc: ts,
+            app_name: app,
+            app_path: Some("C:/Apps/app.exe"),
+            app_signer: None,
+            app_bundle_id: None,
+            pid: Some(1234),
+            dest_host: host,
+            dest_host_source: if host.is_some() { DHostSource::Dns } else { DHostSource::Unknown },
+            dest_sni: None,
+            dest_ip: Some("203.0.113.10"),
+            dest_port: Some(443),
+            protocol: DProtocol::Tcp,
+            bytes_out: 2048,
+            bytes_quality: DBytesQuality::Approximate,
+            capture_backend: DCaptureBackend::WinEtwKernelNetwork,
+            agent_version: "0.1.0",
+            created_at: ts,
+        }
+    }
+    d_repo::insert_event(&conn, &new_event("e1", "2026-12-29T10:00:00.000Z", "chrome.exe", Some("a.example.com"), Some("p1"))).unwrap();
+    d_repo::insert_event(&conn, &new_event("e2", "2026-12-29T10:00:01.000Z", "msedge.exe", Some("b.example.com"), Some("p1"))).unwrap();
+    d_repo::insert_event(&conn, &new_event("e3", "2026-12-29T10:00:02.000Z", "chrome.exe", Some("a.example.com"), None)).unwrap();
+    assert!(conn
+        .execute(
+            "INSERT INTO d_events (event_uuid, ts_utc, app_name, dest_host_source, protocol, direction,
+                                   bytes_out, bytes_quality, capture_backend, content_visibility,
+                                   agent_version, created_at)
+             VALUES ('e-bad', ?1, 'x', 'rdns', 'tcp', 'outbound', 1, 'exact', 'unknown', 'not_visible', '0.1.0', ?1)",
+            rusqlite::params![NOW],
+        )
+        .is_err(), "dest_host_source CHECK");
+    assert!(conn
+        .execute(
+            "INSERT INTO d_events (event_uuid, ts_utc, app_name, protocol, direction, bytes_out,
+                                   bytes_quality, capture_backend, content_visibility, agent_version, created_at)
+             VALUES ('e-bad2', ?1, 'x', 'tcp', 'inbound', 1, 'exact', 'unknown', 'not_visible', '0.1.0', ?1)",
+            rusqlite::params![NOW],
+        )
+        .is_err(), "direction CHECK outbound");
+    assert!(conn
+        .execute(
+            "INSERT INTO d_events (event_uuid, ts_utc, app_name, protocol, direction, bytes_out,
+                                   bytes_quality, capture_backend, content_visibility, agent_version, created_at)
+             VALUES ('e-bad3', ?1, 'x', 'tcp', 'outbound', 1, 'exact', 'unknown', 'visible', '0.1.0', ?1)",
+            rusqlite::params![NOW],
+        )
+        .is_err(), "content_visibility CHECK not_visible");
+    assert!(conn
+        .execute(
+            "INSERT INTO d_events (event_uuid, ts_utc, app_name, protocol, direction, bytes_out,
+                                   bytes_quality, capture_backend, content_visibility, agent_version, created_at)
+             VALUES ('e1', ?1, 'x', 'tcp', 'outbound', 1, 'exact', 'unknown', 'not_visible', '0.1.0', ?1)",
+            rusqlite::params![NOW],
+        )
+        .is_err(), "event_uuid UNIQUE");
+    let e1_row = d_repo::get_event_by_uuid(&conn, "e1").unwrap().unwrap();
+    let contract = e1_row.to_contract();
+    assert_eq!(contract.content_visibility, DContentVisibility::NotVisible);
+    assert_eq!(contract.direction, DDirection::Outbound);
+    assert_eq!(contract.dest.host.as_deref(), Some("a.example.com"));
+    assert_eq!(contract.bytes_out, 2048);
+
+    // List: newest first, AND filters, cursor pagination.
+    let all = d_repo::list_events(&conn, &DEventQuery::default(), 50, None).unwrap();
+    assert_eq!(all.0.iter().map(|e| e.event_uuid.as_str()).collect::<Vec<_>>(), vec!["e3", "e2", "e1"]);
+    assert!(all.1.is_none());
+    let page1 = d_repo::list_events(&conn, &DEventQuery::default(), 2, None).unwrap();
+    assert_eq!(page1.0.iter().map(|e| e.event_uuid.as_str()).collect::<Vec<_>>(), vec!["e3", "e2"]);
+    let cursor = page1.1.clone().expect("next cursor");
+    let page2 = d_repo::list_events(&conn, &DEventQuery::default(), 2, Some(&cursor)).unwrap();
+    assert_eq!(page2.0.iter().map(|e| e.event_uuid.as_str()).collect::<Vec<_>>(), vec!["e1"]);
+    assert!(page2.1.is_none());
+    // Limit is clamped to 1..=200 and invalid cursors are InvalidData.
+    let clamped = d_repo::list_events(&conn, &DEventQuery::default(), 999, None).unwrap();
+    assert_eq!(clamped.0.len(), 3);
+    let bad_cursor = d_repo::list_events(&conn, &DEventQuery::default(), 2, Some("!!not-base64!!")).unwrap_err();
+    assert_eq!(bad_cursor.kind, StoreErrorKind::InvalidData);
+    let filtered = d_repo::list_events(
+        &conn,
+        &DEventQuery { app_name: Some("chrome.exe"), ..DEventQuery::default() },
+        50,
+        None,
+    )
+    .unwrap();
+    assert_eq!(filtered.0.iter().map(|e| e.event_uuid.as_str()).collect::<Vec<_>>(), vec!["e3", "e1"]);
+    let by_host = d_repo::list_events(
+        &conn,
+        &DEventQuery { dest_host: Some("b.example.com"), ..DEventQuery::default() },
+        50,
+        None,
+    )
+    .unwrap();
+    assert_eq!(by_host.0.len(), 1);
+    let by_ip = d_repo::list_events(
+        &conn,
+        &DEventQuery { dest_ip: Some("203.0.113.10"), ..DEventQuery::default() },
+        50,
+        None,
+    )
+    .unwrap();
+    assert_eq!(by_ip.0.len(), 3);
+    let by_range = d_repo::list_events(
+        &conn,
+        &DEventQuery {
+            from_utc: Some("2026-12-29T10:00:01.000Z"),
+            to_utc: Some("2026-12-29T10:00:01.000Z"),
+            ..DEventQuery::default()
+        },
+        50,
+        None,
+    )
+    .unwrap();
+    assert_eq!(by_range.0.iter().map(|e| e.event_uuid.as_str()).collect::<Vec<_>>(), vec!["e2"]);
+    let by_period = d_repo::list_events(
+        &conn,
+        &DEventQuery { period_id: Some("p1"), ..DEventQuery::default() },
+        50,
+        None,
+    )
+    .unwrap();
+    assert_eq!(by_period.0.len(), 2);
+    let missing = d_repo::list_events(
+        &conn,
+        &DEventQuery { app_name: Some("nope.exe"), ..DEventQuery::default() },
+        50,
+        None,
+    )
+    .unwrap();
+    assert!(missing.0.is_empty());
+
+    // d_extension_events: CHECKs, json_valid, UNIQUE ignore, range listing.
+    fn ext_row<'a>(id: &'a str, ts: &'a str, browser: DBrowser, host: &'a str, kind: DExtensionKind, period: Option<&'a str>) -> NewDExtensionEventRow<'a> {
+        NewDExtensionEventRow {
+            id,
+            period_id: period,
+            ts_utc: ts,
+            browser,
+            extension_version: "1.0.0",
+            site_host: host,
+            kind,
+            field_types_json: r#"["email","password"]"#,
+            files_json: Some(r#"[{"name":"a.pdf","mime":"application/pdf"}]"#),
+        }
+    }
+    assert!(d_repo::insert_extension_event(&conn, &ext_row("x1", "2026-12-29T10:00:00.500Z", DBrowser::Chrome, "a.example.com", DExtensionKind::FormSubmit, Some("p1"))).unwrap());
+    assert!(!d_repo::insert_extension_event(&conn, &ext_row("x1-dup", "2026-12-29T10:00:00.500Z", DBrowser::Chrome, "a.example.com", DExtensionKind::FormSubmit, Some("p1"))).unwrap(), "UNIQUE(ts_utc, browser, site_host, kind) ignores duplicates");
+    assert!(d_repo::insert_extension_event(&conn, &ext_row("x2", "2026-12-29T10:00:04.000Z", DBrowser::Edge, "b.example.com", DExtensionKind::XhrSubmit, None)).unwrap());
+    assert!(conn
+        .execute(
+            "INSERT INTO d_extension_events (id, ts_utc, browser, extension_version, site_host, kind, field_types_json)
+             VALUES ('x-bad', ?1, 'safari', '1', 'h', 'form_submit', '[]')",
+            rusqlite::params![NOW],
+        )
+        .is_err());
+    assert!(conn
+        .execute(
+            "INSERT INTO d_extension_events (id, ts_utc, browser, extension_version, site_host, kind, field_types_json)
+             VALUES ('x-bad2', ?1, 'chrome', '1', 'h', 'form_submit', 'not-json')",
+            rusqlite::params![NOW],
+        )
+        .is_err(), "field_types_json must be valid JSON");
+    let ext_all = d_repo::list_extension_events(&conn, None, None, 50).unwrap();
+    assert_eq!(ext_all.iter().map(|e| e.id.as_str()).collect::<Vec<_>>(), vec!["x2", "x1"]);
+    let ext_range = d_repo::list_extension_events(
+        &conn,
+        Some("2026-12-29T10:00:00.000Z"),
+        Some("2026-12-29T10:00:02.000Z"),
+        50,
+    )
+    .unwrap();
+    assert_eq!(ext_range.iter().map(|e| e.id.as_str()).collect::<Vec<_>>(), vec!["x1"]);
+
+    // d_extension_installations: upsert, CHECK, consent ON DELETE SET NULL.
+    conn.execute(
+        "INSERT INTO consents (id, kind, text_id, text_version, text_sha256, subject_label, granted, granted_at)
+         VALUES ('c-ext', 'extension_activation', 'extension.v1', '1.0', ?1, 'yerel kullanıcı', 1, ?2)",
+        rusqlite::params!["1".repeat(64), NOW],
+    )
+    .unwrap();
+    d_repo::upsert_installation(
+        &conn,
+        &DExtensionInstallationRow {
+            browser: DBrowser::Chrome,
+            state: DExtensionInstallState::InstalledDisabled,
+            extension_version: Some("1.0.0".into()),
+            connected_at: Some(NOW.into()),
+            last_seen_at: Some(NOW.into()),
+            disabled_at: None,
+            consent_id: Some("c-ext".into()),
+        },
+    )
+    .unwrap();
+    let install = d_repo::get_installation(&conn, DBrowser::Chrome).unwrap().unwrap();
+    assert_eq!(install.state, DExtensionInstallState::InstalledDisabled);
+    assert_eq!(install.to_contract().browser, DBrowser::Chrome);
+    assert!(conn
+        .execute(
+            "INSERT INTO d_extension_installations (browser, state) VALUES ('safari', 'enabled')",
+            [],
+        )
+        .is_err());
+    conn.execute("DELETE FROM consents WHERE id = 'c-ext'", []).unwrap();
+    let install = d_repo::get_installation(&conn, DBrowser::Chrome).unwrap().unwrap();
+    assert_eq!(install.consent_id, None, "installations.consent_id is ON DELETE SET NULL");
+
+    // FK ON DELETE SET NULL: deleting a period keeps events but clears period_id.
+    conn.execute("DELETE FROM d_monitoring_periods WHERE id = 'p1'", []).unwrap();
+    assert_eq!(d_repo::get_event_by_uuid(&conn, "e1").unwrap().unwrap().period_id, None);
+    assert_eq!(d_repo::get_extension_event(&conn, "x1").unwrap().unwrap().period_id, None);
+
+    // Delete helpers and stop choice.
+    d_repo::insert_period(&conn, &NewDMonitoringPeriodRow { id: "p3", started_at: NOW }).unwrap();
+    d_repo::insert_event(&conn, &new_event("e4", "2026-12-29T10:01:00.000Z", "app.exe", None, Some("p3"))).unwrap();
+    assert_eq!(d_repo::delete_events_by_uuids(&conn, &["e4".into(), "unknown".into()]).unwrap(), 1);
+    assert_eq!(d_repo::delete_events_by_uuids(&conn, &["e4".into()]).unwrap(), 0, "delete is idempotent");
+    assert_eq!(d_repo::delete_all_events(&conn).unwrap(), 3);
+    assert_eq!(d_repo::delete_all_extension_events(&conn).unwrap(), 2);
+    assert!(d_repo::close_period(&conn, "p3", NOW2, DStopReason::UserStop, Some(7)).unwrap());
+    let p3 = d_repo::get_period(&conn, "p3").unwrap().unwrap();
+    assert_eq!(p3.stop_reason, Some(DStopReason::UserStop));
+    assert_eq!(p3.event_count, 7);
+    assert!(d_repo::set_records_action(&conn, "p3", DRecordsAction::Deleted).unwrap());
+    assert!(!d_repo::set_records_action(&conn, "p3", DRecordsAction::Kept).unwrap(), "only pending can be decided");
+    assert!(d_repo::latest_pending_stop_period(&conn).unwrap().is_none());
+
+    // Startup recovery rules (architecture §13.3).
+    // (1) enabling -> disabled + D_INSTALL_FAILED (and an open period closes as crash).
+    let mut st = d_repo::get_state(&conn).unwrap().unwrap();
+    st.state = DServiceState::Enabling;
+    st.last_error_code = None;
+    d_repo::upsert_state(&conn, &st).unwrap();
+    d_repo::insert_period(&conn, &NewDMonitoringPeriodRow { id: "p-en", started_at: NOW }).unwrap();
+    d_repo::recover_on_open(&conn, NOW2, true).unwrap();
+    let st = d_repo::get_state(&conn).unwrap().unwrap();
+    assert_eq!(st.state, DServiceState::Disabled);
+    assert_eq!(st.last_error_code.as_deref(), Some("D_INSTALL_FAILED"));
+    let p_en = d_repo::get_period(&conn, "p-en").unwrap().unwrap();
+    assert_eq!(p_en.stop_reason, Some(DStopReason::Crash));
+    assert_eq!(p_en.ended_at.as_deref(), Some(NOW2));
+    assert_eq!(p_en.records_action, DRecordsAction::Pending);
+
+    // (2) stopping -> disabled + stopped_at, open period closed as crash.
+    let mut st = d_repo::get_state(&conn).unwrap().unwrap();
+    st.state = DServiceState::Stopping;
+    d_repo::upsert_state(&conn, &st).unwrap();
+    d_repo::insert_period(&conn, &NewDMonitoringPeriodRow { id: "p-st", started_at: NOW }).unwrap();
+    d_repo::recover_on_open(&conn, NOW2, true).unwrap();
+    let st = d_repo::get_state(&conn).unwrap().unwrap();
+    assert_eq!(st.state, DServiceState::Disabled);
+    assert_eq!(st.stopped_at.as_deref(), Some(NOW2));
+    let p_st = d_repo::get_period(&conn, "p-st").unwrap().unwrap();
+    assert_eq!(p_st.stop_reason, Some(DStopReason::Crash));
+    assert_eq!(p_st.records_action, DRecordsAction::Pending);
+
+    // (3) enabled + no IPC answer -> error + D_SERVICE_UNAVAILABLE, open period stays open.
+    let mut st = d_repo::get_state(&conn).unwrap().unwrap();
+    st.state = DServiceState::Enabled;
+    st.last_error_code = None;
+    d_repo::upsert_state(&conn, &st).unwrap();
+    d_repo::insert_period(&conn, &NewDMonitoringPeriodRow { id: "p-ok", started_at: NOW }).unwrap();
+    d_repo::recover_on_open(&conn, NOW2, false).unwrap();
+    let st = d_repo::get_state(&conn).unwrap().unwrap();
+    assert_eq!(st.state, DServiceState::Error);
+    assert_eq!(st.last_error_code.as_deref(), Some("D_SERVICE_UNAVAILABLE"));
+    let p_ok = d_repo::get_period(&conn, "p-ok").unwrap().unwrap();
+    assert!(p_ok.ended_at.is_none(), "the open period is not closed while the service may restart");
+
+    // (4) ended_at NULL + state 'disabled' -> crash.
+    let mut st = d_repo::get_state(&conn).unwrap().unwrap();
+    st.state = DServiceState::Disabled;
+    d_repo::upsert_state(&conn, &st).unwrap();
+    d_repo::recover_on_open(&conn, NOW2, true).unwrap();
+    let p_ok = d_repo::get_period(&conn, "p-ok").unwrap().unwrap();
+    assert_eq!(p_ok.stop_reason, Some(DStopReason::Crash));
+    assert_eq!(p_ok.ended_at.as_deref(), Some(NOW2));
+
+    // (5) enabled + IPC answers -> unchanged.
+    let mut st = d_repo::get_state(&conn).unwrap().unwrap();
+    st.state = DServiceState::Enabled;
+    st.last_error_code = None;
+    d_repo::upsert_state(&conn, &st).unwrap();
+    d_repo::insert_period(&conn, &NewDMonitoringPeriodRow { id: "p-live", started_at: NOW }).unwrap();
+    d_repo::recover_on_open(&conn, NOW2, true).unwrap();
+    let st = d_repo::get_state(&conn).unwrap().unwrap();
+    assert_eq!(st.state, DServiceState::Enabled);
+    assert!(st.last_error_code.is_none());
+    assert!(d_repo::get_period(&conn, "p-live").unwrap().unwrap().ended_at.is_none());
+}
+
+#[test]
+fn d_recovery_without_state_row_is_a_noop() {
+    let (db, _dir) = open_db("d-noop");
+    let conn = db.conn();
+    duyarga_store::repos::d::recover_on_open(&conn, NOW2, false).unwrap();
+    assert!(duyarga_store::repos::d::get_state(&conn).unwrap().is_none());
+}
+#[test]
+fn migration_14_app_update_state_constraints_repo_and_recovery() {
+    use duyarga_contract::commands::{
+        AppUpdateChannel, AppUpdateCheckStatus, AppUpdateSignatureStatus, AppUpdateState,
+    };
+    use duyarga_contract::d_event::{DPlatform, DRecordsAction, DServiceState, DStopReason};
+    use duyarga_store::repos::d as d_repo;
+    use duyarga_store::repos::update as update_repo;
+
+    let dir = temp_dir("mig14");
+    let path = dir.join("duyarga.db");
+
+    // Schema-13 database without app_update_state.
+    {
+        let db = Database::open_with_migrations(&path, &MIGRATIONS[..13], NOW).unwrap();
+        assert_eq!(db.schema_version(), 13);
+        let conn = db.conn();
+        let exists: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'app_update_state'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(exists, 0, "app_update_state must not exist before 0014");
+    }
+
+    // Upgrade to schema 14.
+    let db = Database::open(&path, NOW2).unwrap();
+    assert_eq!(db.schema_version(), 14);
+    let conn = db.conn();
+    let fk: i64 = conn.query_row("PRAGMA foreign_keys", [], |r| r.get(0)).unwrap();
+    assert_eq!(fk, 1, "foreign keys stay enabled after 0014");
+    let fk_violations: i64 = conn
+        .query_row("SELECT COUNT(*) FROM pragma_foreign_key_check", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(fk_violations, 0, "foreign_key_check is clean after 0014");
+    assert!(update_repo::get_state(&conn).unwrap().is_none(), "no seed row");
+
+    // CHECKs: id = 1, channel, last_check_status, state, signature_status.
+    assert!(conn
+        .execute("INSERT INTO app_update_state (id, current_version) VALUES (2, '1.0.0')", [])
+        .is_err(), "id must be 1");
+    assert!(conn
+        .execute(
+            "INSERT INTO app_update_state (id, channel, current_version) VALUES (1, 'nightly', '1.0.0')",
+            [],
+        )
+        .is_err(), "channel CHECK");
+    assert!(conn
+        .execute(
+            "INSERT INTO app_update_state (id, current_version, last_check_status) VALUES (1, '1.0.0', 'pending')",
+            [],
+        )
+        .is_err(), "last_check_status CHECK");
+    assert!(conn
+        .execute(
+            "INSERT INTO app_update_state (id, current_version, state) VALUES (1, '1.0.0', 'verified')",
+            [],
+        )
+        .is_err(), "state CHECK");
+    assert!(conn
+        .execute(
+            "INSERT INTO app_update_state (id, current_version, signature_status) VALUES (1, '1.0.0', 'signed')",
+            [],
+        )
+        .is_err(), "signature_status CHECK");
+
+    // Column defaults + repository round trip.
+    conn.execute("INSERT INTO app_update_state (id, current_version) VALUES (1, '1.0.0')", [])
+        .unwrap();
+    let row = update_repo::get_state(&conn).unwrap().unwrap();
+    assert_eq!(row.channel, AppUpdateChannel::Stable);
+    assert_eq!(row.last_check_status, AppUpdateCheckStatus::Idle);
+    assert_eq!(row.state, AppUpdateState::Idle);
+    assert_eq!(row.signature_status, None);
+    assert_eq!(row.latest_version, None);
+    assert_eq!(row.current_version, "1.0.0");
+
+    let mut row = AppUpdateStateRow::initial("1.0.0");
+    row.latest_version = Some("1.1.0".into());
+    row.last_checked_at = Some(NOW2.into());
+    row.last_check_status = AppUpdateCheckStatus::Available;
+    row.state = AppUpdateState::Downloading;
+    row.signature_status = Some(AppUpdateSignatureStatus::Pending);
+    row.last_error = Some("APP_UPDATE_NETWORK".into());
+    update_repo::upsert_state(&conn, &row).unwrap();
+    assert_eq!(update_repo::get_state(&conn).unwrap().unwrap(), row);
+
+    // Recovery: downloading (in-memory token lost) -> failed APP_UPDATE_FAILED.
+    let rec = update_repo::recover_on_open(&conn, "1.0.0").unwrap();
+    assert!(rec.interrupted && !rec.installed && !rec.d_should_resume);
+    let after = update_repo::get_state(&conn).unwrap().unwrap();
+    assert_eq!(after.state, AppUpdateState::Failed);
+    assert_eq!(after.last_error.as_deref(), Some("APP_UPDATE_FAILED"));
+    assert_eq!(after.current_version, "1.0.0");
+
+    // Recovery: installing without a D upgrade stop -> idle, version aligned, D stays closed.
+    let mut row = update_repo::get_state(&conn).unwrap().unwrap();
+    row.state = AppUpdateState::Installing;
+    row.signature_status = Some(AppUpdateSignatureStatus::Verified);
+    row.last_error = None;
+    update_repo::upsert_state(&conn, &row).unwrap();
+    let rec = update_repo::recover_on_open(&conn, "1.1.0").unwrap();
+    assert!(rec.installed && !rec.interrupted && !rec.d_should_resume, "D disabled before update stays closed");
+    let after = update_repo::get_state(&conn).unwrap().unwrap();
+    assert_eq!(after.state, AppUpdateState::Idle);
+    assert_eq!(after.current_version, "1.1.0");
+    assert_eq!(after.latest_version, None);
+    assert_eq!(after.last_check_status, AppUpdateCheckStatus::Idle);
+    assert_eq!(after.last_error, None);
+    assert_eq!(after.signature_status, Some(AppUpdateSignatureStatus::Verified));
+
+    // D upgrade stop: records kept, never a pending stop choice; installing
+    // recovery then reports that D was enabled before the update.
+    let mut st = d_repo::new_state_row(DPlatform::Windows);
+    st.state = DServiceState::Disabled;
+    d_repo::upsert_state(&conn, &st).unwrap();
+    d_repo::insert_period(&conn, &NewDMonitoringPeriodRow { id: "p-up", started_at: NOW }).unwrap();
+    assert!(d_repo::close_period_for_upgrade(&conn, "p-up", NOW2, Some(3)).unwrap());
+    let p = d_repo::get_period(&conn, "p-up").unwrap().unwrap();
+    assert_eq!(p.stop_reason, Some(DStopReason::Upgrade));
+    assert_eq!(p.records_action, DRecordsAction::Kept);
+    assert_eq!(p.event_count, 3);
+    assert!(d_repo::latest_pending_stop_period(&conn).unwrap().is_none(), "upgrade stop never asks keep/delete");
+    let mut row = update_repo::get_state(&conn).unwrap().unwrap();
+    row.state = AppUpdateState::Installing;
+    update_repo::upsert_state(&conn, &row).unwrap();
+    let rec = update_repo::recover_on_open(&conn, "1.1.0").unwrap();
+    assert!(rec.installed && rec.d_should_resume, "D was enabled before the update stop");
+
+    // An open period (D re-enabled later) clears the resume marker.
+    update_repo::upsert_state(&conn, &{
+        let mut r = update_repo::get_state(&conn).unwrap().unwrap();
+        r.state = AppUpdateState::Installing;
+        r
+    })
+    .unwrap();
+    d_repo::insert_period(&conn, &NewDMonitoringPeriodRow { id: "p-open", started_at: NOW2 }).unwrap();
+    let rec = update_repo::recover_on_open(&conn, "1.1.0").unwrap();
+    assert!(rec.installed && !rec.d_should_resume, "an open period means D is already running");
+}
+
+#[test]
+fn migration_0010_extends_test_framework_checks_preserving_rows_and_fks() {
+    use duyarga_store::repos::{generated as generated_repo, tests as tests_repo};
+
+    let dir = temp_dir("round9-migration-0010");
+    let path = dir.join("duyarga.db");
+
+    // Build a schema-9 database (the state shipped before #17) with test runs,
+    // results, a generated e2e proposal and a test fix pointing at the run.
+    {
+        let db = Database::open_with_migrations(&path, &MIGRATIONS[..9], NOW).unwrap();
+        assert_eq!(db.schema_version(), 9);
+        let conn = db.conn();
+        insert_workspace(&conn, "ws-10", "C:/work/r10");
+        insert_session(&conn, "sess-10", "ws-10");
+        insert_scan(&conn, "scan-10", "sess-10", "ws-10", NOW);
+        findings::insert_many(
+            &conn,
+            &[finding(
+                "f-10",
+                "sess-10",
+                "ws-10",
+                "scan-10",
+                Origin::Code,
+                Severity::Medium,
+                "fp-10",
+                Some("src/A.cs"),
+                None,
+            )],
+            NOW,
+        )
+        .unwrap();
+        tests_repo::insert_run(
+            &conn,
+            &NewTestRunRow {
+                id: "run-10",
+                session_id: "sess-10",
+                workspace_id: "ws-10",
+                framework: "angular",
+                target: Some("siparis-app"),
+                filter: None,
+                trigger: "generated_tests",
+                started_at: NOW,
+                created_at: NOW,
+            },
+        )
+        .unwrap();
+        assert!(tests_repo::finish_run(&conn, "run-10", "completed", (1, 1, 1, 3), NOW, Some(42), None, None).unwrap());
+        tests_repo::insert_results(
+            &conn,
+            &[
+                NewTestResultRow {
+                    id: "res-10-a",
+                    run_id: "run-10",
+                    test_key: "src/a.spec.ts > A fails",
+                    name: "A fails",
+                    framework: "angular",
+                    status: "failed",
+                    duration_ms: Some(5),
+                    failure_message: Some("mesaj"),
+                    location_file: Some("src/a.spec.ts"),
+                    location_line: Some(3),
+                    stack_trace: Some("stack"),
+                    remaining_steps_json: None,
+                    screenshot_path: None,
+                    output_excerpt: None,
+                    created_at: NOW,
+                    is_generated: true,
+                },
+                NewTestResultRow {
+                    id: "res-10-b",
+                    run_id: "run-10",
+                    test_key: "src/a.spec.ts > A skips",
+                    name: "A skips",
+                    framework: "angular",
+                    status: "skipped",
+                    duration_ms: None,
+                    failure_message: None,
+                    location_file: None,
+                    location_line: None,
+                    stack_trace: None,
+                    remaining_steps_json: None,
+                    screenshot_path: None,
+                    output_excerpt: None,
+                    created_at: NOW,
+                    is_generated: true,
+                },
+                NewTestResultRow {
+                    id: "res-10-c",
+                    run_id: "run-10",
+                    test_key: "src/a.spec.ts > A passes",
+                    name: "A passes",
+                    framework: "angular",
+                    status: "passed",
+                    duration_ms: Some(1),
+                    failure_message: None,
+                    location_file: None,
+                    location_line: None,
+                    stack_trace: None,
+                    remaining_steps_json: None,
+                    screenshot_path: None,
+                    output_excerpt: None,
+                    created_at: NOW,
+                    is_generated: true,
+                },
+            ],
+        )
+        .unwrap();
+        generated_repo::insert(
+            &conn,
+            &NewGeneratedTestRow {
+                id: "gen-10",
+                session_id: "sess-10",
+                workspace_id: "ws-10",
+                target: "angular_e2e",
+                ai_call_id: None,
+                selection_json: "{}",
+                files_json: "[]",
+                state: "approved_written",
+                guard_result: "ok",
+                test_expectation_changed: false,
+                expectation_change_files_json: "[]",
+                created_at: NOW,
+            },
+        )
+        .unwrap();
+        generated_repo::set_run(&conn, "gen-10", "run-10").unwrap();
+        conn.execute(
+            "INSERT INTO fixes (id, session_id, finding_id, origin, state, base_manifest_json,
+                                files_json, diff_json, summary_added, summary_removed, guard_result,
+                                touches_tests, test_expectation_changed, created_at, rerun_run_id)
+             VALUES ('fix-10', 'sess-10', 'f-10', 'ai_test_fix', 'proposed', '[]', '[]', '{}', 0, 0,
+                     'ok', 0, 0, ?1, 'run-10')",
+            rusqlite::params![NOW],
+        )
+        .unwrap();
+    }
+
+    // Upgrade to schema 10 (migration 0010 rebuilds test_runs/test_results with FKs off).
+    let db = Database::open(&path, NOW2).unwrap();
+    assert_eq!(db.schema_version(), 10);
+    let conn = db.conn();
+    let fk: i64 = conn.query_row("PRAGMA foreign_keys", [], |r| r.get(0)).unwrap();
+    assert_eq!(fk, 1, "foreign keys are re-enabled after the migration");
+    let mut check = conn.prepare("PRAGMA foreign_key_check").unwrap();
+    assert!(check.query([]).unwrap().next().unwrap().is_none(), "foreign_key_check is clean");
+
+    // Existing rows and columns survived the rebuild unchanged.
+    let run = tests_repo::get_run(&conn, "run-10").unwrap().expect("run preserved");
+    assert_eq!(run.framework, "angular");
+    assert_eq!(run.trigger, "generated_tests");
+    assert_eq!(run.status, "completed");
+    assert_eq!((run.totals_passed, run.totals_failed, run.totals_skipped, run.totals_total), (1, 1, 1, 3));
+    assert_eq!(run.duration_ms, Some(42));
+    let results = tests_repo::results_for_run(&conn, "run-10").unwrap();
+    assert_eq!(results.len(), 3);
+    assert_eq!(results[0].status, "failed");
+    assert_eq!(results[0].failure_message.as_deref(), Some("mesaj"));
+    assert!(results[0].is_generated);
+    assert_eq!(results[1].status, "skipped");
+    assert_eq!(results[2].status, "passed");
+    let gen = generated_repo::get(&conn, "gen-10").unwrap().expect("generated test preserved");
+    assert_eq!(gen.run_id.as_deref(), Some("run-10"));
+    assert_eq!(gen.target, "angular_e2e");
+    let rerun_run: Option<String> = conn
+        .query_row("SELECT rerun_run_id FROM fixes WHERE id = 'fix-10'", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(rerun_run.as_deref(), Some("run-10"), "fixes.rerun_run_id link preserved");
+
+    // Extended CHECK: angular_e2e accepted in both tables; unknown frameworks rejected.
+    tests_repo::insert_run(
+        &conn,
+        &NewTestRunRow {
+            id: "run-e2e-10",
+            session_id: "sess-10",
+            workspace_id: "ws-10",
+            framework: "angular_e2e",
+            target: Some("playwright.config.ts"),
+            filter: Some("Sipariş"),
+            trigger: "manual",
+            started_at: NOW,
+            created_at: NOW,
+        },
+    )
+    .expect("test_runs.framework accepts angular_e2e");
+    tests_repo::insert_results(
+        &conn,
+        &[NewTestResultRow {
+            id: "res-e2e-10",
+            run_id: "run-e2e-10",
+            test_key: "e2e/orders.spec.ts > Sipariş listesi",
+            name: "Sipariş listesi",
+            framework: "angular_e2e",
+            status: "failed",
+            duration_ms: Some(250),
+            failure_message: Some("expect(locator).toBeVisible() failed"),
+            location_file: Some("e2e/orders.spec.ts"),
+            location_line: Some(14),
+            stack_trace: Some("Error: ..."),
+            remaining_steps_json: Some("[\"Detayı doğrula\"]"),
+            screenshot_path: Some("shots/0123456789abcdef.png"),
+            output_excerpt: Some("tail"),
+            created_at: NOW,
+            is_generated: true,
+        }],
+    )
+    .expect("test_results.framework accepts angular_e2e");
+    let e2e_row = tests_repo::get_result(&conn, "res-e2e-10").unwrap().unwrap();
+    assert_eq!(e2e_row.remaining_steps_json.as_deref(), Some("[\"Detayı doğrula\"]"));
+    assert_eq!(e2e_row.screenshot_path.as_deref(), Some("shots/0123456789abcdef.png"));
+    assert_eq!(e2e_row.output_excerpt.as_deref(), Some("tail"));
+    assert!(conn
+        .execute(
+            "INSERT INTO test_runs (id, session_id, workspace_id, framework, status, started_at, created_at)
+             VALUES ('run-bad', 'sess-10', 'ws-10', 'karma', 'completed', ?1, ?1)",
+            rusqlite::params![NOW],
+        )
+        .is_err(), "unknown test_runs.framework is rejected");
+    assert!(conn
+        .execute(
+            "INSERT INTO test_results (id, run_id, test_key, name, framework, status, created_at)
+             VALUES ('res-bad', 'run-10', 'k', 'n', 'karma', 'passed', ?1)",
+            rusqlite::params![NOW],
+        )
+        .is_err(), "unknown test_results.framework is rejected");
+
+    // FK actions still fire: deleting run-10 cascades results and nulls the links.
+    conn.execute("DELETE FROM test_runs WHERE id = 'run-10'", []).unwrap();
+    let left: i64 = conn
+        .query_row("SELECT COUNT(*) FROM test_results WHERE run_id = 'run-10'", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(left, 0, "test_results cascade with the run");
+    let gen = generated_repo::get(&conn, "gen-10").unwrap().unwrap();
+    assert_eq!(gen.run_id, None, "generated_tests.run_id is set NULL on run delete");
+    let rerun_run: Option<String> = conn
+        .query_row("SELECT rerun_run_id FROM fixes WHERE id = 'fix-10'", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(rerun_run, None, "fixes.rerun_run_id is set NULL on run delete");
 }

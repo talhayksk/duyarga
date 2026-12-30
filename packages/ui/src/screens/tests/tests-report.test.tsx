@@ -29,7 +29,7 @@ describe('#13/#15 E-12 report "Test sonuçları" section', () => {
     const sectionHeading = await screen.findByRole('heading', { level: 2, name: 'Test sonuçları' });
     // TOC includes the section too.
     const toc = screen.getByRole('navigation', { name: 'İçindekiler' });
-    expect(within(toc).getByRole('button', { name: 'Test sonuçları' })).toBeInTheDocument();
+    expect(within(toc).getByRole('button', { name: /^Test sonuçları/ })).toBeInTheDocument();
 
     const section = sectionHeading.closest('section')!;
     const runHeading = within(section).getByRole('heading', {

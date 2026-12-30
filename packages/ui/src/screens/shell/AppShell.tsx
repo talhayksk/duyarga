@@ -16,7 +16,12 @@ import {
   toAiKeyStatusView,
 } from '../../ipc/adapters';
 import { useIpc } from '../../app/ipcContext';
-import { TEST_HISTORY_LIMIT, useActiveRuns, useTestsHistory } from '../../app/queries';
+import {
+  TEST_HISTORY_LIMIT,
+  useActiveRuns,
+  useDStatus,
+  useTestsHistory,
+} from '../../app/queries';
 import { useOffline } from '../../app/useOffline';
 import { deriveScanProgress } from '../../domain/scanProgress';
 import {
@@ -36,6 +41,7 @@ import { BrandMark } from '../../components/Brand';
 import { Button } from '../../components/Button';
 import { KbErrorBanner } from '../../components/KbErrorBanner';
 import { cx } from '../../components/cx';
+import { formatCount } from '../d/dCopy';
 import styles from '../screens.module.css';
 
 type NavIconName = 'panel' | 'security' | 'tests' | 'git' | 'monitoring' | 'report' | 'settings';
@@ -45,7 +51,8 @@ const NAV_ITEMS = [
   { to: '/security', label: 'Güvenlik', icon: 'security', end: false, enabled: true },
   { to: '/tests', label: 'Testler', icon: 'tests', end: false, enabled: true },
   { to: '/git', label: 'Git/CI', icon: 'git', end: false, enabled: true },
-  { to: '/monitoring', label: 'İzleme', icon: 'monitoring', end: false, enabled: false },
+  // S5b: "İzleme" is live (/monitoring -> DScreen); every module route is enabled.
+  { to: '/monitoring', label: 'İzleme', icon: 'monitoring', end: false, enabled: true },
   { to: '/reports', label: 'Kanıt raporu', icon: 'report', end: false, enabled: true },
   // `/settings` matches every settings tab (privacy, kb, ai, ...) via NavLink prefix matching.
   { to: '/settings', label: 'Ayarlar', icon: 'settings', end: false, enabled: true },
@@ -343,6 +350,33 @@ export function AppShell({ shell }: { shell: ShellData }) {
     }
   }, [listedTestRun]);
 
+  // S5b: D monitoring indicator. The bootstrap D summary gates the `d.status`
+  // query so a disabled D issues no request on boot (same pattern as
+  // `ai.keyStatus`); `evt.d.status` invalidates `shell` + `d-status`.
+  const dSummaryState = shell.d.state;
+  const dSummaryLive =
+    dSummaryState === 'enabled' ||
+    dSummaryState === 'enabling' ||
+    dSummaryState === 'stopping' ||
+    dSummaryState === 'error';
+  const dStatusQuery = useDStatus(dSummaryLive);
+  const dState = dStatusQuery.data?.state ?? dSummaryState;
+  const dEnabled = dState === 'enabled';
+  const dEventCount = dStatusQuery.data?.active_period?.event_count ?? null;
+
+  // Single-action stop for D (`runtime.stopAll` also stops D, D6).
+  const stopD = useCallback(async () => {
+    try {
+      await client.request('runtime.stopAll', {});
+    } catch (error) {
+      setAnnouncement(errorMessage(error));
+    }
+    await Promise.all([
+      queryClient.invalidateQueries({ queryKey: ['d-status'] }),
+      queryClient.invalidateQueries({ queryKey: ['shell'] }),
+    ]);
+  }, [client, queryClient, setAnnouncement]);
+
   const stopTestRun = useCallback(
     async (runId: string) => {
       try {
@@ -378,13 +412,15 @@ export function AppShell({ shell }: { shell: ShellData }) {
       if (running) targets.push(() => void stopRunning());
       if (activeRun) targets.push(() => void stopActiveRun(activeRun.id));
       if (activeTestRun) targets.push(() => void stopTestRun(activeTestRun.id));
+      // D monitoring is stopped by the same shortcut (`runtime.stopAll`, D6).
+      if (dEnabled) targets.push(() => void stopD());
       if (targets.length === 0) return;
       event.preventDefault();
       for (const stop of targets) stop();
     }
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [running, stopRunning, activeRun, stopActiveRun, activeTestRun, stopTestRun]);
+  }, [running, stopRunning, activeRun, stopActiveRun, activeTestRun, stopTestRun, dEnabled, stopD]);
 
   // Close the narrow-window menu on navigation.
   useEffect(() => {
@@ -452,6 +488,19 @@ export function AppShell({ shell }: { shell: ShellData }) {
     document.getElementById('main')?.focus();
   }
 
+  // OBS-12-01: clicking the active link of the current route does not change
+  // `location.pathname`, so the route effect alone leaves the mobile drawer
+  // open. Close it on every nav link click; for a same-route click (no screen
+  // change) return focus to the "Menüyü aç" button.
+  function handleNavClick(event: React.MouseEvent<HTMLElement>) {
+    if (!menuOpen) return;
+    const anchor = (event.target as Element | null)?.closest('a[href]');
+    if (!anchor) return;
+    const href = anchor.getAttribute('href') ?? '';
+    const target = (href.startsWith('#') ? href.slice(1) : href).split('?')[0] ?? '';
+    closeMenu(target === location.pathname);
+  }
+
   const kbVersion = kbActiveVersion ?? shell.kb.active_version;
   const kbFailed = (kbPhase === 'failed' || kbPhase === 'offline') && kbErrorCode !== null;
   const kbText = kbFailed
@@ -498,7 +547,7 @@ export function AppShell({ shell }: { shell: ShellData }) {
         </div>
 
         <nav aria-label="Ana gezinme" className={styles.sidebarNav}>
-          <ul className={styles.navList}>
+          <ul className={styles.navList} onClick={handleNavClick}>
             {NAV_ITEMS.map((item) =>
               item.enabled ? (
                 <li key={item.label}>
@@ -627,6 +676,25 @@ export function AppShell({ shell }: { shell: ShellData }) {
                   variant="danger"
                   small
                   onClick={() => void stopTestRun(activeTestRun.id)}
+                  aria-keyshortcuts="Control+Shift+X Meta+Shift+X"
+                  title="Durdur (Ctrl+Shift+X / ⌘⇧X)"
+                >
+                  Durdur
+                </Button>
+              </div>
+            ) : null}
+
+            {dEnabled ? (
+              <div className={styles.runningBox} data-testid="d-indicator">
+                <span role="status" className={styles.runningLabel}>
+                  {dEventCount !== null
+                    ? `İzleme etkin - ${formatCount(dEventCount)} olay`
+                    : 'İzleme etkin'}
+                </span>
+                <Button
+                  variant="danger"
+                  small
+                  onClick={() => void stopD()}
                   aria-keyshortcuts="Control+Shift+X Meta+Shift+X"
                   title="Durdur (Ctrl+Shift+X / ⌘⇧X)"
                 >

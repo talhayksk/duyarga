@@ -1,0 +1,15 @@
+#!/bin/sh
+# Duyarga macOS pkg postinstall.
+#
+# Deliberately does nothing beyond exiting 0:
+#   - module D is opt-in (default OFF); the installer must NOT install,
+#     enable or start duyarga-d-service or the Network Extension;
+#   - the Rust D client installs the launchd daemon
+#     (app.duyarga.d-service) and the user approves the system extension
+#     (app.duyarga.desktop.ne) only when they enable module D in the app
+#     (system extension approval happens in System Settings);
+#   - user data lives in ~/Library/Application Support/app.duyarga.desktop
+#     and is created on first launch.
+#
+# The pkg has no uninstall hook: see scripts/uninstall-macos.sh.
+exit 0

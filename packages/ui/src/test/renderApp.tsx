@@ -68,7 +68,11 @@ export async function chooseWorkspace(
 /** Seeds a consent and an active workspace quickly (bypassing the UI). */
 export async function seedReady(
   mock: MockTransport,
-  args: { workspacePath?: string; completedScan?: boolean; findingSet?: 'default' | 'none' } = {},
+  args: {
+    workspacePath?: string;
+    completedScan?: boolean;
+    findingSet?: 'default' | 'none' | 'many';
+  } = {},
 ): Promise<void> {
   await grantConsent(mock);
   const workspacePath = args.workspacePath ?? MOCK_PATHS.siparis;

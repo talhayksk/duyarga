@@ -1,0 +1,18 @@
+{
+  "name": "duyarga-extension",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Duyarga companion browser extension (Chrome/Edge MV3, Firefox MV2): reports submission field types and file metadata (never values or file contents) to the native messaging host com.duyarga.bridge.",
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "test": "node --test",
+    "key": "node scripts/dev-key.mjs"
+  },
+  "devDependencies": {
+    "jsdom": "^26.0.0"
+  }
+}

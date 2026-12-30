@@ -18,9 +18,9 @@
  *    asks before overwriting; write/generation errors are mapped to Turkish.
  *  - Empty state (no session yet) + [Taramayı başlat].
  */
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
-import type { ShellData } from '../../ipc/adapters';
+import type { ReportItemView, ReportTableView, ShellData } from '../../ipc/adapters';
 import {
   errorCode,
   errorMessage,
@@ -56,6 +56,9 @@ import {
   REPORT_OVERWRITE_TITLE,
   REPORT_SAVE_CANCELLED,
   REPORT_FORMATS,
+  formatGroupSummary,
+  reportGroupHeading,
+  reportTocCounts,
   buildReportFileStem,
   buildReportSessionOptions,
   defaultReportTargetPath,
@@ -331,25 +334,52 @@ export function EvidenceReportScreen({ shell }: { shell: ShellData }) {
             <nav aria-label={REPORT_TOC_LABEL} className={styles.reportToc}>
               <h2 className={styles.subTitle}>{REPORT_TOC_LABEL}</h2>
               <ol className={styles.reportTocList}>
-                {preview.sections.map((section) => (
-                  <li key={section.key}>
-                    <button
-                      type="button"
-                      className={styles.reportTocLink}
-                      onClick={() =>
-                        document
-                          .getElementById(`report-section-${section.key}`)
-                          ?.focus({ preventScroll: false })
-                      }
-                    >
-                      {section.title}
-                    </button>
-                    <span className={styles.muted}>
-                      {section.items.length > 0 ? ` • ${section.items.length} kayıt` : ''}
-                      {section.tables.length > 0 ? ` • ${section.tables.length} tablo` : ''}
-                    </span>
-                  </li>
-                ))}
+                {preview.sections.map((section) => {
+                  const counts = reportTocCounts(section);
+                  return (
+                    <li key={section.key}>
+                      <button
+                        type="button"
+                        className={styles.reportTocLink}
+                        onClick={() =>
+                          document
+                            .getElementById(`report-section-${section.key}`)
+                            ?.focus({ preventScroll: false })
+                        }
+                      >
+                        <span>{section.title}</span>
+                        {counts !== '' ? (
+                          <span className={styles.reportTocCounts}> {counts}</span>
+                        ) : null}
+                      </button>
+                      {section.groups.length > 0 ? (
+                        <ol className={styles.reportTocSubList}>
+                          {section.groups.map((group) => (
+                            <li key={group.key}>
+                              <button
+                                type="button"
+                                className={styles.reportTocLink}
+                                onClick={() =>
+                                  document
+                                    .getElementById(
+                                      `report-group-title-${section.key}-${group.key}`,
+                                    )
+                                    ?.focus({ preventScroll: false })
+                                }
+                              >
+                                <span>{group.title}</span>
+                                <span className={styles.reportTocCounts}>
+                                  {' '}
+                                  · {group.count} bulgu
+                                </span>
+                              </button>
+                            </li>
+                          ))}
+                        </ol>
+                      ) : null}
+                    </li>
+                  );
+                })}
               </ol>
             </nav>
 
@@ -368,51 +398,50 @@ export function EvidenceReportScreen({ shell }: { shell: ShellData }) {
                       {section.title}
                     </h2>
                     {section.items.map((item, itemIndex) => (
-                      <article key={`${section.key}-item-${itemIndex}`} className={styles.reportItem}>
-                        {item.title ? <h3 className={styles.subTitle}>{item.title}</h3> : null}
-                        {item.fields.length > 0 ? (
-                          <dl className={styles.reportFields}>
-                            {item.fields.map((f, fieldIndex) => (
-                              <div key={`${f.label}-${fieldIndex}`} className={styles.reportFieldRow}>
-                                <dt>{f.label}</dt>
-                                <dd>{f.value}</dd>
-                              </div>
-                            ))}
-                          </dl>
-                        ) : null}
-                        {item.body ? (
-                          <pre
-                            className={cx(styles.codeBlock, styles.reportBody)}
-                            aria-label={`${item.title || section.title} içeriği`}
-                          >
-                            <code>{item.body}</code>
-                          </pre>
-                        ) : null}
-                      </article>
+                      <ReportItemBlock
+                        key={`${section.key}-item-${itemIndex}`}
+                        item={item}
+                        sectionTitle={section.title}
+                        headingLevel={3}
+                      />
                     ))}
                     {section.tables.map((table, tableIndex) => (
-                      <table key={`${section.key}-table-${tableIndex}`} className={styles.reportTable}>
-                        <caption>{section.title}</caption>
-                        <thead>
-                          <tr>
-                            {table.columns.map((column) => (
-                              <th key={column} scope="col">
-                                {column}
-                              </th>
-                            ))}
-                          </tr>
-                        </thead>
-                        <tbody>
-                          {table.rows.map((row, rowIndex) => (
-                            <tr key={rowIndex}>
-                              {row.map((cell, cellIndex) => (
-                                <td key={cellIndex}>{cell}</td>
-                              ))}
-                            </tr>
-                          ))}
-                        </tbody>
-                      </table>
+                      <ReportTableBlock
+                        key={`${section.key}-table-${tableIndex}`}
+                        table={table}
+                        headingLevel={3}
+                      />
                     ))}
+                    {section.groups.map((group) => {
+                      const groupTitleId = `report-group-title-${section.key}-${group.key}`;
+                      return (
+                        <section
+                          key={group.key}
+                          className={styles.reportGroup}
+                          aria-labelledby={groupTitleId}
+                        >
+                          <h3 id={groupTitleId} tabIndex={-1} className={styles.subTitle}>
+                            {reportGroupHeading(group.title, group.count)}
+                          </h3>
+                          <p className={styles.small}>{formatGroupSummary(group)}</p>
+                          {group.items.map((item, itemIndex) => (
+                            <ReportItemBlock
+                              key={`${group.key}-item-${itemIndex}`}
+                              item={item}
+                              sectionTitle={group.title}
+                              headingLevel={4}
+                            />
+                          ))}
+                          {group.tables.map((table, tableIndex) => (
+                            <ReportTableBlock
+                              key={`${group.key}-table-${tableIndex}`}
+                              table={table}
+                              headingLevel={4}
+                            />
+                          ))}
+                        </section>
+                      );
+                    })}
                   </section>
                 );
               })}
@@ -567,6 +596,95 @@ export function EvidenceReportScreen({ shell }: { shell: ShellData }) {
           <p>{reportOverwriteBody(overwritePath)}</p>
         </ModalDialog>
       ) : null}
+    </div>
+  );
+}
+
+function ReportItemBlock({
+  item,
+  sectionTitle,
+  headingLevel,
+}: {
+  item: ReportItemView;
+  sectionTitle: string;
+  headingLevel: 3 | 4;
+}) {
+  const HeadingTag = headingLevel === 3 ? 'h3' : 'h4';
+  return (
+    <article className={styles.reportItem}>
+      {item.title ? (
+        <HeadingTag className={headingLevel === 3 ? styles.subTitle : styles.reportTableTitle}>
+          {item.title}
+        </HeadingTag>
+      ) : null}
+      {item.fields.length > 0 ? (
+        <dl className={styles.reportFields}>
+          {item.fields.map((f, fieldIndex) => (
+            <div key={`${f.label}-${fieldIndex}`} className={styles.reportFieldRow}>
+              <dt>{f.label}</dt>
+              <dd>{f.value}</dd>
+            </div>
+          ))}
+        </dl>
+      ) : null}
+      {item.body ? (
+        <pre
+          className={cx(styles.codeBlock, styles.reportBody)}
+          aria-label={`${item.title || sectionTitle} içeriği`}
+        >
+          <code>{item.body}</code>
+        </pre>
+      ) : null}
+    </article>
+  );
+}
+
+/**
+ * #39: table title (`ReportTable.title`) is a visible heading above the table
+ * and the table's accessible name via aria-labelledby; the caption no longer
+ * repeats the section heading.
+ */
+function ReportTableBlock({
+  table,
+  headingLevel,
+}: {
+  table: ReportTableView;
+  headingLevel: 3 | 4;
+}) {
+  const titleId = useId();
+  const HeadingTag = headingLevel === 3 ? 'h3' : 'h4';
+  return (
+    <div className={styles.reportTableBlock}>
+      {table.title ? (
+        <HeadingTag id={titleId} className={styles.reportTableTitle}>
+          {table.title}
+        </HeadingTag>
+      ) : null}
+      <div className={styles.reportTableWrap}>
+        <table
+          className={styles.reportTable}
+          aria-labelledby={table.title ? titleId : undefined}
+        >
+          <thead>
+            <tr>
+              {table.columns.map((column) => (
+                <th key={column} scope="col">
+                  {column}
+                </th>
+              ))}
+            </tr>
+          </thead>
+          <tbody>
+            {table.rows.map((row, rowIndex) => (
+              <tr key={rowIndex}>
+                {row.map((cell, cellIndex) => (
+                  <td key={cellIndex}>{cell}</td>
+                ))}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
     </div>
   );
 }

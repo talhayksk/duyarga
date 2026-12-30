@@ -219,7 +219,9 @@ export function SettingsAiScreen({ shell }: { shell: ShellData }) {
 
   return (
     <div className={styles.page}>
-      <ScreenTitle id="ai-screen-title">AI anahtarı</ScreenTitle>
+      <ScreenTitle id="ai-screen-title" level={2}>
+        AI anahtarı
+      </ScreenTitle>
 
       {notice ? (
         <p role="status" className={styles.noticeStatus}>

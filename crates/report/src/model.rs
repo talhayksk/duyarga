@@ -5,13 +5,16 @@
 //! database at all).
 
 use crate::error::ReportError;
+use crate::families::{
+    active_check_class_label, classify_family, compare_groups, group_summary, Family, FamilyInput,
+};
 use crate::mask::redact;
 use duyarga_contract::commands::{
-    CiSummary, FixFileItem, ReportContent, ReportField, ReportItem, ReportSection, ReportSummary,
-    ReportTable,
+    CiSummary, FixFileItem, ReportContent, ReportField, ReportGroup, ReportItem, ReportSection,
+    ReportSeverityCounts, ReportSummary, ReportTable,
 };
 use duyarga_contract::finding::Location;
-use duyarga_contract::vocab::{CiStatus, FindingStatus, Origin, ReportFormat, Severity};
+use duyarga_contract::vocab::{CiStatus, FindingStatus, ReportFormat, Severity};
 use duyarga_store::repos::reports::SessionReportData;
 use duyarga_store::rows::{
     ActiveEvidenceViewRow, ActiveRunRow, AiCallRow, ApprovalRow, AuthorizationRow, DecisionRow,
@@ -86,15 +89,6 @@ pub fn status_label(status: FindingStatus) -> &'static str {
         FindingStatus::RiskAccepted => "risk kabul edildi",
         FindingStatus::FixedUnverified => "düzeltildi (doğrulanmadı)",
         FindingStatus::Verified => "doğrulandı",
-    }
-}
-
-fn origin_label(origin: Origin) -> &'static str {
-    match origin {
-        Origin::Code => "Kod zafiyeti",
-        Origin::Secret => "Gömülü sır",
-        Origin::Dependency => "Zafiyetli bağımlılık",
-        Origin::Active => "Aktif test",
     }
 }
 
@@ -467,6 +461,7 @@ fn summary_section(data: &SessionReportData, generated_at: &str, counts: &BTreeM
         title: "Özet".to_string(),
         items: vec![session_item, counts_item, note_item],
         tables: Vec::new(),
+        groups: Vec::new(),
     }
 }
 
@@ -553,51 +548,212 @@ fn kb_versions_section(data: &SessionReportData) -> Option<ReportSection> {
         title: "Bilgi tabanı ve kural sürümleri".to_string(),
         items: vec![session_item],
         tables,
+        groups: Vec::new(),
     })
 }
+
+fn finding_location(row: &FindingRow) -> Option<Location> {
+    if let Ok(location) = serde_json::from_str::<Location>(&row.location_json) {
+        return Some(location);
+    }
+    let dependency: Value = row
+        .dependency_json
+        .as_deref()
+        .and_then(|raw| serde_json::from_str(raw).ok())?;
+    let package = dependency.get("name")?.as_str()?.to_string();
+    let ecosystem = dependency.get("ecosystem")?.as_str()?.to_string();
+    let version = dependency.get("installed_version")?.as_str()?.to_string();
+    Some(Location::Package {
+        package,
+        ecosystem,
+        version,
+    })
+}
+
+fn family_for_finding(row: &FindingRow, check_class: Option<&str>) -> Family {
+    let location = finding_location(row);
+    let input = FamilyInput {
+        origin: row.origin,
+        rule_id: row.rule_id.as_deref(),
+        cwe_id: row.cwe_id.as_deref(),
+        cwe_title: row.cwe_title.as_deref(),
+        location: location.as_ref(),
+        check_class,
+    };
+    classify_family(&input)
+}
+
+fn empty_severity_counts() -> ReportSeverityCounts {
+    ReportSeverityCounts {
+        critical: 0,
+        high: 0,
+        medium: 0,
+        low: 0,
+        info: 0,
+        unknown: 0,
+    }
+}
+
+fn bump_severity(counts: &mut ReportSeverityCounts, severity: Severity) {
+    match severity {
+        Severity::Critical => counts.critical += 1,
+        Severity::High => counts.high += 1,
+        Severity::Medium => counts.medium += 1,
+        Severity::Low => counts.low += 1,
+        Severity::Info => counts.info += 1,
+        Severity::Unknown => counts.unknown += 1,
+    }
+}
+
+fn highest_of(current: Option<Severity>, severity: Severity) -> Option<Severity> {
+    match current {
+        Some(existing) if existing.rank() >= severity.rank() => Some(existing),
+        _ => Some(severity),
+    }
+}
+
+fn empty_status_counts() -> BTreeMap<String, u32> {
+    FindingStatus::ALL
+        .iter()
+        .map(|s| (s.as_str().to_string(), 0u32))
+        .collect()
+}
+
+/// Group accumulator shared by the `findings_decisions` and `active_test`
+/// sections (section count = group member count; group order is sorted later).
+struct GroupBuild {
+    key: String,
+    title: String,
+    items: Vec<ReportItem>,
+    rows: Vec<Vec<String>>,
+    row_count: u32,
+    highest: Option<Severity>,
+    severity_counts: ReportSeverityCounts,
+    status_counts: BTreeMap<String, u32>,
+}
+
+impl GroupBuild {
+    fn new(key: String, title: String) -> Self {
+        Self {
+            key,
+            title,
+            items: Vec::new(),
+            rows: Vec::new(),
+            row_count: 0,
+            highest: None,
+            severity_counts: empty_severity_counts(),
+            status_counts: empty_status_counts(),
+        }
+    }
+
+    fn add_finding(&mut self, severity: Severity, status: FindingStatus) {
+        self.row_count += 1;
+        self.highest = highest_of(self.highest, severity);
+        bump_severity(&mut self.severity_counts, severity);
+        *self.status_counts.entry(status.as_str().to_string()).or_insert(0) += 1;
+    }
+
+    fn finish(self) -> ReportGroup {
+        ReportGroup {
+            key: self.key,
+            title: self.title,
+            count: self.row_count,
+            highest_severity: self.highest,
+            severity_counts: self.severity_counts,
+            status_counts: Some(self.status_counts),
+            items: self.items,
+            tables: Vec::new(),
+        }
+    }
+}
+
+const FINDING_GROUP_COLUMNS: &[&str] = &["Önem", "Durum", "Bulgu", "Konum", "Kural", "Kanıt (maskeli)"];
 
 fn findings_section(data: &SessionReportData) -> Option<ReportSection> {
     if data.findings.is_empty() && data.decisions.is_empty() {
         return None;
     }
+    let evidence_classes: BTreeMap<&str, &str> = data
+        .active_evidence
+        .iter()
+        .map(|e| (e.finding_id.as_str(), e.check_class.as_str()))
+        .collect();
     let titles: BTreeMap<&str, &str> = data
         .findings
         .iter()
         .map(|f| (f.id.as_str(), f.title.as_str()))
         .collect();
-    let mut tables = Vec::new();
-    let finding_rows: Vec<Vec<String>> = data
-        .findings
-        .iter()
-        .map(|f| {
-            let mut status = status_label(f.status).to_string();
-            if let Some(note) = f.status_note.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-                status.push_str(" — ");
-                status.push_str(&clean(note));
+    let mut builds: Vec<GroupBuild> = Vec::new();
+    let mut index_by_key: BTreeMap<String, usize> = BTreeMap::new();
+    let mut family_titles: BTreeMap<String, String> = BTreeMap::new();
+    for f in &data.findings {
+        let check_class = evidence_classes.get(f.id.as_str()).copied();
+        let family = family_for_finding(f, check_class);
+        let title = clean(&family.title);
+        family_titles.insert(f.id.clone(), title.clone());
+        let index = match index_by_key.get(&family.key) {
+            Some(existing) => *existing,
+            None => {
+                let next = builds.len();
+                index_by_key.insert(family.key.clone(), next);
+                builds.push(GroupBuild::new(family.key.clone(), title));
+                next
             }
-            vec![
-                severity_label(f.severity).to_string(),
-                status,
-                clean(&f.title),
-                opt_clean(f.rule_id.as_deref(), "—"),
-                opt_clean(f.cwe_id.as_deref(), "—"),
-                origin_label(f.origin).to_string(),
-                location_text(f),
-                opt_clean(f.snippet_masked.as_deref(), "—"),
-            ]
+        };
+        let build = &mut builds[index];
+        build.add_finding(f.severity, f.status);
+        let mut status = status_label(f.status).to_string();
+        if let Some(note) = f.status_note.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            status.push_str(" — ");
+            status.push_str(&clean(note));
+        }
+        build.rows.push(vec![
+            severity_label(f.severity).to_string(),
+            status,
+            clean(&f.title),
+            location_text(f),
+            opt_clean(f.rule_id.as_deref(), "—"),
+            opt_clean(f.snippet_masked.as_deref(), "—"),
+        ]);
+    }
+    let mut groups: Vec<ReportGroup> = builds
+        .into_iter()
+        .map(|build| {
+            let title = build.title.clone();
+            let rows = build.rows.clone();
+            let mut group = build.finish();
+            group.tables = vec![ReportTable {
+                title: format!("Bulgular — {title}"),
+                columns: FINDING_GROUP_COLUMNS.iter().map(|c| c.to_string()).collect(),
+                rows,
+            }];
+            group
         })
         .collect();
-    if let Some(t) = table(
-        "Bulgular",
-        &["Önem", "Durum", "Başlık", "Kural", "CWE", "Sınıf", "Konum", "Kanıt (maskeli)"],
-        finding_rows,
-    ) {
+    groups.sort_by(compare_groups);
+
+    let mut tables = Vec::new();
+    let overview_rows: Vec<Vec<String>> = groups
+        .iter()
+        .map(|g| vec![clean(&g.title), g.count.to_string(), group_summary(g)])
+        .collect();
+    if let Some(t) = table("Bulgu aileleri özeti", &["Aile", "Bulgu", "Özet"], overview_rows) {
         tables.push(t);
     }
-    let decision_rows = decision_table_rows(data, &titles);
+    let decision_rows = decision_table_rows(data, &titles, &family_titles);
     if let Some(t) = table(
         "Kararlar",
-        &["Zaman", "Kim", "Bulgu", "Seçenek", "Kendi önerisi", "Sonuç", "Durum değişimi", "Not"],
+        &[
+            "Zaman",
+            "Kim",
+            "Bulgu",
+            "Aile",
+            "Seçenek",
+            "Kendi önerisi",
+            "Sonuç",
+            "Durum değişimi",
+            "Not",
+        ],
         decision_rows,
     ) {
         tables.push(t);
@@ -607,10 +763,15 @@ fn findings_section(data: &SessionReportData) -> Option<ReportSection> {
         title: "Bulgular ve kararlar".to_string(),
         items: Vec::new(),
         tables,
+        groups,
     })
 }
 
-fn decision_table_rows(data: &SessionReportData, titles: &BTreeMap<&str, &str>) -> Vec<Vec<String>> {
+fn decision_table_rows(
+    data: &SessionReportData,
+    titles: &BTreeMap<&str, &str>,
+    family_titles: &BTreeMap<String, String>,
+) -> Vec<Vec<String>> {
     data.decisions
         .iter()
         .map(|d: &DecisionRow| {
@@ -618,10 +779,15 @@ fn decision_table_rows(data: &SessionReportData, titles: &BTreeMap<&str, &str>) 
                 Some(title) => clean(title),
                 None => clean(&d.finding_id),
             };
+            let family = family_titles
+                .get(&d.finding_id)
+                .cloned()
+                .unwrap_or_else(|| "—".to_string());
             vec![
                 clean(&d.decided_at),
                 clean(&d.decided_by),
                 finding,
+                family,
                 option_label(&d.option).to_string(),
                 opt_clean(d.own_proposal_text.as_deref(), "—"),
                 outcome_label(d.outcome.as_deref()),
@@ -806,6 +972,7 @@ fn approvals_section(data: &SessionReportData) -> Option<ReportSection> {
         title: "Onaylar ve değişiklikler".to_string(),
         items,
         tables,
+        groups: Vec::new(),
     })
 }
 
@@ -912,17 +1079,8 @@ fn rescans_section(data: &SessionReportData) -> Option<ReportSection> {
         title: "Yeniden tarama doğrulamaları".to_string(),
         items: Vec::new(),
         tables,
+        groups: Vec::new(),
     })
-}
-
-fn active_check_class_label(class: &str) -> &str {
-    match class {
-        "security_headers_config" => "Güvenlik başlıkları ve yapılandırma",
-        "tls_basics" => "TLS temelleri",
-        "auth_required_probe" => "Oturum/kimlik doğrulama",
-        "input_reflection_probe" => "Girdi yansıtma",
-        other => other,
-    }
 }
 
 fn active_run_status_label(status: &str) -> &str {
@@ -1044,18 +1202,33 @@ fn active_test_section(data: &SessionReportData) -> Option<ReportSection> {
     if data.active_runs.is_empty() {
         return None;
     }
-    let mut items: Vec<ReportItem> = Vec::new();
+    // Section-level items: only the written authorization record; active
+    // findings move into per-check-class family groups.
+    let mut section_items: Vec<ReportItem> = Vec::new();
     if let Some(auth) = data.active_authorizations.first() {
-        items.push(authorization_item(auth));
+        section_items.push(authorization_item(auth));
     }
     let evidence_by_finding: BTreeMap<&str, &ActiveEvidenceViewRow> = data
         .active_evidence
         .iter()
         .map(|e| (e.finding_id.as_str(), e))
         .collect();
+    let mut builds: Vec<GroupBuild> = Vec::new();
+    let mut index_by_key: BTreeMap<String, usize> = BTreeMap::new();
     for finding in &data.findings {
         let Some(ev) = evidence_by_finding.get(finding.id.as_str()) else {
             continue;
+        };
+        let family = family_for_finding(finding, Some(&ev.check_class));
+        let title = clean(&family.title);
+        let index = match index_by_key.get(&family.key) {
+            Some(existing) => *existing,
+            None => {
+                let next = builds.len();
+                index_by_key.insert(family.key.clone(), next);
+                builds.push(GroupBuild::new(family.key.clone(), title));
+                next
+            }
         };
         let steps: Vec<String> = serde_json::from_str(&ev.reproduction_steps_json).unwrap_or_default();
         let steps_text = steps
@@ -1063,7 +1236,7 @@ fn active_test_section(data: &SessionReportData) -> Option<ReportSection> {
             .map(|s| clean(s))
             .collect::<Vec<_>>()
             .join("\n");
-        items.push(ReportItem {
+        let item = ReportItem {
             title: format!("Aktif bulgu — {}", clean(&finding.title)),
             fields: vec![
                 field("Kural", opt_clean(finding.rule_id.as_deref(), "—")),
@@ -1083,8 +1256,13 @@ fn active_test_section(data: &SessionReportData) -> Option<ReportSection> {
             } else {
                 Some(format!("Yeniden üretim adımları:\n{steps_text}"))
             },
-        });
+        };
+        let build = &mut builds[index];
+        build.add_finding(finding.severity, finding.status);
+        build.items.push(item);
     }
+    let mut groups: Vec<ReportGroup> = builds.into_iter().map(GroupBuild::finish).collect();
+    groups.sort_by(compare_groups);
     let mut tables = Vec::new();
     let mut runs: Vec<&ActiveRunRow> = data.active_runs.iter().collect();
     runs.sort_by(|a, b| a.started_at.cmp(&b.started_at).then_with(|| a.id.cmp(&b.id)));
@@ -1138,8 +1316,9 @@ fn active_test_section(data: &SessionReportData) -> Option<ReportSection> {
     Some(ReportSection {
         key: SECTION_ACTIVE_TEST.to_string(),
         title: "Aktif test".to_string(),
-        items,
+        items: section_items,
         tables,
+        groups,
     })
 }
 
@@ -1690,6 +1869,7 @@ fn test_results_section(data: &SessionReportData) -> Option<ReportSection> {
         title: "Test sonuçları".to_string(),
         items,
         tables,
+        groups: Vec::new(),
     })
 }
 
@@ -1967,6 +2147,7 @@ fn package_updates_section(data: &SessionReportData) -> Option<ReportSection> {
         title: "Paket güncellemeleri".to_string(),
         items,
         tables,
+        groups: Vec::new(),
     })
 }
 
@@ -2401,5 +2582,6 @@ fn git_ci_section(data: &SessionReportData) -> Option<ReportSection> {
         title: "Git/CI eylemleri".to_string(),
         items,
         tables,
+        groups: Vec::new(),
     })
 }

@@ -92,20 +92,21 @@ describe('#17 E-30 Angular e2e — manual run, results, cancel and history', () 
     expect(window.location.hash).toContain('kind=e2e');
     expect(window.location.hash).toContain('run=test-run-1');
 
-    const list = await screen.findByRole('list', { name: 'Test sonuçları' });
-    const rows = within(list).getAllByRole('listitem');
+    const results = await screen.findByTestId('test-results');
+    const rows = within(results).getAllByRole('listitem');
     expect(rows).toHaveLength(4);
-    // Failed first with message summary + location.
+    // Failed first with message summary + location; passed/skipped are single groups (#34).
     expect(rows[0]).toHaveTextContent('Giriş yapıp sipariş listesini açar');
     expect(rows[0]).toHaveTextContent('kaldı');
     expect(rows[0]).toHaveTextContent('e2e/siparis-listesi.spec.ts:14');
-    expect(rows[1]).toHaveTextContent('Rapor indirme akışı');
-    expect(rows[1]).toHaveTextContent('atlandı');
-    expect(within(list).getAllByText('geçti')).toHaveLength(2);
-    expect(within(list).getAllByText('kaldı')).toHaveLength(1);
-    expect(within(list).getAllByText('atlandı')).toHaveLength(1);
+    expect(rows[1]).toHaveTextContent('geçti');
+    expect(rows[3]).toHaveTextContent('Rapor indirme akışı');
+    expect(rows[3]).toHaveTextContent('atlandı');
+    expect(within(results).getAllByText('geçti')).toHaveLength(2);
+    expect(within(results).getAllByText('kaldı')).toHaveLength(1);
+    expect(within(results).getAllByText('atlandı')).toHaveLength(1);
     // e2e results are not marked as generated unless they come from a generated run.
-    expect(within(list).queryByTestId('test-generated-tag')).not.toBeInTheDocument();
+    expect(within(results).queryByTestId('test-generated-tag')).not.toBeInTheDocument();
     expect(screen.getByTestId('tests-run-button')).toHaveTextContent('E2E testlerini yeniden çalıştır');
 
     // Filters keep skipped separate.
@@ -117,8 +118,9 @@ describe('#17 E-30 Angular e2e — manual run, results, cancel and history', () 
 
     // Opening the failed e2e row goes to E-33 with the e2e facts.
     await user.click(within(filterGroup).getByRole('button', { name: 'Kaldı' }));
+    const failedResults = await screen.findByTestId('test-results');
     await user.click(
-      within(screen.getByRole('list', { name: 'Test sonuçları' })).getAllByRole('button')[0]!,
+      within(within(failedResults).getAllByRole('listitem')[0]!).getByRole('button'),
     );
     expect(await screen.findByRole('heading', { level: 1, name: 'Başarısız test ayrıntısı' })).toBeInTheDocument();
     expect(

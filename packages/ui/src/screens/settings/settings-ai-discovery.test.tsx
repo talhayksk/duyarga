@@ -25,7 +25,7 @@ async function openAi(mock?: MockTransport) {
   const m = mock ?? createMock();
   if (!mock) await seedReady(m);
   const rendered = renderApp(m, '/settings/ai');
-  await screen.findByRole('heading', { level: 1, name: 'AI anahtarı' });
+  await screen.findByRole('heading', { level: 2, name: 'AI anahtarı' });
   return { mock: m, ...rendered };
 }
 
@@ -35,7 +35,7 @@ describe('#33 E-07 "Sistemde bulunanlar" discovery', () => {
     await seedReady(mock);
     const release = mock.hold('ai.discover');
     renderApp(mock, '/settings/ai');
-    await screen.findByRole('heading', { level: 1, name: 'AI anahtarı' });
+    await screen.findByRole('heading', { level: 2, name: 'AI anahtarı' });
 
     const region = screen.getByRole('region', { name: AI_DISCOVER_HEADING });
     expect(region).toHaveAttribute('aria-busy', 'true');

@@ -61,7 +61,7 @@ describe('E-08 KB requests match the shared cross-layer fixture (#05)', () => {
     const user = userEvent.setup();
     render(<App transport={recording} />);
 
-    await screen.findByRole('heading', { level: 1, name: 'Bilgi tabanı ve kural paketleri' });
+    await screen.findByRole('heading', { level: 2, name: 'Bilgi tabanı ve kural paketleri' });
 
     // Auto-update toggle off -> on (settings.set with a boolean value).
     await user.click(screen.getByLabelText('Otomatik güncelleme'));

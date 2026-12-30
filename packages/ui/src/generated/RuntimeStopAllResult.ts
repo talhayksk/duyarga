@@ -8,4 +8,8 @@ stopped_active_run_ids: Array<string>,
 /**
  * Test runs that were cancelled by this call (#13/#15).
  */
-cancelled_test_run_ids: Array<string>, };
+cancelled_test_run_ids: Array<string>, 
+/**
+ * True when module D was enabled and the D stop flow ran (D6).
+ */
+d_stopped: boolean, };

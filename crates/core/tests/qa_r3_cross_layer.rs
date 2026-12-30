@@ -138,7 +138,7 @@ fn core_accepts_every_round3_fe_request_shape_and_runs_the_whole_flow() {
             "bootstrap" => {
                 assert_eq!(result["consent_required"], false);
                 assert_eq!(result["privacy_consent"]["granted"], true);
-                assert_eq!(result["app"]["db_schema"], 12, "schema v12 (migration 0012)");
+                assert_eq!(result["app"]["db_schema"], 14, "schema v14 (migration 0014)");
                 assert_eq!(result["active_workspace"]["kind"], "dotnet");
             }
             "settings-get" => {

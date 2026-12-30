@@ -19,7 +19,9 @@ import {
   TEST_GEN_E2E_ADD_FLOW,
   TEST_GEN_E2E_EMPTY_FLOWS_ERROR,
   TEST_GEN_E2E_FLOW_DESC_ERROR,
+  TEST_GEN_E2E_FLOW_DESC_LABEL,
   TEST_GEN_E2E_FLOW_NAME_ERROR,
+  TEST_GEN_E2E_FLOW_NAME_LABEL,
   TEST_GEN_E2E_TITLE,
   TEST_GEN_E2E_URL_INVALID_ERROR,
   TEST_GEN_E2E_URL_REQUIRED_ERROR,
@@ -66,10 +68,24 @@ async function openE2eForm(user: User): Promise<HTMLElement> {
   return screen.findByRole('dialog', { name: TEST_GEN_E2E_TITLE });
 }
 
-/** Long free-text values are set with a change event (keeps the jsdom suite fast). */
+/**
+ * Long free-text values are set with a change event (keeps the jsdom suite fast).
+ * #38 UX-22: each flow is a fieldset with legend "<N>. akış"; the field labels
+ * are not repeated per row, so index selects the Nth fieldset's input.
+ */
+function flowField(
+  dialog: HTMLElement,
+  label: string,
+  index: number,
+): HTMLElement {
+  return within(dialog).getAllByLabelText(label)[index - 1]!;
+}
+
 function fillFlow(dialog: HTMLElement, index: number, name: string, description: string): void {
-  fireEvent.change(within(dialog).getByLabelText(`Akış adı ${index}`), { target: { value: name } });
-  fireEvent.change(within(dialog).getByLabelText(`Adımların serbest metni ${index}`), {
+  fireEvent.change(flowField(dialog, TEST_GEN_E2E_FLOW_NAME_LABEL, index), {
+    target: { value: name },
+  });
+  fireEvent.change(flowField(dialog, TEST_GEN_E2E_FLOW_DESC_LABEL, index), {
     target: { value: description },
   });
 }
@@ -165,8 +181,8 @@ describe('#17 E-31 Angular e2e form validation', () => {
     await user.type(urlInput, BASE_URL);
 
     // Touched flow with only a name → description error; name required when only description.
-    const name1 = within(dialog).getByLabelText('Akış adı 1');
-    const desc1 = within(dialog).getByLabelText('Adımların serbest metni 1');
+    const name1 = flowField(dialog, TEST_GEN_E2E_FLOW_NAME_LABEL, 1);
+    const desc1 = flowField(dialog, TEST_GEN_E2E_FLOW_DESC_LABEL, 1);
     await user.type(name1, FLOW_1);
     await submitForm(user);
     expect(within(dialog).getByText(TEST_GEN_E2E_FLOW_DESC_ERROR)).toBeInTheDocument();
@@ -188,15 +204,16 @@ describe('#17 E-31 Angular e2e form validation', () => {
     // Add a second row and remove it again; the first row keeps its values.
     await user.type(name1, FLOW_1);
     await user.click(within(dialog).getByRole('button', { name: TEST_GEN_E2E_ADD_FLOW }));
-    expect(within(dialog).getByLabelText('Akış adı 2')).toBeInTheDocument();
-    await user.type(within(dialog).getByLabelText('Akış adı 2'), 'Silinecek akış');
+    const flowName = TEST_GEN_E2E_FLOW_NAME_LABEL;
+    expect(within(dialog).getAllByLabelText(flowName)).toHaveLength(2);
+    await user.type(flowField(dialog, flowName, 2), 'Silinecek akış');
     await user.click(within(dialog).getByRole('button', { name: 'Akışı kaldır 2' }));
-    expect(within(dialog).queryByLabelText('Akış adı 2')).not.toBeInTheDocument();
-    expect(within(dialog).getByLabelText('Akış adı 1')).toHaveValue(FLOW_1);
+    expect(within(dialog).getAllByLabelText(flowName)).toHaveLength(1);
+    expect(flowField(dialog, flowName, 1)).toHaveValue(FLOW_1);
 
     // Removing the last row → empty flow error again.
     await user.click(within(dialog).getByRole('button', { name: 'Akışı kaldır 1' }));
-    expect(within(dialog).queryByLabelText('Akış adı 1')).not.toBeInTheDocument();
+    expect(within(dialog).queryAllByLabelText(TEST_GEN_E2E_FLOW_NAME_LABEL)).toHaveLength(0);
     await submitForm(user);
     expect(within(dialog).getByTestId('test-gen-e2e-form-errors')).toHaveTextContent(
       TEST_GEN_E2E_EMPTY_FLOWS_ERROR,
@@ -290,8 +307,8 @@ describe('#17 E-31 → E-13 context approval → E-32 (Angular e2e)', () => {
     mock.advanceTestRunAll();
     const summary = await screen.findByTestId('test-summary');
     expect(summary).toHaveTextContent('Geçti 1 · Kaldı 1 · Atlandı 0');
-    const list = await screen.findByRole('list', { name: 'Test sonuçları' });
-    const rows = within(list).getAllByRole('listitem');
+    const results = await screen.findByTestId('test-results');
+    const rows = within(results).getAllByRole('listitem');
     expect(rows).toHaveLength(2);
     // Failed first, generated tag on the rows.
     expect(rows[0]).toHaveTextContent(FLOW_2);

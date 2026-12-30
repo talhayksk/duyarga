@@ -344,6 +344,7 @@ describe('mock active-test ring (#11/#12)', () => {
       cancelled_scan_ids: [],
       stopped_active_run_ids: [runId],
       cancelled_test_run_ids: [],
+      d_stopped: false,
     });
     const got = await call(mock, 'run.get', { run_id: runId });
     if ('error' in got) throw new Error(got.error.code);
@@ -479,7 +480,7 @@ describe('mock active-test ring (#11/#12)', () => {
 
     const preview = await call(mock, 'reports.preview', { session_id: sessionId });
     if ('error' in preview) throw new Error(preview.error.code);
-    const content = (preview.result as { content: { sections: Array<{ key: string; title: string; items: Array<{ title: string; fields: Array<{ label: string; value: string }> }> }>; summary: { included_sections: string[]; omitted_sections: string[] } } }).content;
+    const content = (preview.result as { content: { sections: Array<{ key: string; title: string; tables: Array<{ title: string }>; groups: Array<{ key: string; title: string; count: number; highest_severity?: string; severity_counts: Record<string, number>; status_counts?: Record<string, number>; items: Array<{ title: string; fields: Array<{ label: string; value: string }> }>; tables: unknown[] }>; items: Array<{ title: string; fields: Array<{ label: string; value: string }> }> }>; summary: { included_sections: string[]; omitted_sections: string[] } } }).content;
     const active = content.sections.find((section) => section.key === 'active_test');
     expect(active?.title).toBe('Aktif test');
     expect(content.summary.included_sections).toContain('active_test');
@@ -499,7 +500,25 @@ describe('mock active-test ring (#11/#12)', () => {
     expect(runItem.fields[1]!.value).toContain(TARGET);
     expect(runItem.fields[3]!.value).toBe('1/200');
     expect(runItem.fields[4]!.value).toBe('Tamamlandı');
-    const evidenceItem = active!.items[1]!;
+    // #34/S0: the run record stays section-level; evidence items live in control-class groups.
+    expect(active!.tables[0]!.title).toBe('Aktif test çalıştırmaları');
+    expect(active!.groups).toHaveLength(1);
+    const group = active!.groups[0]!;
+    expect(group.key).toBe('active-security-headers-config');
+    expect(group.title).toBe('Güvenlik başlıkları ve yapılandırma');
+    expect(group.count).toBe(1);
+    expect(group.highest_severity).toBe('medium');
+    expect(group.severity_counts).toEqual({
+      critical: 0,
+      high: 0,
+      medium: 1,
+      low: 0,
+      info: 0,
+      unknown: 0,
+    });
+    expect(group.status_counts).toMatchObject({ open: 1 });
+    expect(group.tables).toEqual([]);
+    const evidenceItem = group.items[0]!;
     expect(evidenceItem.title).toContain('Kanıt:');
     const evLabels = evidenceItem.fields.map((f) => f.label);
     expect(evLabels).toEqual(

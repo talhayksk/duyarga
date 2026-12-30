@@ -75,7 +75,7 @@ describe('round 5 request shapes match the cross-layer fixture (#33)', () => {
     const user = userEvent.setup();
     render(<App transport={recording} />);
 
-    await screen.findByRole('heading', { level: 1, name: 'AI anahtarı' });
+    await screen.findByRole('heading', { level: 2, name: 'AI anahtarı' });
     const region = await screen.findByRole('region', { name: 'Sistemde bulunanlar' });
     // Discovery auto-runs on open: opencode + claude CLI rows and the Ollama local row.
     await within(region).findByRole('list', { name: AI_DISCOVER_GROUP_CLI });
@@ -111,9 +111,9 @@ describe('round 5 request shapes match the cross-layer fixture (#33)', () => {
 
     // (c) Back to Ayarlar → AI: switch to Ollama (confirm) → ai.connectLocal.
     await user.click(screen.getByRole('link', { name: 'Ayarlar' }));
-    await screen.findByRole('heading', { level: 1, name: 'Gizlilik' });
+    await screen.findByRole('heading', { level: 2, name: 'Gizlilik' });
     await user.click(screen.getByRole('link', { name: 'AI' }));
-    await screen.findByRole('heading', { level: 1, name: 'AI anahtarı' });
+    await screen.findByRole('heading', { level: 2, name: 'AI anahtarı' });
     const region2 = await screen.findByRole('region', { name: 'Sistemde bulunanlar' });
     await user.click(
       await within(region2).findByRole('button', { name: 'Bağlan: Ollama (llama3.2)' }),

@@ -1,0 +1,30 @@
+[package]
+name = "duyarga-d-client"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+duyarga-contract = { path = "../contract" }
+# store: the app_ipc listener writes validated extension submissions into
+# `d_extension_events` / upserts `d_extension_installations` through the store
+# repositories (SQL stays in crates/store).
+duyarga-store = { path = "../store" }
+# nm-host library: the shared `page_submit` validation and spool helpers
+# (single implementation for host and listener).
+duyarga-nm-host = { path = "../nm-host" }
+serde = { workspace = true }
+serde_json = { workspace = true }
+uuid = { workspace = true }
+chrono = { workspace = true }
+# S3-02: named-pipe server image verification lives in the allowlisted unsafe
+# file `d_agent/src/ipc/transport_windows.rs`; the token/fs guards are shared.
+duyarga-d-agent = { path = "../d_agent" }
+# S3-01: elevated uninstall script is passed as -EncodedCommand (UTF-16LE).
+base64 = { workspace = true }
+
+[target.'cfg(windows)'.dependencies]
+# Named pipe server for the core-side app_ipc listener (safe API, no unsafe in
+# this crate); `winreg` writes the NativeMessagingHosts HKCU keys.
+tokio = { version = "1", features = ["io-util", "net", "rt"] }
+winreg = "0.56"

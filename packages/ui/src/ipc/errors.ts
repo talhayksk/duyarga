@@ -224,6 +224,30 @@ const MESSAGES: Record<string, string> = {
   AUTO_PLAN_NOT_FOUND: 'Plan bulunamadı; yeniden plan hazırlayın.',
   AUTO_PLAN_INVALID_STATE:
     'Plan bu adımda bu işlemi kabul etmiyor; ekranı yenileyip yeniden deneyin.',
+  /* --- D module (S0/§13.2; mirrors screens/d/dApi.ts to keep one shared fallback) --- */
+  UNSUPPORTED_KERNEL:
+    "Bu sistemde çekirdek düzeyi izleme desteklenmiyor (Linux'ta çekirdek 5.8 veya üzeri ve BTF gerekir). D izleme bu cihazda etkinleştirilemez.",
+  D_NOT_ACTIVATED: 'İzleme etkin değil. Önce D modülünü etkinleştirin.',
+  D_ALREADY_ENABLED: 'İzleme zaten etkin. Önce durdurun.',
+  D_INSTALL_FAILED:
+    'Etkinleştirme tamamlanamadı: servis kurulamadı veya başlatılamadı. Yeniden deneyin.',
+  D_ELEVATION_DENIED: 'Yönetici izni vermediniz; servis kurulmadı, izleme kapalı.',
+  D_PERMISSION_REQUIRED:
+    'Gerekli izin verilmedi (Sistem Uzantısı); servis kurulmadı, izleme kapalı.',
+  D_SERVICE_UNAVAILABLE:
+    'İzleme servisi yanıt vermiyor. Yeniden deneyin; sorun sürerse uygulamayı yönetici olarak yeniden başlatın.',
+  D_EXTENSION_NOT_AVAILABLE:
+    'Eklenti kurulu görünmüyor veya tarayıcıyla bağlantı kurulamadı. Tarayıcıda eklentinin kurulu olduğundan emin olup yeniden denetleyin.',
+  D_STOP_NOT_PENDING: 'Kayıt kararı artık gerekli değil (seçim zaten uygulanmış olabilir).',
+  /* --- Packaging P0: application update (#32, §13.6) --- */
+  APP_UPDATE_NETWORK:
+    'Güncelleme indirilemedi (bağlantı kesildi). Mevcut sürüm çalışmaya devam ediyor.',
+  APP_UPDATE_SIGNATURE:
+    'Güncelleme paketi doğrulanamadı (imza); kabul edilmedi. Mevcut sürüm çalışmaya devam ediyor.',
+  APP_UPDATE_NOT_AVAILABLE:
+    'Güncelleme artık kullanılamıyor (yeni sürüm bilgisi güncel değil veya onay süresi doldu). Yeniden denetleyin.',
+  APP_UPDATE_FAILED:
+    'Güncelleme kurulamadı. Mevcut sürüm çalışmaya devam ediyor.',
 };
 
 const FALLBACK = 'Beklenmeyen bir hata oluştu. Yeniden deneyin.';

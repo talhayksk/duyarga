@@ -17,7 +17,8 @@ describe('shell navigation (#35)', () => {
     await seedReady(mock);
     renderApp(mock, route);
 
-    expect(await screen.findByRole('heading', { level: 1, name: heading })).toBeInTheDocument();
+    // #38 UX-15: settings screens are h2 under the "Ayarlar" h1.
+    expect(await screen.findByRole('heading', { level: 2, name: heading })).toBeInTheDocument();
     const nav = screen.getByRole('navigation', { name: 'Ana gezinme' });
     const current = within(nav)
       .getAllByRole('link')
@@ -52,7 +53,7 @@ describe('shell navigation (#35)', () => {
     const items = within(nav).getAllByRole('listitem');
     expect(items).toHaveLength(7);
 
-    for (const name of ['Panel', 'Güvenlik', 'Testler', 'Git/CI', 'Kanıt raporu', 'Ayarlar']) {
+    for (const name of ['Panel', 'Güvenlik', 'Testler', 'Git/CI', 'İzleme', 'Kanıt raporu', 'Ayarlar']) {
       const link = within(nav).getByRole('link', { name });
       const icon = link.querySelector('svg');
       expect(icon, name).not.toBeNull();
@@ -60,10 +61,9 @@ describe('shell navigation (#35)', () => {
       expect(icon?.getAttribute('viewBox')).toBe('0 0 20 20');
     }
 
-    // Disabled item keeps its icon + sr-only label + "yakında".
-    const disabled = within(nav).getByText('İzleme').closest('[aria-disabled="true"]');
-    expect(disabled?.querySelector('svg')).not.toBeNull();
-    expect(disabled).toHaveAttribute('aria-label', 'İzleme');
+    // S5b: "İzleme" is enabled — no disabled placeholder remains in the nav.
+    expect(nav.querySelector('[aria-disabled="true"]')).toBeNull();
+    expect(within(nav).queryByText('yakında')).not.toBeInTheDocument();
 
     // Sidebar brand: BrandMark (decorative symbol + real "duyarga" text), no lockup <img alt="Duyarga">.
     const sidebar = screen.getByRole('complementary');
@@ -172,5 +172,28 @@ describe('narrow-window navigation drawer (#35, UX-05)', () => {
     await user.click(within(dialog).getByRole('link', { name: 'Güvenlik' }));
     expect(screen.queryByRole('dialog', { name: 'Ana menü' })).not.toBeInTheDocument();
     expect(await screen.findByRole('heading', { level: 1, name: 'Güvenlik' })).toBeInTheDocument();
+  });
+
+  it('OBS-12-01: clicking the active link of the same route closes the drawer and returns focus to the menu button', async () => {
+    const mock = createMock();
+    await seedReady(mock);
+    const { user } = renderApp(mock, '/');
+    await screen.findByRole('heading', { level: 1, name: 'Panel' });
+
+    const opener = screen.getByRole('button', { name: 'Menüyü aç' });
+    await user.click(opener);
+    const dialog = screen.getByRole('dialog', { name: 'Ana menü' });
+    const activeLink = within(dialog).getByRole('link', { name: 'Panel' });
+    expect(activeLink).toHaveAttribute('aria-current', 'page');
+    expect(document.body.style.overflow).toBe('hidden');
+
+    await user.click(activeLink);
+    await waitFor(() =>
+      expect(screen.queryByRole('dialog', { name: 'Ana menü' })).not.toBeInTheDocument(),
+    );
+    expect(opener).toHaveAttribute('aria-expanded', 'false');
+    expect(opener).toHaveFocus();
+    expect(document.body.style.overflow).not.toBe('hidden');
+    expect(screen.queryByTestId('nav-scrim')).not.toBeInTheDocument();
   });
 });

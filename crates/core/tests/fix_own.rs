@@ -722,10 +722,11 @@ fn user_diff_instruction_is_stored_in_fix_payload_history_and_report() {
         .as_array()
         .unwrap()
         .iter()
-        .find(|r| r[4] == trimmed)
+        .find(|r| r[5] == trimmed)
         .unwrap_or_else(|| panic!("decision table row with the instruction: {decisions:?}"));
-    assert_eq!(row[3], "Kendi önerimi uygula");
-    assert_eq!(row[5], "doğrulandı");
+    assert_eq!(row[4], "Kendi önerimi uygula");
+    assert!(row[3].as_str().unwrap().contains("CWE-502"));
+    assert_eq!(row[6], "doğrulandı");
     let ac = sections
         .iter()
         .find(|s| s["key"] == "approvals_changes")

@@ -1,0 +1,352 @@
+{
+  "_doc": "Parity fixture for finding-family grouping (architecture 14.1). Shared by BE crates/report/src/families.rs and FE packages/ui/src/domain/findingFamilies.ts. 'cases': input {origin, rule_id, cwe_id, cwe_title, location} -> expected {key, title}; origin is code|secret|dependency|active; location is the Finding Location JSON (file|package|active) or null; for origin=active the check class is derived from the DUY-ACT-<nnn> rule_id (001-009 security_headers_config, 010-012 tls_basics, 020 auth_required_probe, 021 input_reflection_probe). 'summaries': group (ReportGroup fields, items/tables empty) -> exact summary line from group_summary/formatGroupSummary.",
+  "cases": [
+    {
+      "name": "dependency NuGet package",
+      "input": {
+        "origin": "dependency",
+        "rule_id": "DUY-DEP-0001",
+        "cwe_id": "CWE-502",
+        "cwe_title": "Deserialization of Untrusted Data",
+        "location": { "package": "Newtonsoft.Json", "ecosystem": "NuGet", "version": "12.0.3" }
+      },
+      "expected": { "key": "dep-nuget-newtonsoft-json-12-0-3", "title": "Bağımlılık açığı — Newtonsoft.Json 12.0.3 (NuGet)" }
+    },
+    {
+      "name": "dependency npm package",
+      "input": {
+        "origin": "dependency",
+        "rule_id": null,
+        "cwe_id": null,
+        "cwe_title": null,
+        "location": { "package": "lodash", "ecosystem": "npm", "version": "4.17.15" }
+      },
+      "expected": { "key": "dep-npm-lodash-4-17-15", "title": "Bağımlılık açığı — lodash 4.17.15 (npm)" }
+    },
+    {
+      "name": "active security headers",
+      "input": {
+        "origin": "active",
+        "rule_id": "DUY-ACT-003",
+        "cwe_id": "CWE-693",
+        "cwe_title": "Protection Mechanism Failure",
+        "location": { "url": "https://app.example.com/", "host": "app.example.com" }
+      },
+      "expected": { "key": "active-security-headers-config", "title": "Güvenlik başlıkları ve yapılandırma" }
+    },
+    {
+      "name": "active tls basics",
+      "input": {
+        "origin": "active",
+        "rule_id": "DUY-ACT-010",
+        "cwe_id": "CWE-295",
+        "cwe_title": "Improper Certificate Validation",
+        "location": { "url": "https://app.example.com/", "host": "app.example.com" }
+      },
+      "expected": { "key": "active-tls-basics", "title": "TLS temelleri" }
+    },
+    {
+      "name": "active auth required probe",
+      "input": {
+        "origin": "active",
+        "rule_id": "DUY-ACT-020",
+        "cwe_id": "CWE-306",
+        "cwe_title": "Missing Authentication for Critical Function",
+        "location": { "url": "https://app.example.com/admin", "host": "app.example.com" }
+      },
+      "expected": { "key": "active-auth-required-probe", "title": "Giriş doğrulama (korumalı yollar)" }
+    },
+    {
+      "name": "active input reflection probe",
+      "input": {
+        "origin": "active",
+        "rule_id": "DUY-ACT-021",
+        "cwe_id": "CWE-79",
+        "cwe_title": "Cross-site Scripting",
+        "location": { "url": "https://app.example.com/search?q=duyarga", "host": "app.example.com" }
+      },
+      "expected": { "key": "active-input-reflection-probe", "title": "Girdi yansıması (GET parametresi)" }
+    },
+    {
+      "name": "secret origin without CWE",
+      "input": {
+        "origin": "secret",
+        "rule_id": "DUY-SEC-AWSKEY",
+        "cwe_id": null,
+        "cwe_title": null,
+        "location": { "file": "src/Siparis.Api/appsettings.json", "start_line": 4, "end_line": 4 }
+      },
+      "expected": { "key": "cwe-798", "title": "Gömülü sırlar (CWE-798)" }
+    },
+    {
+      "name": "code finding with CWE-798",
+      "input": {
+        "origin": "code",
+        "rule_id": "DUY-NET-050",
+        "cwe_id": "CWE-798",
+        "cwe_title": "Use of Hard-coded Credentials",
+        "location": { "file": "src/Siparis.Api/Services/Auth.cs", "start_line": 12, "end_line": 12 }
+      },
+      "expected": { "key": "cwe-798", "title": "Gömülü sırlar (CWE-798)" }
+    },
+    {
+      "name": "known CWE-79 XSS",
+      "input": {
+        "origin": "code",
+        "rule_id": "DUY-NG-001",
+        "cwe_id": "CWE-79",
+        "cwe_title": "Improper Neutralization of Input During Web Page Generation",
+        "location": { "file": "src/app/profile.component.ts", "start_line": 10, "end_line": 10 }
+      },
+      "expected": { "key": "cwe-79", "title": "XSS (CWE-79)" }
+    },
+    {
+      "name": "known CWE-89 SQL injection",
+      "input": {
+        "origin": "code",
+        "rule_id": "DUY-NET-010",
+        "cwe_id": "CWE-89",
+        "cwe_title": "SQL Injection",
+        "location": { "file": "src/Siparis.Api/Repositories/OrderRepository.cs", "start_line": 33, "end_line": 33 }
+      },
+      "expected": { "key": "cwe-89", "title": "SQL enjeksiyonu (CWE-89)" }
+    },
+    {
+      "name": "known CWE-502 unsafe deserialization",
+      "input": {
+        "origin": "code",
+        "rule_id": "DUY-NET-001",
+        "cwe_id": "CWE-502",
+        "cwe_title": "Deserialization of Untrusted Data",
+        "location": { "file": "src/Siparis.Api/Services/OrderImportService.cs", "start_line": 48, "end_line": 48 }
+      },
+      "expected": { "key": "cwe-502", "title": "Güvenli olmayan deserialization (CWE-502)" }
+    },
+    {
+      "name": "known CWE-918 SSRF",
+      "input": {
+        "origin": "code",
+        "rule_id": "DUY-NG-003",
+        "cwe_id": "CWE-918",
+        "cwe_title": "Server-Side Request Forgery",
+        "location": { "file": "src/app/profile.component.ts", "start_line": 22, "end_line": 22 }
+      },
+      "expected": { "key": "cwe-918", "title": "SSRF (CWE-918)" }
+    },
+    {
+      "name": "known CWE-95 dynamic code execution",
+      "input": {
+        "origin": "code",
+        "rule_id": "DUY-NG-004",
+        "cwe_id": "CWE-95",
+        "cwe_title": "Improper Neutralization of Directives in Dynamically Evaluated Code",
+        "location": { "file": "src/app/dynamic.component.ts", "start_line": 8, "end_line": 8 }
+      },
+      "expected": { "key": "cwe-95", "title": "Dinamik kod çalıştırma (CWE-95)" }
+    },
+    {
+      "name": "known CWE-922 sensitive data storage",
+      "input": {
+        "origin": "code",
+        "rule_id": "DUY-NG-005",
+        "cwe_id": "CWE-922",
+        "cwe_title": "Insecure Storage of Sensitive Information",
+        "location": { "file": "src/app/storage.component.ts", "start_line": 14, "end_line": 14 }
+      },
+      "expected": { "key": "cwe-922", "title": "Hassas veri saklama (CWE-922)" }
+    },
+    {
+      "name": "known CWE-321 hard-coded key",
+      "input": {
+        "origin": "code",
+        "rule_id": "DUY-NET-006",
+        "cwe_id": "CWE-321",
+        "cwe_title": "Use of Hard-coded Cryptographic Key",
+        "location": { "file": "src/Siparis.Api/Services/TokenService.cs", "start_line": 15, "end_line": 15 }
+      },
+      "expected": { "key": "cwe-321", "title": "Sabit kodlanmış kriptografik anahtar (CWE-321)" }
+    },
+    {
+      "name": "known CWE-352 CSRF",
+      "input": {
+        "origin": "code",
+        "rule_id": "DUY-NET-007",
+        "cwe_id": "CWE-352",
+        "cwe_title": "Cross-Site Request Forgery",
+        "location": { "file": "src/Siparis.Api/Controllers/HomeController.cs", "start_line": 18, "end_line": 18 }
+      },
+      "expected": { "key": "cwe-352", "title": "CSRF (CWE-352)" }
+    },
+    {
+      "name": "known CWE-915 overposting",
+      "input": {
+        "origin": "code",
+        "rule_id": "DUY-NET-008",
+        "cwe_id": "CWE-915",
+        "cwe_title": "Improperly Controlled Modification of Dynamically-Determined Object Attributes",
+        "location": { "file": "src/Siparis.Api/Controllers/OrdersController.cs", "start_line": 40, "end_line": 40 }
+      },
+      "expected": { "key": "cwe-915", "title": "Aşırı bağlama (overposting) (CWE-915)" }
+    },
+    {
+      "name": "known CWE-1321 prototype pollution",
+      "input": {
+        "origin": "code",
+        "rule_id": "DUY-NG-002",
+        "cwe_id": "CWE-1321",
+        "cwe_title": "Improperly Controlled Modification of Object Prototype Attributes",
+        "location": { "file": "src/app/merge.component.ts", "start_line": 19, "end_line": 19 }
+      },
+      "expected": { "key": "cwe-1321", "title": "Prototype pollution (CWE-1321)" }
+    },
+    {
+      "name": "unknown CWE with title",
+      "input": {
+        "origin": "code",
+        "rule_id": "DUY-NET-090",
+        "cwe_id": "CWE-611",
+        "cwe_title": "XML dış varlık enjeksiyonu (XXE)",
+        "location": { "file": "src/Siparis.Api/Services/XmlService.cs", "start_line": 9, "end_line": 9 }
+      },
+      "expected": { "key": "cwe-611", "title": "XML dış varlık enjeksiyonu (XXE) (CWE-611)" }
+    },
+    {
+      "name": "rule only (no CWE)",
+      "input": {
+        "origin": "code",
+        "rule_id": "DUY-NET-003",
+        "cwe_id": null,
+        "cwe_title": null,
+        "location": { "file": "src/Siparis.Api/Controllers/HomeController.cs", "start_line": 12, "end_line": 12 }
+      },
+      "expected": { "key": "rule-duy-net-003", "title": "DUY-NET-003" }
+    },
+    {
+      "name": "unknown CWE without title falls back to rule",
+      "input": {
+        "origin": "code",
+        "rule_id": "DUY-NET-004",
+        "cwe_id": "CWE-693",
+        "cwe_title": null,
+        "location": { "file": "src/Siparis.Api/Program.cs", "start_line": 5, "end_line": 5 }
+      },
+      "expected": { "key": "rule-duy-net-004", "title": "DUY-NET-004" }
+    },
+    {
+      "name": "code finding with nothing",
+      "input": {
+        "origin": "code",
+        "rule_id": null,
+        "cwe_id": null,
+        "cwe_title": null,
+        "location": { "file": "src/Program.cs", "start_line": 1, "end_line": 1 }
+      },
+      "expected": { "key": "origin-code", "title": "Diğer kod bulguları" }
+    },
+    {
+      "name": "dependency without package location",
+      "input": {
+        "origin": "dependency",
+        "rule_id": null,
+        "cwe_id": null,
+        "cwe_title": null,
+        "location": null
+      },
+      "expected": { "key": "origin-dependency", "title": "Diğer bulgular" }
+    }
+  ],
+  "summaries": [
+    {
+      "name": "highest high, some severities, two statuses",
+      "group": {
+        "key": "cwe-79",
+        "title": "XSS (CWE-79)",
+        "count": 3,
+        "highest_severity": "high",
+        "severity_counts": { "critical": 0, "high": 2, "medium": 1, "low": 0, "info": 0, "unknown": 0 },
+        "status_counts": {
+          "open": 2,
+          "untouched_user_decision": 0,
+          "risk_accepted": 0,
+          "fixed_unverified": 0,
+          "verified": 1
+        },
+        "items": [],
+        "tables": []
+      },
+      "summary": "En yüksek: Yüksek • Kritik 0 · Yüksek 2 · Orta 1 · Düşük 0 · Bilgi 0 · Bilinmiyor 0 • Durum: 2 açık, 1 doğrulandı"
+    },
+    {
+      "name": "no highest severity, zero counts, no statuses",
+      "group": {
+        "key": "origin-code",
+        "title": "Diğer kod bulguları",
+        "count": 1,
+        "severity_counts": { "critical": 0, "high": 0, "medium": 0, "low": 0, "info": 0, "unknown": 0 },
+        "items": [],
+        "tables": []
+      },
+      "summary": "Kritik 0 · Yüksek 0 · Orta 0 · Düşük 0 · Bilgi 0 · Bilinmiyor 0"
+    },
+    {
+      "name": "all five statuses",
+      "group": {
+        "key": "cwe-502",
+        "title": "Güvenli olmayan deserialization (CWE-502)",
+        "count": 5,
+        "highest_severity": "critical",
+        "severity_counts": { "critical": 5, "high": 0, "medium": 0, "low": 0, "info": 0, "unknown": 0 },
+        "status_counts": {
+          "open": 1,
+          "untouched_user_decision": 1,
+          "risk_accepted": 1,
+          "fixed_unverified": 1,
+          "verified": 1
+        },
+        "items": [],
+        "tables": []
+      },
+      "summary": "En yüksek: Kritik • Kritik 5 · Yüksek 0 · Orta 0 · Düşük 0 · Bilgi 0 · Bilinmiyor 0 • Durum: 1 açık, 1 dokunulmadı (kullanıcı kararı), 1 risk kabul edildi, 1 düzeltildi (doğrulanmadı), 1 doğrulandı"
+    },
+    {
+      "name": "low highest, risk accepted and untouched only",
+      "group": {
+        "key": "cwe-321",
+        "title": "Sabit kodlanmış kriptografik anahtar (CWE-321)",
+        "count": 4,
+        "highest_severity": "low",
+        "severity_counts": { "critical": 0, "high": 0, "medium": 0, "low": 3, "info": 1, "unknown": 0 },
+        "status_counts": {
+          "open": 0,
+          "untouched_user_decision": 1,
+          "risk_accepted": 3,
+          "fixed_unverified": 0,
+          "verified": 0
+        },
+        "items": [],
+        "tables": []
+      },
+      "summary": "En yüksek: Düşük • Kritik 0 · Yüksek 0 · Orta 0 · Düşük 3 · Bilgi 1 · Bilinmiyor 0 • Durum: 1 dokunulmadı (kullanıcı kararı), 3 risk kabul edildi"
+    },
+    {
+      "name": "unknown highest severity",
+      "group": {
+        "key": "rule-duy-net-099",
+        "title": "DUY-NET-099",
+        "count": 2,
+        "highest_severity": "unknown",
+        "severity_counts": { "critical": 0, "high": 0, "medium": 0, "low": 0, "info": 0, "unknown": 2 },
+        "status_counts": {
+          "open": 2,
+          "untouched_user_decision": 0,
+          "risk_accepted": 0,
+          "fixed_unverified": 0,
+          "verified": 0
+        },
+        "items": [],
+        "tables": []
+      },
+      "summary": "En yüksek: Bilinmiyor • Kritik 0 · Yüksek 0 · Orta 0 · Düşük 0 · Bilgi 0 · Bilinmiyor 2 • Durum: 2 açık"
+    }
+  ]
+}

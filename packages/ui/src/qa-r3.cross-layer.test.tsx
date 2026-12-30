@@ -98,7 +98,7 @@ describe('round 3 QA cross-layer fixture (#06/#07/#08)', () => {
     render(<App transport={recording} />);
 
     // E-07: connect a (dummy, non-secret) key.
-    await screen.findByRole('heading', { level: 1, name: 'AI anahtarı' });
+    await screen.findByRole('heading', { level: 2, name: 'AI anahtarı' });
     await waitFor(() => expect(screen.getByLabelText('Sağlayıcı')).toHaveValue('openai'));
     await user.type(screen.getByLabelText('API anahtarı'), QA_KEY);
     await user.click(screen.getByRole('button', { name: 'Bağlan ve doğrula' }));
@@ -163,7 +163,7 @@ describe('round 3 QA cross-layer fixture (#06/#07/#08)', () => {
 
     // (d) E-07 disconnect.
     await user.click(screen.getByRole('link', { name: 'Ayarlar' }));
-    await screen.findByRole('heading', { level: 1, name: 'Gizlilik' });
+    await screen.findByRole('heading', { level: 2, name: 'Gizlilik' });
     await user.click(screen.getByRole('link', { name: 'AI' }));
     await screen.findByTestId('ai-key-status');
     await user.click(screen.getByRole('button', { name: 'Bağlantıyı kes' }));

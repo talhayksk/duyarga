@@ -64,8 +64,18 @@ export function FindingCard({
 
   return (
     <article className={styles.findingCard} aria-labelledby={titleId}>
-      {decision ? (
-        <div>
+      <div className={styles.findingHeader} data-testid="finding-card-header">
+        <div className={styles.findingBadges}>
+          <SeverityBadge severity={finding.severity} />
+          <StatusBadge status={finding.status} />
+          {finding.origin === 'active' ? (
+            <span className={styles.originTag} data-testid="finding-origin-active">
+              {ORIGIN_LABELS.active}
+            </span>
+          ) : null}
+          {stillOpen ? <span className={styles.statusNote}>hâlâ açık</span> : null}
+        </div>
+        {decision ? (
           <label className={styles.cardSelect}>
             <input
               type="checkbox"
@@ -76,18 +86,7 @@ export function FindingCard({
             />
             <span aria-hidden="true">Seç</span>
           </label>
-        </div>
-      ) : null}
-
-      <div className={styles.findingBadges}>
-        <SeverityBadge severity={finding.severity} />
-        <StatusBadge status={finding.status} />
-        {finding.origin === 'active' ? (
-          <span className={styles.originTag} data-testid="finding-origin-active">
-            {ORIGIN_LABELS.active}
-          </span>
         ) : null}
-        {stillOpen ? <span className={styles.statusNote}>hâlâ açık</span> : null}
       </div>
 
       <h3 id={titleId} className={styles.findingTitle}>

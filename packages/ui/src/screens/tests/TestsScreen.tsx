@@ -67,26 +67,32 @@ import {
   TESTS_UNSUPPORTED_RUNNER,
   TEST_FRAMEWORKS,
   TEST_FRAMEWORK_TABS,
+  testGroupStartsCollapsed,
   filterTestResults,
   formatTestDuration,
   formatTestLocation,
+  groupFailedTestsByClass,
   isTestRunRunning,
   testE2eUnavailableReason,
   testFailureSummary,
   testFrameworkEmptyMessage,
   testHistoryOptionLabel,
   testOutcomeLabel,
+  testClassGroupHeading,
+  testPassedGroupLabel,
   testRunActionLabel,
   testRunDurationLabel,
   testRunElapsedMs,
   testRunStatusLabel,
   testRunViewToWire,
   testRunningLine,
+  testSkippedGroupLabel,
   testSummaryLine,
   type TestResultFilter,
   type TestResultView,
   type TestRunView,
 } from '../../domain/tests';
+import { FindingGroupSection } from '../security/FindingGroupSection';
 import {
   TEST_GEN_AI_INVITE,
   TEST_GEN_AI_LOCKED_NOTE,
@@ -274,12 +280,29 @@ export function TestsScreen({ shell }: { shell: ShellData }) {
   const [cancelError, setCancelError] = useState<string | null>(null);
   const [filter, setFilter] = useState<TestResultFilter>('all');
   const [nowMs, setNowMs] = useState(() => Date.now());
+  const [groupOpenOverride, setGroupOpenOverride] = useState<Record<string, boolean>>({});
 
   useEffect(() => {
     if (!trackedRunningView) return;
     const timer = setInterval(() => setNowMs(Date.now()), 1000);
     return () => clearInterval(timer);
   }, [trackedRunningView]);
+
+  useEffect(() => {
+    setGroupOpenOverride({});
+  }, [filter, effectiveRunId]);
+
+  function isGroupOpen(key: string, defaultOpen: boolean): boolean {
+    const override = groupOpenOverride[key];
+    return override === undefined ? defaultOpen : override;
+  }
+
+  function toggleGroupOpen(key: string, defaultOpen: boolean) {
+    setGroupOpenOverride((prev) => ({
+      ...prev,
+      [key]: !(prev[key] === undefined ? defaultOpen : prev[key]),
+    }));
+  }
 
   if (discoveryQuery.isPending) {
     return (
@@ -694,6 +717,48 @@ export function TestsScreen({ shell }: { shell: ShellData }) {
       run.status === 'cancelled' ||
       run.status === 'crashed';
     const filtered = filterTestResults(results, filter);
+    const failedGroups = groupFailedTestsByClass(results);
+    const passedResults = results.filter((result) => result.outcome === 'passed');
+    const skippedResults = results.filter((result) => result.outcome === 'skipped');
+
+    function renderResultRow(runId: string, result: TestResultView) {
+      const failureSummary =
+        result.outcome === 'failed' ? testFailureSummary(result.failureMessage) : null;
+      const location =
+        result.outcome === 'failed'
+          ? formatTestLocation(result.locationFile, result.locationLine)
+          : null;
+      return (
+        <li key={result.id} className={styles.testResultRow}>
+          <button
+            type="button"
+            className={styles.testResultButton}
+            onClick={() => openResult(runId, result.testKey)}
+          >
+            <span className={styles.testResultName}>{result.name}</span>
+            <span className={cx(styles.testStatus, outcomeClass(result.outcome))}>
+              {testOutcomeLabel(result.outcome)}
+            </span>
+            {result.isGenerated ? (
+              <span className={styles.testGeneratedTag} data-testid="test-generated-tag">
+                {TEST_WRITE_GENERATED_TAG}
+              </span>
+            ) : null}
+            <span className={styles.testDuration}>{formatTestDuration(result.durationMs)}</span>
+          </button>
+          {failureSummary ? <p className={styles.testResultMessage}>{failureSummary}</p> : null}
+          {location ? (
+            <p className={styles.testResultLocation}>
+              <code className={styles.inlineCode}>{location}</code>
+            </p>
+          ) : null}
+          {result.outcome === 'skipped' && result.skipReason ? (
+            <p className={styles.testResultMessage}>“{result.skipReason}”</p>
+          ) : null}
+        </li>
+      );
+    }
+
     return (
       <div className={styles.stack}>
         <section className={styles.card} aria-labelledby="tests-result-title">
@@ -728,66 +793,118 @@ export function TestsScreen({ shell }: { shell: ShellData }) {
                 <>
                   <div role="group" aria-label={TESTS_FILTER_LABEL} className={styles.testFilters}>
                     {(['all', 'failed', 'skipped'] as const).map((option) => (
-                      <Button
+                      <button
                         key={option}
-                        variant={filter === option ? 'primary' : 'secondary'}
-                        small
+                        type="button"
+                        className={cx(styles.chip, filter === option && styles.chipActive)}
                         aria-pressed={filter === option}
                         onClick={() => setFilter(option)}
                       >
                         {testResultFilterLabel(option)}
-                      </Button>
+                      </button>
                     ))}
                   </div>
                   {filtered.length === 0 ? (
                     <p className={styles.small}>{TESTS_FILTER_EMPTY}</p>
-                  ) : (
+                  ) : filter === 'skipped' ? (
                     <ul className={styles.testResultList} aria-label="Test sonuçları">
-                      {filtered.map((result) => {
-                        const failureSummary =
-                          result.outcome === 'failed' ? testFailureSummary(result.failureMessage) : null;
-                        const location =
-                          result.outcome === 'failed'
-                            ? formatTestLocation(result.locationFile, result.locationLine)
-                            : null;
+                      {filtered.map((result) => renderResultRow(run.id, result))}
+                    </ul>
+                  ) : (
+                    <div className={styles.groups} data-testid="test-results">
+                      {failedGroups.map((group) => {
+                        const open = isGroupOpen(group.key, true);
+                        const heading = testClassGroupHeading(group.title, group.count);
                         return (
-                          <li key={result.id} className={styles.testResultRow}>
-                            <button
-                              type="button"
-                              className={styles.testResultButton}
-                              onClick={() => openResult(run.id, result.testKey)}
-                            >
-                              <span className={styles.testResultName}>{result.name}</span>
-                              <span className={cx(styles.testStatus, outcomeClass(result.outcome))}>
-                                {testOutcomeLabel(result.outcome)}
-                              </span>
-                              {result.isGenerated ? (
-                                <span
-                                  className={styles.testGeneratedTag}
-                                  data-testid="test-generated-tag"
-                                >
-                                  {TEST_WRITE_GENERATED_TAG}
-                                </span>
-                              ) : null}
-                              <span className={styles.testDuration}>
-                                {formatTestDuration(result.durationMs)}
-                              </span>
-                            </button>
-                            {failureSummary ? (
-                              <p className={styles.testResultMessage}>{failureSummary}</p>
-                            ) : null}
-                            {location ? (
-                              <p className={styles.testResultLocation}>
-                                <code className={styles.inlineCode}>{location}</code>
-                              </p>
-                            ) : null}
-                            {result.outcome === 'skipped' && result.skipReason ? (
-                              <p className={styles.testResultMessage}>“{result.skipReason}”</p>
-                            ) : null}
-                          </li>
+                          <FindingGroupSection
+                            key={group.key}
+                            idPrefix="test-group"
+                            group={{
+                              key: group.key,
+                              title: group.title,
+                              count: group.count,
+                              highestSeverity: null,
+                            }}
+                            expanded={open}
+                            onToggle={() => toggleGroupOpen(group.key, true)}
+                            showDistribution={false}
+                            showStatusSummary={false}
+                            countLabel={`— ${group.count} kaldı`}
+                            accessibleName={`${heading}, ${open ? 'açık' : 'daraltılmış'}`}
+                          >
+                            <ul className={styles.testResultList} aria-label="Test sonuçları">
+                              {group.items.map((result) => renderResultRow(run.id, result))}
+                            </ul>
+                          </FindingGroupSection>
                         );
                       })}
-                    </ul>
+                      {filter === 'all' && passedResults.length > 0 ? (
+                        <FindingGroupSection
+                          idPrefix="test-group"
+                          group={{
+                            key: 'passed',
+                            title: 'Geçti',
+                            count: passedResults.length,
+                            highestSeverity: null,
+                          }}
+                          expanded={isGroupOpen(
+                            'passed',
+                            !testGroupStartsCollapsed(passedResults.length),
+                          )}
+                          onToggle={() =>
+                            toggleGroupOpen(
+                              'passed',
+                              !testGroupStartsCollapsed(passedResults.length),
+                            )
+                          }
+                          showDistribution={false}
+                          showStatusSummary={false}
+                          countLabel={testPassedGroupLabel(passedResults.length).replace('Geçti ', '')}
+                          accessibleName={`${testPassedGroupLabel(passedResults.length)}, ${
+                            isGroupOpen('passed', !testGroupStartsCollapsed(passedResults.length))
+                              ? 'açık'
+                              : 'daraltılmış'
+                          }`}
+                        >
+                          <ul className={styles.testResultList} aria-label="Test sonuçları">
+                            {passedResults.map((result) => renderResultRow(run.id, result))}
+                          </ul>
+                        </FindingGroupSection>
+                      ) : null}
+                      {filter === 'all' && skippedResults.length > 0 ? (
+                        <FindingGroupSection
+                          idPrefix="test-group"
+                          group={{
+                            key: 'skipped',
+                            title: 'Atlandı',
+                            count: skippedResults.length,
+                            highestSeverity: null,
+                          }}
+                          expanded={isGroupOpen(
+                            'skipped',
+                            !testGroupStartsCollapsed(skippedResults.length),
+                          )}
+                          onToggle={() =>
+                            toggleGroupOpen(
+                              'skipped',
+                              !testGroupStartsCollapsed(skippedResults.length),
+                            )
+                          }
+                          showDistribution={false}
+                          showStatusSummary={false}
+                          countLabel={testSkippedGroupLabel(skippedResults.length).replace('Atlandı ', '')}
+                          accessibleName={`${testSkippedGroupLabel(skippedResults.length)}, ${
+                            isGroupOpen('skipped', !testGroupStartsCollapsed(skippedResults.length))
+                              ? 'açık'
+                              : 'daraltılmış'
+                          }`}
+                        >
+                          <ul className={styles.testResultList} aria-label="Test sonuçları">
+                            {skippedResults.map((result) => renderResultRow(run.id, result))}
+                          </ul>
+                        </FindingGroupSection>
+                      ) : null}
+                    </div>
                   )}
                 </>
               )}
@@ -1058,24 +1175,29 @@ export function TestsScreen({ shell }: { shell: ShellData }) {
         className={styles.testKindRow}
         data-testid="tests-angular-kind"
       >
-        <Button
-          variant={kind === 'unit' ? 'primary' : 'secondary'}
-          small
-          aria-pressed={kind === 'unit'}
-          onClick={() => handleKindChange('unit')}
-          data-testid="tests-kind-unit"
-        >
-          {TESTS_KIND_UNIT}
-        </Button>
-        <Button
-          variant={kind === 'e2e' ? 'primary' : 'secondary'}
-          small
-          aria-pressed={kind === 'e2e'}
-          onClick={() => handleKindChange('e2e')}
-          data-testid="tests-kind-e2e"
-        >
-          {TESTS_KIND_E2E}
-        </Button>
+        <span className={styles.filterGroupLabel} aria-hidden="true">
+          Tür:
+        </span>
+        <div className={styles.segmented}>
+          <button
+            type="button"
+            className={cx(styles.segment, kind === 'unit' && styles.segmentActive)}
+            aria-pressed={kind === 'unit'}
+            onClick={() => handleKindChange('unit')}
+            data-testid="tests-kind-unit"
+          >
+            {TESTS_KIND_UNIT}
+          </button>
+          <button
+            type="button"
+            className={cx(styles.segment, kind === 'e2e' && styles.segmentActive)}
+            aria-pressed={kind === 'e2e'}
+            onClick={() => handleKindChange('e2e')}
+            data-testid="tests-kind-e2e"
+          >
+            {TESTS_KIND_E2E}
+          </button>
+        </div>
       </div>
     );
   }

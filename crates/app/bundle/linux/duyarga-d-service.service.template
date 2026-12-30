@@ -1,0 +1,25 @@
+# REFERENCE ONLY - NOT installed by the .deb/.rpm package.
+#
+# The real systemd unit is rendered at install time by the Rust D installer
+# (crates/d_client/src/install/linux.rs::render_unit) into
+# /etc/systemd/system/duyarga-d-service.service when the user enables module D
+# in the app (elevated via pkexec/sudo). It embeds the absolute executable
+# path and the user's --data-dir, and starts with `User=root`. The package
+# must NOT ship a unit file, otherwise module D (default OFF) would appear
+# installed/enabled before consent.
+#
+# This template mirrors render_unit() for review/documentation only.
+
+[Unit]
+Description=Duyarga D data egress monitoring service
+After=network.target
+
+[Service]
+Type=simple
+User=root
+ExecStart=/usr/bin/duyarga-d-service run --data-dir /home/<user>/.local/share/app.duyarga.desktop
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target

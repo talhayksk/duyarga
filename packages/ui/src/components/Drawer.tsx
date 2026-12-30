@@ -24,7 +24,15 @@ export function Drawer({
   const dialogRef = useRef<HTMLElement | null>(null);
 
   useEffect(() => {
-    dialogRef.current?.setAttribute('aria-modal', 'true');
+    const dialog = dialogRef.current;
+    dialog?.setAttribute('aria-modal', 'true');
+    // UX §8-6 / #38: opening the drawer focuses its heading (tabIndex=-1),
+    // not the first focusable control ("Kapat").
+    const heading = dialog?.querySelector('h2') as HTMLElement | null;
+    if (heading) {
+      heading.setAttribute('tabindex', '-1');
+      heading.focus({ preventScroll: true });
+    }
   }, []);
 
   return (
@@ -43,7 +51,7 @@ export function Drawer({
               <div className={styles.drawerHeader}>
                 <div>
                   {eyebrow ? <p className={styles.drawerEyebrow}>{eyebrow}</p> : null}
-                  <Heading slot="title" level={2} className={styles.drawerTitle}>
+                  <Heading slot="title" level={2} tabIndex={-1} className={styles.drawerTitle}>
                     {title}
                   </Heading>
                 </div>

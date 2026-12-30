@@ -12,11 +12,13 @@ import { errorMessage, toDecisionHistoryViews } from '../../ipc/adapters';
 import { useFindingDetail } from '../../app/queries';
 import {
   ORIGIN_LABELS,
+  SEVERITY_LABELS,
   formatDependencyAdvisory,
   formatDependencyExploit,
   formatFindingLocation,
   formatSuggestedVersion,
 } from '../../domain/labels';
+import { findingFamily } from '../../domain/findingFamilies';
 import {
   ACTIVE_EVIDENCE_MASK_NOTE,
   ACTIVE_EVIDENCE_REQUEST_LABEL,
@@ -26,6 +28,7 @@ import {
   toActiveEvidenceView,
 } from '../../domain/activeTest';
 import { SeverityBadge, StatusBadge } from '../../components/Badges';
+import { Button } from '../../components/Button';
 import { Drawer } from '../../components/Drawer';
 import { ErrorBox } from '../../components/Feedback';
 import { DecisionActions } from './DecisionActions';
@@ -42,14 +45,25 @@ export interface FindingDrawerDecisionProps {
   onUndo: (findingId: string) => void;
 }
 
+export interface FindingFamilyContext {
+  count: number;
+  highestSeverity: FindingDetail['severity'] | null;
+}
+
 export function FindingDetailDrawer({
   findingId,
   onClose,
   decision,
+  family,
+  onShowGroup,
 }: {
   findingId: string;
   onClose: () => void;
   decision?: FindingDrawerDecisionProps;
+  /** Count/highest severity of the finding's family (same source as E-17 groups). */
+  family?: FindingFamilyContext | null;
+  /** Opens the family group in E-17 and focuses its heading (#34 E-18). */
+  onShowGroup?: (findingId: string) => void;
 }) {
   const detail = useFindingDetail(findingId);
   const title = detail.data?.title ?? 'Bulgu ayrıntısı';
@@ -65,7 +79,12 @@ export function FindingDetailDrawer({
           onAction={() => void detail.refetch()}
         />
       ) : (
-        <FindingDetailContent finding={detail.data} decision={decision} />
+        <FindingDetailContent
+          finding={detail.data}
+          decision={decision}
+          family={family ?? null}
+          onShowGroup={onShowGroup}
+        />
       )}
     </Drawer>
   );
@@ -74,11 +93,29 @@ export function FindingDetailDrawer({
 function FindingDetailContent({
   finding,
   decision,
+  family,
+  onShowGroup,
 }: {
   finding: FindingDetail;
   decision?: FindingDrawerDecisionProps;
+  family: FindingFamilyContext | null;
+  onShowGroup?: (findingId: string) => void;
 }) {
   const [guidanceOpen, setGuidanceOpen] = useState(false);
+  const familyInfo = findingFamily({
+    origin: finding.origin,
+    rule_id: finding.rule_id,
+    cwe_id: finding.cwe_id,
+    cwe_title: finding.cwe_title,
+    location: finding.location,
+  });
+  const familyLine = [
+    `Aile: ${familyInfo.title}`,
+    family ? `${family.count} bulgu` : null,
+    family?.highestSeverity ? `En yüksek: ${SEVERITY_LABELS[family.highestSeverity]}` : null,
+  ]
+    .filter((part): part is string => part !== null)
+    .join(' • ');
   const dep = finding.dependency;
   const exploit = dep ? formatDependencyExploit(dep) : null;
   const history = toDecisionHistoryViews(finding.decision_history);
@@ -125,32 +162,21 @@ function FindingDetailContent({
           {finding.rule_id ? ` • Kural: ${finding.rule_id}` : ''}
           {finding.rule_pack_version ? ` (kural paketi ${finding.rule_pack_version})` : ''}
         </p>
+        <p className={styles.familyContext} data-testid="family-context">
+          {familyLine}
+        </p>
+        {onShowGroup ? (
+          <div className={styles.decisionButtons}>
+            <Button
+              variant="secondary"
+              small
+              onClick={() => onShowGroup(finding.finding_id)}
+            >
+              Gruptaki diğer bulgular
+            </Button>
+          </div>
+        ) : null}
       </div>
-
-      {decision ? (
-        <section className={styles.detailSection} aria-labelledby="detail-karar">
-          <h3 id="detail-karar" className={styles.detailHeading}>
-            Karar
-          </h3>
-          <DecisionActions
-            finding={finding}
-            pending={decision.pending}
-            onSolve={handleSolve}
-            onLeave={() => decision.onLeave(finding.finding_id)}
-            onAcceptRisk={() => decision.onAcceptRisk(finding.finding_id)}
-            onApplyOwn={handleApplyOwn}
-            onUndo={() => decision.onUndo(finding.finding_id)}
-          />
-          {!decision.aiConnected && guidanceOpen ? (
-            <GuidancePanel
-              guidance={finding.fix_guidance}
-              onClose={() => setGuidanceOpen(false)}
-              onApplyOwn={handleApplyOwn}
-              idPrefix={`drawer-${finding.finding_id}`}
-            />
-          ) : null}
-        </section>
-      ) : null}
 
       <section className={styles.detailSection} aria-labelledby="detail-ne">
         <h3 id="detail-ne" className={styles.detailHeading}>
@@ -267,6 +293,31 @@ function FindingDetailContent({
           <p>Bu bulgu için deterministik öneri yok.</p>
         )}
       </section>
+
+      {decision ? (
+        <section className={styles.detailSection} aria-labelledby="detail-karar">
+          <h3 id="detail-karar" className={styles.detailHeading}>
+            Karar
+          </h3>
+          <DecisionActions
+            finding={finding}
+            pending={decision.pending}
+            onSolve={handleSolve}
+            onLeave={() => decision.onLeave(finding.finding_id)}
+            onAcceptRisk={() => decision.onAcceptRisk(finding.finding_id)}
+            onApplyOwn={handleApplyOwn}
+            onUndo={() => decision.onUndo(finding.finding_id)}
+          />
+          {!decision.aiConnected && guidanceOpen ? (
+            <GuidancePanel
+              guidance={finding.fix_guidance}
+              onClose={() => setGuidanceOpen(false)}
+              onApplyOwn={handleApplyOwn}
+              idPrefix={`drawer-${finding.finding_id}`}
+            />
+          ) : null}
+        </section>
+      ) : null}
 
       <section className={styles.detailSection} aria-labelledby="detail-gecmis">
         <h3 id="detail-gecmis" className={styles.detailHeading}>

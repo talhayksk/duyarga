@@ -177,7 +177,7 @@ fn app_info_and_bootstrap_report_the_documented_initial_state() {
     let (engine, _sink, _dir) = open_engine("bootstrap");
     let info = ok(engine.call("app.info", json!({})));
     assert_eq!(info["contract_version"], 1);
-    assert_eq!(info["db_schema"], 12);
+    assert_eq!(info["db_schema"], 14);
     assert_eq!(info["app_version"], env!("CARGO_PKG_VERSION"));
     assert_eq!(info["platform"], std::env::consts::OS);
 
@@ -188,8 +188,14 @@ fn app_info_and_bootstrap_report_the_documented_initial_state() {
     assert_eq!(boot["privacy_text_id"], "privacy.v1");
     assert_eq!(boot["privacy_text_version"], "1.0");
     assert_eq!(boot["ai"]["connected"], false);
-    assert_eq!(boot["d"]["state"], "disabled");
-    assert_eq!(boot["d"]["available"], false);
+    assert_eq!(boot["d"]["state"], "disabled", "no d_service_state row -> disabled");
+    // `available` reflects the build/platform support (D ships for Windows/macOS/Linux);
+    // kernel/elevation limits are reported by `d.status.supported` at activation time.
+    assert_eq!(
+        boot["d"]["available"],
+        cfg!(any(windows, target_os = "macos", target_os = "linux"))
+    );
+    assert_eq!(boot["d"]["reason_code"], "device_level_disabled_by_default");
     assert_eq!(boot["kb"]["active_version"], "2026.12.21");
     assert_eq!(boot["kb"]["origin"], "bundled_seed");
     assert_eq!(boot["kb"]["signature_status"], "bundled_seed");
@@ -1212,6 +1218,13 @@ fn kb_status_and_offline_guarantee() {
         ("core", include_str!("../../core/Cargo.toml")),
         ("app", include_str!("../../app/Cargo.toml")),
         ("kbgen", include_str!("../../kbgen/Cargo.toml")),
+        ("d_agent", include_str!("../../d_agent/Cargo.toml")),
+        ("d_client", include_str!("../../d_client/Cargo.toml")),
+        ("d_service", include_str!("../../d_service/Cargo.toml")),
+        ("d_capture_win", include_str!("../../d_capture_win/Cargo.toml")),
+        ("d_capture_linux", include_str!("../../d_capture_linux/Cargo.toml")),
+        ("d_capture_macos", include_str!("../../d_capture_macos/Cargo.toml")),
+        ("nm-host", include_str!("../../nm-host/Cargo.toml")),
     ];
     for (name, manifest) in manifests {
         let deps: Vec<&str> = manifest
@@ -1253,6 +1266,13 @@ fn kb_status_and_offline_guarantee() {
         "crates/contract/src",
         "crates/kbgen/src",
         "crates/testkit/src",
+        "crates/d_agent/src",
+        "crates/d_client/src",
+        "crates/d_service/src",
+        "crates/d_capture_win/src",
+        "crates/d_capture_linux/src",
+        "crates/d_capture_macos/src",
+        "crates/nm-host/src",
     ];
     for dir in offline_dirs {
         for file in rs_files(&root.join(dir)) {
@@ -1279,6 +1299,8 @@ fn kb_status_and_offline_guarantee() {
         "tests_cmd.rs",
         "generate_cmd.rs",
         "test_fix_cmd.rs",
+        "d_cmd.rs",
+        "update_cmd.rs",
     ];
     for name in core_files {
         let file = root.join("crates/core/src").join(name);
@@ -1309,7 +1331,8 @@ fn kb_status_and_offline_guarantee() {
     // source tree (S2-08: forge + packages are scanned too).
     let member_src_dirs = [
         "contract", "store", "wsops", "knowledge", "scan", "ai", "fix", "report", "active", "testkit",
-        "core", "kbgen", "app", "forge", "packages",
+        "core", "kbgen", "app", "forge", "packages", "d_agent", "d_client", "d_service",
+        "d_capture_win", "d_capture_linux", "d_capture_macos", "nm-host",
     ];
     let mut command_files: Vec<String> = Vec::new();
     let mut loopback_literal_files: Vec<String> = Vec::new();
@@ -1355,12 +1378,18 @@ fn kb_status_and_offline_guarantee() {
         command_files,
         vec![
             "crates/ai/src/cli.rs",
+            "crates/d_client/src/install/linux.rs",
+            "crates/d_client/src/install/macos.rs",
+            "crates/d_client/src/install/windows.rs",
+            "crates/d_service/src/platform_linux.rs",
+            "crates/d_service/src/platform_macos.rs",
+            "crates/d_service/src/platform_windows.rs",
             "crates/forge/src/gitcli.rs",
             "crates/packages/src/runner.rs",
             "crates/testkit/src/dotnet.rs",
             "crates/testkit/src/sidecar.rs",
         ],
-        "std::process::Command is allowed only in crates/ai/src/cli.rs, crates/forge/src/gitcli.rs, crates/packages/src/runner.rs and crates/testkit (dotnet.rs, sidecar.rs)"
+        "std::process::Command is allowed only in crates/ai/src/cli.rs, crates/forge/src/gitcli.rs, crates/packages/src/runner.rs, crates/testkit (dotnet.rs, sidecar.rs) and the D install/platform files (d_client/src/install/*, d_service/src/platform_*)"
     );
     assert_eq!(
         loopback_literal_files,
@@ -1444,6 +1473,95 @@ fn kb_status_and_offline_guarantee() {
     assert!(!gitcli_src.contains("\"--force-with-lease\" =>"));
     assert!(!gitcli_src.contains("\"push\", \"--force\""));
     assert!(!gitcli_src.contains("\"commit\", \"--no-verify\""));
+    // Module D boundaries (architecture §13.8):
+    //  - no listening TCP/UDP port, no bind(), no loopback literal in any D crate;
+    //  - unsafe only in the allowlisted platform files (none in S0);
+    //  - new crates forbid/deny unsafe_code;
+    //  - `INSERT INTO d_events` exists only in the store repository / the
+    //    future service writer (never in core or other D crates).
+    let d_members = [
+        "d_agent", "d_client", "d_service", "d_capture_win", "d_capture_linux",
+        "d_capture_macos", "nm-host",
+    ];
+    let mut d_unsafe_files: Vec<String> = Vec::new();
+    for member in d_members {
+        for file in rs_files(&root.join("crates").join(member).join("src")) {
+            let rel = file
+                .strip_prefix(&root)
+                .unwrap()
+                .to_string_lossy()
+                .replace('\\', "/");
+            let text = fs::read_to_string(&file).unwrap();
+            for forbidden in ["TcpListener", "UdpSocket", "bind(", "localhost", "127.0.0.1"] {
+                assert!(
+                    !text.contains(forbidden),
+                    "{rel} must not contain '{forbidden}' (module D opens no ports)"
+                );
+            }
+            assert!(
+                !text.contains("INSERT INTO d_events"),
+                "{rel} must not write d_events (only the service writer / store repo does)"
+            );
+            for unsafe_pattern in ["unsafe {", "unsafe{", "unsafe fn", "unsafe impl", "unsafe extern"] {
+                if text.contains(unsafe_pattern) {
+                    d_unsafe_files.push(rel.clone());
+                    break;
+                }
+            }
+        }
+    }
+    d_unsafe_files.sort();
+    let allowed_unsafe = |rel: &str| {
+        rel.starts_with("crates/d_capture_win/")
+            || (rel.starts_with("crates/d_capture_linux/src/ebpf")
+                && rel.ends_with(".rs"))
+            || rel == "crates/d_agent/src/ipc/transport_windows.rs"
+            // S3-01/S3-02: Win32 ACL verification (GetNamedSecurityInfoW/GetAce)
+            // and GetSystemDirectoryW/path normalization for the protected
+            // service binary and named-pipe server identity checks.
+            || rel == "crates/d_agent/src/win_acl.rs"
+    };
+    for rel in &d_unsafe_files {
+        assert!(allowed_unsafe(rel), "{rel} must not use unsafe");
+    }
+    for (path, attribute) in [
+        ("crates/d_agent/src/lib.rs", "deny(unsafe_code)"),
+        ("crates/d_capture_linux/src/lib.rs", "deny(unsafe_code)"),
+        ("crates/d_capture_macos/src/lib.rs", "forbid(unsafe_code)"),
+        ("crates/d_client/src/lib.rs", "forbid(unsafe_code)"),
+        ("crates/d_service/src/main.rs", "forbid(unsafe_code)"),
+        ("crates/nm-host/src/main.rs", "forbid(unsafe_code)"),
+    ] {
+        let text = fs::read_to_string(root.join(path)).unwrap();
+        assert!(text.contains(attribute), "{path} must declare #![{attribute}]");
+    }
+    for file in rs_files(&root.join("crates/core/src")) {
+        let rel = file.strip_prefix(&root).unwrap().to_string_lossy().replace('\\', "/");
+        let text = fs::read_to_string(&file).unwrap();
+        assert!(
+            !text.contains("INSERT INTO d_events"),
+            "{rel} must not INSERT INTO d_events (the D service is the single writer while running)"
+        );
+    }
+    // The store repository is the only place holding the d_events INSERT text
+    // (the S1 writer will call it); the migration only creates the table.
+    let store_d = fs::read_to_string(root.join("crates/store/src/repos/d.rs")).unwrap();
+    assert!(store_d.contains("INSERT INTO d_events"));
+    let migration_0013 =
+        fs::read_to_string(root.join("crates/store/migrations/0013_d_monitoring.sql")).unwrap();
+    assert!(migration_0013.contains("CREATE TABLE d_events"));
+    assert!(!migration_0013.contains("INSERT INTO d_events"));
+
+    // Application update boundary (#32 P0): core `update_cmd` reaches the
+    // network only through the injected `UpdateTransport` (no HTTP client in
+    // core; the production transport lives in `crates/app`, P1).
+    let update_cmd_src = fs::read_to_string(root.join("crates/core/src/update_cmd.rs")).unwrap();
+    assert!(update_cmd_src.contains("UpdateTransport"));
+    assert!(update_cmd_src.contains("update_runtime.transport"));
+    let migration_0014 =
+        fs::read_to_string(root.join("crates/store/migrations/0014_app_update.sql")).unwrap();
+    assert!(migration_0014.contains("CREATE TABLE app_update_state"));
+
     // No shell/fs/http plugin permissions are granted in the Tauri capability file.
     let capability = include_str!("../../app/capabilities/default.json");
     for forbidden in ["shell:", "fs:", "http:", "process:"] {

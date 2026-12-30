@@ -2101,8 +2101,31 @@ export interface ReportItemView {
 }
 
 export interface ReportTableView {
+  /** Deterministic table title (`ReportTable.title`, #39: shown above the table). */
+  title: string;
   columns: string[];
   rows: string[][];
+}
+
+export interface ReportSeverityCountsView {
+  critical: number;
+  high: number;
+  medium: number;
+  low: number;
+  info: number;
+  unknown: number;
+}
+
+/** `ReportGroup` view model (architecture §14.1; parsed defensively from the wire). */
+export interface ReportGroupView {
+  key: string;
+  title: string;
+  count: number;
+  highestSeverity: Severity | null;
+  severityCounts: ReportSeverityCountsView;
+  statusCounts: Record<string, number> | null;
+  items: ReportItemView[];
+  tables: ReportTableView[];
 }
 
 export interface ReportSectionView {
@@ -2110,6 +2133,8 @@ export interface ReportSectionView {
   title: string;
   items: ReportItemView[];
   tables: ReportTableView[];
+  /** Family groups (primary content when non-empty; `[]` for ungrouped sections). */
+  groups: ReportGroupView[];
 }
 
 export interface ReportFormatView {
@@ -2163,6 +2188,7 @@ function toReportItem(raw: unknown): ReportItemView | null {
 function toReportTable(raw: unknown): ReportTableView | null {
   if (typeof raw !== 'object' || raw === null) return null;
   const r = raw as Record<string, unknown>;
+  const title = readString(r.title) ?? '';
   const columns = Array.isArray(r.columns)
     ? r.columns.filter((c): c is string => typeof c === 'string')
     : [];
@@ -2174,7 +2200,73 @@ function toReportTable(raw: unknown): ReportTableView | null {
     }
   }
   if (columns.length === 0 && rows.length === 0) return null;
-  return { columns, rows };
+  return { title, columns, rows };
+}
+
+const REPORT_SEVERITIES: readonly Severity[] = ['critical', 'high', 'medium', 'low', 'info', 'unknown'];
+
+function toReportSeverityCounts(raw: unknown): ReportSeverityCountsView {
+  const counts: ReportSeverityCountsView = {
+    critical: 0,
+    high: 0,
+    medium: 0,
+    low: 0,
+    info: 0,
+    unknown: 0,
+  };
+  if (typeof raw !== 'object' || raw === null) return counts;
+  const r = raw as Record<string, unknown>;
+  for (const severity of REPORT_SEVERITIES) {
+    const value = readNumber(r[severity]);
+    if (value !== null) counts[severity] = value;
+  }
+  return counts;
+}
+
+function toReportStatusCounts(raw: unknown): Record<string, number> | null {
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return null;
+  const counts: Record<string, number> = {};
+  for (const [key, value] of Object.entries(raw as Record<string, unknown>)) {
+    const n = readNumber(value);
+    if (n !== null) counts[key] = n;
+  }
+  return Object.keys(counts).length > 0 ? counts : null;
+}
+
+/** Parses one wire `ReportGroup`; unknown shapes are dropped (architecture §14.1). */
+function toReportGroup(raw: unknown): ReportGroupView | null {
+  if (typeof raw !== 'object' || raw === null) return null;
+  const r = raw as Record<string, unknown>;
+  const key = readString(r.key);
+  const title = readString(r.title);
+  const count = readNumber(r.count);
+  if (!key || !title || count === null || count < 1) return null;
+  let highestSeverity: Severity | null = null;
+  const rawHighest = r.highest_severity;
+  if (rawHighest !== undefined && rawHighest !== null) {
+    if (typeof rawHighest !== 'string' || !REPORT_SEVERITIES.includes(rawHighest as Severity)) {
+      return null;
+    }
+    highestSeverity = rawHighest as Severity;
+  }
+  const items = Array.isArray(r.items)
+    ? r.items.map((item) => toReportItem(item)).filter((item): item is ReportItemView => item !== null)
+    : [];
+  const tables = Array.isArray(r.tables)
+    ? r.tables
+        .map((table) => toReportTable(table))
+        .filter((table): table is ReportTableView => table !== null)
+    : [];
+  return {
+    key,
+    title,
+    count,
+    highestSeverity,
+    severityCounts: toReportSeverityCounts(r.severity_counts),
+    statusCounts: toReportStatusCounts(r.status_counts),
+    items,
+    tables,
+  };
 }
 
 function normalizeReportFormat(value: unknown): ReportFormat | null {
@@ -2250,8 +2342,13 @@ export function toReportPreviewView(raw: unknown): ReportContentView | null {
             .map((table) => toReportTable(table))
             .filter((table): table is ReportTableView => table !== null)
         : [];
-      if (items.length === 0 && tables.length === 0) continue;
-      sections.push({ key: key || `section-${sections.length}`, title, items, tables });
+      const groups = Array.isArray(s.groups)
+        ? s.groups
+            .map((group) => toReportGroup(group))
+            .filter((group): group is ReportGroupView => group !== null)
+        : [];
+      if (items.length === 0 && tables.length === 0 && groups.length === 0) continue;
+      sections.push({ key: key || `section-${sections.length}`, title, items, tables, groups });
     }
   }
 

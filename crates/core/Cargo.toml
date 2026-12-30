@@ -17,8 +17,13 @@ duyarga-active = { path = "../active" }
 duyarga-testkit = { path = "../testkit" }
 duyarga-packages = { path = "../packages" }
 duyarga-forge = { path = "../forge" }
+duyarga-d-client = { path = "../d_client" }
+# S3-08/S3-02: token rotation on engine open and the shared token helpers
+# (the Windows named-pipe server identity check lives in d_agent).
+duyarga-d-agent = { path = "../d_agent" }
 serde = { workspace = true }
 serde_json = { workspace = true }
+rusqlite = { workspace = true }
 uuid = { workspace = true }
 chrono = { workspace = true }
 sha2 = { workspace = true }

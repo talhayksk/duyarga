@@ -14,6 +14,10 @@ use serde_json::{json, Value};
 use std::sync::{Arc, Mutex};
 use tauri::{Emitter, Manager};
 
+/// Application-update bridge: `duyarga_core::UpdateTransport` implemented with
+/// `tauri-plugin-updater` (#32, P0 contract + P1 wiring).
+pub mod updater_bridge;
+
 /// Tauri event channel carrying every core event as `{ name, payload }`.
 /// (Tauri 2 event names cannot contain dots, so `evt.*` names live inside the
 /// payload instead of in the channel name.)
@@ -110,6 +114,28 @@ pub fn handle_ipc(engine: &Engine, sink: &ShellSink, request: Value) -> (Value, 
 pub struct AppState {
     pub engine: std::sync::Arc<Engine>,
     pub sink: std::sync::Arc<ShellSink>,
+}
+
+/// Registers the shell's Tauri plugins on `builder`.
+///
+/// The single-instance plugin must stay the first plugin registered, so
+/// `main.rs` registers it before calling this function.
+///
+/// # Updater (#32)
+///
+/// `tauri-plugin-updater` (configuration: `plugins.updater` in
+/// `tauri.conf.json`) and `tauri-plugin-notification` (permission:
+/// `notification:default`) are registered here. `main.rs` injects
+/// [`updater_bridge::production_update_runtime`] into the core, so the core's
+/// `appUpdate.check` / `appUpdate.prepareInstall` / `appUpdate.install`
+/// commands drive the plugin through `duyarga_core::UpdateTransport`. No
+/// WebView permission is granted for the updater plugin; update downloads and
+/// signature verification stay in Rust.
+pub fn register_plugins(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<tauri::Wry> {
+    builder
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_notification::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
 }
 
 /// First window helper registered by the single-instance plugin.

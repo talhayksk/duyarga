@@ -205,7 +205,7 @@ describe('#06 "Çöz" without an AI key (deterministic guidance, no file change)
     await user.click(
       within(article).getByRole('button', { name: 'AI anahtarı bağla' }),
     );
-    expect(await screen.findByRole('heading', { level: 1, name: 'AI anahtarı' })).toBeInTheDocument();
+    expect(await screen.findByRole('heading', { level: 2, name: 'AI anahtarı' })).toBeInTheDocument();
   });
 });
 

@@ -20,7 +20,7 @@ import {
   useKbUpdateNow,
   useSetAutoUpdateKb,
 } from '../../app/queries';
-import { formatDateTime } from '../../domain/format';
+import { formatDate, formatDateTime } from '../../domain/format';
 import {
   KB_OFFLINE_UPDATE_MESSAGE,
   KB_RULEPACK_VERIFY_NOTE,
@@ -29,10 +29,12 @@ import {
   errorMessage,
   kbLastGoodLine,
   kbLastSuccessLine,
+  kbRulePackListLine,
   kbRunVersionLabel,
   kbUpdateRunKindLabel,
   kbUpdateRunStatusLabel,
   toKbCheckOutcome,
+  type KbCardState,
   type KbUpdateRunView,
   type ShellData,
 } from '../../ipc/adapters';
@@ -40,10 +42,25 @@ import { userMessageForError } from '../../ipc/errors';
 import { useKbStore } from '../../state/kbStore';
 import { Button } from '../../components/Button';
 import { ErrorBox } from '../../components/Feedback';
-import { KbCardContent } from '../../components/KbCardContent';
 import { ScreenTitle } from '../../components/ScreenTitle';
 import styles from '../screens.module.css';
 import comp from '../../components/components.module.css';
+
+/** #38 UX-21: short top status line; the detailed version facts live once in the definition list. */
+function kbStatusShortLabel(state: KbCardState): string {
+  switch (state) {
+    case 'ok':
+      return 'Güncel';
+    case 'bundled_seed':
+      return 'Gömülü başlangıç sürümü';
+    case 'updating':
+      return 'Güncelleniyor…';
+    case 'error':
+      return 'Güncelleme başarısız';
+    case 'offline':
+      return 'Çevrimdışı';
+  }
+}
 
 function historyLine(run: KbUpdateRunView): string {
   return `${formatDateTime(run.finishedAt ?? run.startedAt)} • ${kbUpdateRunKindLabel(run.kind)} • ${kbRunVersionLabel(
@@ -142,7 +159,7 @@ export function SettingsKbScreen({ shell }: { shell: ShellData }) {
 
   return (
     <div className={styles.page}>
-      <ScreenTitle>Bilgi tabanı ve kural paketleri</ScreenTitle>
+      <ScreenTitle level={2}>Bilgi tabanı ve kural paketleri</ScreenTitle>
 
       {kbStatusQuery.isError && !kbStatusQuery.data ? (
         <ErrorBox
@@ -156,8 +173,43 @@ export function SettingsKbScreen({ shell }: { shell: ShellData }) {
         <h2 id="kb-status-title" className={styles.cardTitle}>
           Bilgi tabanı durumu
         </h2>
-        <KbCardContent model={card} />
-        <p className={styles.muted}>{lastSuccess.text}</p>
+        <p className={styles.kbHeadline} data-kb-state={card.state} data-testid="kb-status-headline">
+          {kbStatusShortLabel(card.state)}
+        </p>
+        {card.headline !== 'Güncel' ? <p className={styles.muted}>{card.headline}</p> : null}
+        <dl className={styles.kbDetails}>
+          <div className={styles.reportFieldRow}>
+            <dt>Bilgi tabanı sürümü</dt>
+            <dd>{card.version}</dd>
+          </div>
+          <div className={styles.reportFieldRow}>
+            <dt>Bilgi tabanı tarihi</dt>
+            <dd>{formatDate(card.builtAt)}</dd>
+          </div>
+          <div className={styles.reportFieldRow}>
+            <dt>Kaynağı</dt>
+            <dd>{card.sourceLabel}</dd>
+          </div>
+          <div className={styles.reportFieldRow}>
+            <dt>Kural paketleri</dt>
+            <dd>
+              <ul className={styles.kbRuleList} aria-label="Kural paketleri">
+                {card.rulePackList.map((pack) => (
+                  <li key={pack.packId}>{kbRulePackListLine(pack)}</li>
+                ))}
+              </ul>
+            </dd>
+          </div>
+          <div className={styles.reportFieldRow}>
+            <dt>Son başarılı güncelleme</dt>
+            <dd>
+              {`${lastSuccess.time} (${lastSuccess.origin === 'bundled' ? 'gömülü başlangıç' : 'indirilen anlık görüntü'})`}
+            </dd>
+          </div>
+        </dl>
+        {card.state === 'error' && card.errorMessage ? (
+          <p className={styles.kbErrorDetail}>{card.errorMessage}</p>
+        ) : null}
       </section>
 
       {showOfflineNotice ? (

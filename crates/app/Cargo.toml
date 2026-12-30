@@ -19,6 +19,14 @@ tauri-build = { version = "2", features = [] }
 tauri = { version = "2", features = [] }
 tauri-plugin-dialog = "2"
 tauri-plugin-single-instance = "2"
+tauri-plugin-notification = "2"
+# Updater TLS uses the OS stack (native-tls: schannel / Security.framework /
+# OpenSSL) instead of the plugin's default rustls+ring feature: the workspace
+# already builds rustls with `aws_lc_rs` only (crates/active), and enabling
+# `ring` here made rustls 0.23 see two CryptoProviders and panic in
+# `ClientConfig::builder()` ("Could not automatically determine the process-level
+# CryptoProvider"). Same TLS capability, no second provider.
+tauri-plugin-updater = { version = "2", default-features = false, features = ["native-tls", "system-proxy", "zip"] }
 duyarga-core = { path = "../core" }
 duyarga-contract = { path = "../contract" }
 serde = { workspace = true }

@@ -16,6 +16,13 @@ members = [
   "crates/forge",
   "crates/kbgen",
   "crates/app",
+  "crates/d_agent",
+  "crates/d_client",
+  "crates/d_service",
+  "crates/d_capture_win",
+  "crates/d_capture_linux",
+  "crates/d_capture_macos",
+  "crates/nm-host",
 ]
 
 [workspace.package]

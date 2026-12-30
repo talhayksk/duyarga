@@ -13,6 +13,10 @@ import type {
   AngularDetection,
   AppInfo,
   CliAgentInfo,
+  DExtensionMatch,
+  DExtensionStatus,
+  DEventItem,
+  DStatus,
   DetectionNote,
   DotnetDetection,
   FileCounts,
@@ -586,7 +590,12 @@ export interface FolderSpec {
   git_default_branch: string | null;
   modules: ModulesAvailability;
   /** 'default' = the six sample findings; 'none' = zero findings. */
-  findingSet: 'default' | 'none';
+  /**
+   * `default`: the six mixed findings; `none`: clean project; `many`: the six
+   * findings plus 10 more XSS findings of the same family (grouped E-12 / E-17
+   * sample: 16 findings, 6 families, one family with 11 findings).
+   */
+  findingSet: 'default' | 'none' | 'many';
 }
 
 const MODULES_SUPPORTED: ModulesAvailability = {
@@ -2936,3 +2945,169 @@ export function buildMockGitState(preset: MockGitPreset): MockGitWorkspaceState 
       };
   }
 }
+
+/* ------------------------------------------------------------------ */
+/* Module D monitoring (S5b) - BE-shaped sample fixtures               */
+/* ------------------------------------------------------------------ */
+
+export const D_SAMPLE_PERIOD_ID = 'period-d-0001';
+export const D_DEFAULT_RETENTION_DAYS = 30;
+export const D_DEFAULT_RETENTION_MAX_EVENTS = 1_000_000;
+export const D_AGENT_VERSION = APP_VERSION;
+
+export function dDefaultExtensionStatuses(): DExtensionStatus[] {
+  return [
+    { browser: 'chrome', state: 'not_installed' },
+    { browser: 'edge', state: 'not_installed' },
+    { browser: 'firefox', state: 'not_installed' },
+  ];
+}
+
+/** `d.status` before any activation (row absent -> disabled/platform/supported synthesis). */
+export function dDefaultStatus(): DStatus {
+  return {
+    state: 'disabled',
+    platform: 'windows',
+    supported: true,
+    service_installed: false,
+    service_running: false,
+    lost_events: 0,
+    retention_days: D_DEFAULT_RETENTION_DAYS,
+    retention_max_events: D_DEFAULT_RETENTION_MAX_EVENTS,
+    extension: dDefaultExtensionStatuses(),
+  };
+}
+
+/** One browser-extension submission observation (no page content, no field values). */
+export function dSampleExtensionMatch(overrides: Partial<DExtensionMatch> = {}): DExtensionMatch {
+  return {
+    event_id: 'ext-d-evt-0003',
+    browser: 'chrome',
+    extension_version: '1.0.0',
+    site_host: 'forms.example.com',
+    kind: 'form_submit',
+    field_types: ['email', 'password', 'text'],
+    files: [{ name: 'teklif-2026.pdf', mime: 'application/pdf' }],
+    observed_at: '2026-12-30T08:19:57.000Z',
+    ...overrides,
+  };
+}
+
+/** Three deterministic outbound events of the sample monitoring period (B-21 rows). */
+export function dSampleEvents(nowIso: string): DEventItem[] {
+  const now = Date.parse(nowIso);
+  const at = (deltaSeconds: number) => new Date(now - deltaSeconds * 1000).toISOString();
+  const observed = at(152);
+  return [
+    {
+      id: 101,
+      period_id: D_SAMPLE_PERIOD_ID,
+      event: {
+        event_uuid: 'd-evt-0001',
+        ts_utc: at(45),
+        app: {
+          name: 'Google Chrome',
+          path: 'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
+          signer: 'Google LLC',
+        },
+        pid: 4242,
+        dest: {
+          host: 'storage.googleapis.com',
+          host_source: 'sni',
+          sni: 'storage.googleapis.com',
+          ip: '142.250.1.1',
+          port: 443,
+          protocol: 'tcp',
+        },
+        direction: 'outbound',
+        bytes_out: 2_516_582,
+        bytes_quality: 'exact',
+        capture_backend: 'win_etw_kernel_network',
+        content_visibility: 'not_visible',
+        agent_version: D_AGENT_VERSION,
+      },
+    },
+    {
+      id: 102,
+      period_id: D_SAMPLE_PERIOD_ID,
+      event: {
+        event_uuid: 'd-evt-0002',
+        ts_utc: at(96),
+        app: {
+          name: 'Siparis.Web',
+          path: 'C:\\Projeler\\SiparisYonetimi\\src\\Siparis.Web\\bin\\Debug\\net10.0\\Siparis.Web.exe',
+        },
+        pid: 8120,
+        dest: {
+          host: 'api.nuget.org',
+          host_source: 'dns',
+          ip: '13.107.246.40',
+          port: 443,
+          protocol: 'tcp',
+        },
+        direction: 'outbound',
+        bytes_out: 145_820,
+        bytes_quality: 'approximate',
+        capture_backend: 'win_etw_kernel_network',
+        content_visibility: 'not_visible',
+        agent_version: D_AGENT_VERSION,
+      },
+    },
+    {
+      id: 103,
+      period_id: D_SAMPLE_PERIOD_ID,
+      event: {
+        event_uuid: 'd-evt-0003',
+        ts_utc: at(150),
+        app: {
+          name: 'Microsoft Edge',
+          path: 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe',
+          signer: 'Microsoft Corporation',
+        },
+        pid: 6360,
+        dest: {
+          host: 'forms.example.com',
+          host_source: 'sni',
+          sni: 'forms.example.com',
+          ip: '203.0.113.20',
+          port: 443,
+          protocol: 'tcp',
+        },
+        direction: 'outbound',
+        bytes_out: 48_200,
+        bytes_quality: 'exact',
+        capture_backend: 'win_etw_kernel_network',
+        content_visibility: 'not_visible',
+        agent_version: D_AGENT_VERSION,
+      },
+      extension_match: dSampleExtensionMatch({
+        event_id: 'ext-d-evt-0003',
+        browser: 'edge',
+        site_host: 'forms.example.com',
+        observed_at: observed,
+      }),
+    },
+  ];
+}
+
+/** Extension submissions that matched none of the page's events (independent rows). */
+export function dSampleExtensionItems(nowIso: string): DExtensionMatch[] {
+  const now = Date.parse(nowIso);
+  return [
+    dSampleExtensionMatch({
+      event_id: 'ext-d-0001',
+      browser: 'firefox',
+      site_host: 'intranet.example.com',
+      field_types: ['text', 'tel'],
+      files: [],
+      observed_at: new Date(now - 240_000).toISOString(),
+    }),
+  ];
+}
+
+/* ------------------------------------------------------------------ */
+/* Application update (#32, P3) fixtures                               */
+/* ------------------------------------------------------------------ */
+
+/** Latest version reported by the mock update channel when an update is available. */
+export const APP_UPDATE_AVAILABLE_VERSION = '0.1.1';

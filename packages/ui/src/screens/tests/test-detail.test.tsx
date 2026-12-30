@@ -23,6 +23,7 @@ import {
   TEST_DETAIL_STACK_LABEL,
   TEST_DETAIL_STACK_SHOW,
   TEST_DETAIL_TITLE,
+  TEST_DETAIL_TITLE_OTHER,
   TESTS_HISTORY_LABEL,
 } from '../../domain/tests';
 import { createMock, renderApp, seedReady } from '../../test/renderApp';
@@ -99,7 +100,7 @@ describe('E-33 Başarısız test ayrıntısı (.NET)', () => {
     await user.click(
       within(screen.getByRole('main')).getByRole('button', { name: 'AI anahtarı bağla' }),
     );
-    expect(await screen.findByRole('heading', { level: 1, name: 'AI anahtarı' })).toBeInTheDocument();
+    expect(await screen.findByRole('heading', { level: 2, name: 'AI anahtarı' })).toBeInTheDocument();
   });
 
   it('"Testlere dön" returns to E-30 with that run selected', async () => {
@@ -148,6 +149,10 @@ describe('E-33 Başarısız test ayrıntısı (.NET)', () => {
       level: 2,
       name: 'Musteri_VergiNo_Bos_Ise_Hata_Dondurur',
     });
+    // #38 UX-14: passed/skipped use the neutral title, failed keeps "Başarısız test ayrıntısı".
+    expect(
+      passed.getByRole('heading', { level: 1, name: TEST_DETAIL_TITLE_OTHER }),
+    ).toBeInTheDocument();
     expect(passed.getByTestId('test-detail-status')).toHaveTextContent('geçti');
     expect(passed.getByText(TEST_DETAIL_PASSED_NOTE)).toBeInTheDocument();
     expect(passed.queryByTestId('test-failure-message')).not.toBeInTheDocument();
@@ -156,6 +161,9 @@ describe('E-33 Başarısız test ayrıntısı (.NET)', () => {
 
     const skipped = renderApp(mock, detailRoute(run.id, DOTNET_SKIPPED_KEY));
     await screen.findByRole('heading', { level: 2, name: 'WindowsSelfTest' });
+    expect(
+      skipped.getByRole('heading', { level: 1, name: TEST_DETAIL_TITLE_OTHER }),
+    ).toBeInTheDocument();
     expect(skipped.getByTestId('test-detail-status')).toHaveTextContent('atlandı');
     expect(skipped.getByText(TEST_DETAIL_SKIPPED_NOTE)).toBeInTheDocument();
     expect(skipped.queryByTestId('test-failure-message')).not.toBeInTheDocument();
@@ -173,6 +181,7 @@ describe('E-33 Başarısız test ayrıntısı (Angular + edge states)', () => {
       level: 2,
       name: 'liste yüklenirken yükleme göstergesi görünür',
     });
+    expect(screen.getByRole('heading', { level: 1, name: TEST_DETAIL_TITLE })).toBeInTheDocument();
     expect(screen.getByTestId('test-detail-status')).toHaveTextContent('kaldı');
     expect(screen.getByRole('heading', { level: 3, name: 'Kalan adımlar' })).toBeInTheDocument();
     const steps = screen.getByTestId('test-remaining-steps');

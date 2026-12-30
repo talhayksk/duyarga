@@ -20,7 +20,6 @@ import {
   TEST_GEN_E2E_NAME_MAX,
   TEST_GEN_E2E_REMOVE_FLOW,
   TEST_GEN_E2E_TITLE,
-  TEST_GEN_E2E_URL_HEADING,
   TEST_GEN_E2E_URL_LABEL,
   TEST_GEN_E2E_URL_NOTE,
   TEST_GEN_E2E_URL_PLACEHOLDER,
@@ -115,10 +114,7 @@ export function AngularE2eGenDialog({ busy, onCancel, onSubmit }: AngularE2eGenD
         </div>
       ) : null}
 
-      <section className={styles.testGenSection} aria-labelledby="test-gen-e2e-url-heading">
-        <h3 id="test-gen-e2e-url-heading" className={styles.subTitle}>
-          {TEST_GEN_E2E_URL_HEADING}
-        </h3>
+      <div className={styles.testGenSection}>
         <label htmlFor="test-gen-e2e-base-url" className={comp.fieldLabel}>
           {TEST_GEN_E2E_URL_LABEL}
         </label>
@@ -147,7 +143,7 @@ export function AngularE2eGenDialog({ busy, onCancel, onSubmit }: AngularE2eGenD
             {errors.baseUrl}
           </p>
         ) : null}
-      </section>
+      </div>
 
       <section className={styles.testGenSection} aria-labelledby="test-gen-e2e-flows-heading">
         <h3 id="test-gen-e2e-flows-heading" className={styles.subTitle}>
@@ -157,18 +153,28 @@ export function AngularE2eGenDialog({ busy, onCancel, onSubmit }: AngularE2eGenD
         {form.flows.length === 0 ? (
           <p className={styles.small}>Henüz kullanıcı akışı eklenmedi.</p>
         ) : (
-          <ul className={styles.testGenRows}>
+          <div className={styles.testGenRows}>
             {form.flows.map((row, index) => {
               const rowErrors = errors.flows?.[index];
               const nameErrorId = `test-gen-e2e-flow-${index}-name-error`;
               const descErrorId = `test-gen-e2e-flow-${index}-desc-error`;
               return (
-                <li key={`flow-${index}`} className={styles.testGenRow}>
+                <fieldset key={`flow-${index}`} className={styles.testGenRow}>
+                  <legend className={styles.testGenLegend}>
+                    <span>{`${index + 1}. akış`}</span>
+                    <Button
+                      variant="link"
+                      small
+                      onClick={() => removeFlow(index)}
+                      disabled={busy}
+                      aria-label={`${TEST_GEN_E2E_REMOVE_FLOW} ${index + 1}`}
+                    >
+                      {TEST_GEN_E2E_REMOVE_FLOW}
+                    </Button>
+                  </legend>
                   <div className={styles.testGenRowFields}>
                     <label className={comp.field}>
-                      <span className={comp.fieldLabel}>
-                        {TEST_GEN_E2E_FLOW_NAME_LABEL} {index + 1}
-                      </span>
+                      <span className={comp.fieldLabel}>{TEST_GEN_E2E_FLOW_NAME_LABEL}</span>
                       <input
                         type="text"
                         className={comp.input}
@@ -182,9 +188,7 @@ export function AngularE2eGenDialog({ busy, onCancel, onSubmit }: AngularE2eGenD
                       />
                     </label>
                     <label className={comp.field}>
-                      <span className={comp.fieldLabel}>
-                        {TEST_GEN_E2E_FLOW_DESC_LABEL} {index + 1}
-                      </span>
+                      <span className={comp.fieldLabel}>{TEST_GEN_E2E_FLOW_DESC_LABEL}</span>
                       <textarea
                         className={`${comp.input} ${styles.testGenTextarea}`}
                         value={row.description}
@@ -209,21 +213,10 @@ export function AngularE2eGenDialog({ busy, onCancel, onSubmit }: AngularE2eGenD
                       {rowErrors.description}
                     </p>
                   ) : null}
-                  <div>
-                    <Button
-                      variant="link"
-                      small
-                      onClick={() => removeFlow(index)}
-                      disabled={busy}
-                      aria-label={`${TEST_GEN_E2E_REMOVE_FLOW} ${index + 1}`}
-                    >
-                      {TEST_GEN_E2E_REMOVE_FLOW}
-                    </Button>
-                  </div>
-                </li>
+                </fieldset>
               );
             })}
-          </ul>
+          </div>
         )}
         <div>
           <Button variant="secondary" small onClick={addFlow} disabled={busy}>

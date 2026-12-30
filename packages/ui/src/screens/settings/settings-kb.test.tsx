@@ -26,6 +26,23 @@ import {
 
 const SEED_VERSION_LINE = `Bilgi tabanı ${KB_SNAPSHOT_VERSION} • 21.12.2026 • Kaynak: ${KB_SOURCE_LABEL}`;
 const UPDATED_VERSION_LINE = `Bilgi tabanı ${KB_UPDATED_VERSION} • 22.12.2026 • Kaynak: ${KB_UPDATED_SOURCE_LABEL}`;
+const SEED_FACTS = { version: KB_SNAPSHOT_VERSION, date: '21.12.2026', source: KB_SOURCE_LABEL };
+const UPDATED_FACTS = {
+  version: KB_UPDATED_VERSION,
+  date: '22.12.2026',
+  source: KB_UPDATED_SOURCE_LABEL,
+};
+
+/** #38 UX-21: E-08 shows version facts once in a definition list. */
+function expectKbFacts(card: HTMLElement, facts: { version: string; date: string; source: string }) {
+  expect(within(card).getAllByText('Bilgi tabanı sürümü')).toHaveLength(1);
+  expect(within(card).getByText('Bilgi tabanı sürümü')).toBeInTheDocument();
+  expect(within(card).getByText(facts.version)).toBeInTheDocument();
+  expect(within(card).getByText('Bilgi tabanı tarihi')).toBeInTheDocument();
+  expect(within(card).getByText(facts.date)).toBeInTheDocument();
+  expect(within(card).getByText('Kaynağı')).toBeInTheDocument();
+  expect(within(card).getByText(facts.source)).toBeInTheDocument();
+}
 const KB_NETWORK_MESSAGE =
   'Bilgi tabanı güncellenemedi (kaynak sunucuya ulaşılamadı). Son başarılı sürüm kullanılmaya devam ediyor.';
 const SIGNATURE_MESSAGE =
@@ -35,7 +52,7 @@ async function openKbSettings() {
   const mock = createMock();
   await seedReady(mock);
   const rendered = renderApp(mock, '/settings/kb');
-  await screen.findByRole('heading', { level: 1, name: 'Bilgi tabanı ve kural paketleri' });
+  await screen.findByRole('heading', { level: 2, name: 'Bilgi tabanı ve kural paketleri' });
   return { mock, ...rendered };
 }
 
@@ -56,7 +73,7 @@ describe('settings area navigation (Gizlilik · Bilgi tabanı)', () => {
     await seedReady(mock);
     const { user } = renderApp(mock, '/settings');
     // `/settings` redirects to Gizlilik (E-06).
-    expect(await screen.findByRole('heading', { level: 1, name: 'Gizlilik' })).toBeInTheDocument();
+    expect(await screen.findByRole('heading', { level: 2, name: 'Gizlilik' })).toBeInTheDocument();
 
     const nav = screen.getByRole('navigation', { name: 'Ayarlar bölümleri' });
     expect(within(nav).getByRole('link', { name: 'Gizlilik' })).toHaveAttribute('aria-current', 'page');
@@ -72,7 +89,7 @@ describe('settings area navigation (Gizlilik · Bilgi tabanı)', () => {
 
     await user.click(within(nav).getByRole('link', { name: 'Bilgi tabanı' }));
     expect(
-      await screen.findByRole('heading', { level: 1, name: 'Bilgi tabanı ve kural paketleri' }),
+      await screen.findByRole('heading', { level: 2, name: 'Bilgi tabanı ve kural paketleri' }),
     ).toBeInTheDocument();
     expect(within(nav).getByRole('link', { name: 'Bilgi tabanı' })).toHaveAttribute(
       'aria-current',
@@ -80,7 +97,7 @@ describe('settings area navigation (Gizlilik · Bilgi tabanı)', () => {
     );
 
     await user.click(within(nav).getByRole('link', { name: 'Gizlilik' }));
-    expect(await screen.findByRole('heading', { level: 1, name: 'Gizlilik' })).toBeInTheDocument();
+    expect(await screen.findByRole('heading', { level: 2, name: 'Gizlilik' })).toBeInTheDocument();
     // The sidebar "Ayarlar" link stays active across the settings area.
     expect(screen.getByRole('link', { name: 'Ayarlar' })).toHaveAttribute('aria-current', 'page');
   });
@@ -95,18 +112,14 @@ describe('E-08 Bilgi tabanı ve kural paketleri — fresh bundled-seed state', (
       .closest('section')!;
     // B-31 bundled-seed state
     expect(within(card).getByText(kbBundledSeedMessage(KB_SNAPSHOT_VERSION))).toBeInTheDocument();
-    expect(within(card).getByText(SEED_VERSION_LINE)).toBeInTheDocument();
-    expect(
-      within(card).getByText('Kural paketi .NET 2026.12.2, Angular 2026.12.2'),
-    ).toBeInTheDocument();
+    expectKbFacts(card, SEED_FACTS);
     const packs = within(card).getByRole('list', { name: 'Kural paketleri' });
     expect(within(packs).getAllByRole('listitem').map((li) => li.textContent)).toEqual([
       '.NET 2026.12.2 (14 kural)',
       'Angular 2026.12.2 (5 kural)',
     ]);
-    expect(
-      within(card).getByText('Son başarılı güncelleme: 21.12.2026 18:00 (gömülü başlangıç)'),
-    ).toBeInTheDocument();
+    expect(within(card).getByText('Son başarılı güncelleme')).toBeInTheDocument();
+    expect(within(card).getByText('21.12.2026 18:00 (gömülü başlangıç)')).toBeInTheDocument();
 
     // Accessible auto-update toggle (default on) with an explicit description.
     const toggle = screen.getByLabelText('Otomatik güncelleme');
@@ -147,7 +160,7 @@ describe('E-08 auto-update toggle (settings.get / settings.set)', () => {
 
     // Relaunch against the same backend state: the toggle stays off.
     renderApp(mock, '/settings/kb');
-    await screen.findByRole('heading', { level: 1, name: 'Bilgi tabanı ve kural paketleri' });
+    await screen.findByRole('heading', { level: 2, name: 'Bilgi tabanı ve kural paketleri' });
     await waitFor(() => expect(screen.getByLabelText('Otomatik güncelleme')).not.toBeChecked());
   });
 
@@ -156,7 +169,7 @@ describe('E-08 auto-update toggle (settings.get / settings.set)', () => {
     await seedReady(mock);
     await mock.call({ id: 's1', method: 'settings.set', params: { key: 'auto_update_kb', value: false } });
     const { user } = renderApp(mock, '/settings/kb');
-    await screen.findByRole('heading', { level: 1, name: 'Bilgi tabanı ve kural paketleri' });
+    await screen.findByRole('heading', { level: 2, name: 'Bilgi tabanı ve kural paketleri' });
     await waitFor(() => expect(screen.getByLabelText('Otomatik güncelleme')).not.toBeChecked());
 
     await user.click(screen.getByLabelText('Otomatik güncelleme'));
@@ -206,20 +219,14 @@ describe('E-08 [Şimdi güncelle] (kb.updateNow)', () => {
       'status',
     );
     await waitFor(() => expect(within(card()).getByText('Güncel')).toBeInTheDocument());
-    expect(within(card()).getByText(UPDATED_VERSION_LINE)).toBeInTheDocument();
-    expect(
-      within(card()).getByText('Kural paketi .NET 2026.12.3, Angular 2026.12.3'),
-    ).toBeInTheDocument();
+    expectKbFacts(card(), UPDATED_FACTS);
     const packs = within(card()).getByRole('list', { name: 'Kural paketleri' });
     expect(within(packs).getAllByRole('listitem').map((li) => li.textContent)).toEqual([
       '.NET 2026.12.3 (15 kural)',
       'Angular 2026.12.3 (6 kural)',
     ]);
-    expect(
-      within(card()).getByText(
-        `Son başarılı güncelleme: ${TEST_NOW_DISPLAY} (indirilen anlık görüntü)`,
-      ),
-    ).toBeInTheDocument();
+    expect(within(card()).getByText('Son başarılı güncelleme')).toBeInTheDocument();
+    expect(within(card()).getByText(`${TEST_NOW_DISPLAY} (indirilen anlık görüntü)`)).toBeInTheDocument();
 
     // History lists the KB and rule-pack rows (newest first) with time, kind, from → to and status.
     const history = await screen.findByRole('list', { name: 'Güncelleme geçmişi' });
@@ -289,8 +296,7 @@ describe('E-08 [Şimdi güncelle] (kb.updateNow)', () => {
       .closest('section')!;
     expect(within(card).getByText(kbErrorHeadline('2026.12.21'))).toBeInTheDocument();
     expect(within(card).getByText(KB_NETWORK_MESSAGE)).toBeInTheDocument();
-    expect(within(card).getByText(SEED_VERSION_LINE)).toBeInTheDocument();
-    expect(within(card).getByText('Kural paketi .NET 2026.12.2, Angular 2026.12.2')).toBeInTheDocument();
+    expectKbFacts(card, SEED_FACTS);
     expect(mock.getState().kb.active_version).toBe('2026.12.21');
     expect(screen.queryByText(`Bilgi tabanı güncellendi: ${KB_UPDATED_VERSION}`)).not.toBeInTheDocument();
 
@@ -322,7 +328,7 @@ describe('E-08 [Şimdi güncelle] (kb.updateNow)', () => {
     ).toBeInTheDocument();
     await waitFor(() => expect(screen.queryByRole('alert')).not.toBeInTheDocument());
     expect(
-      await within(card).findByText(UPDATED_VERSION_LINE),
+      await within(card).findByText(UPDATED_FACTS.version),
     ).toBeInTheDocument();
     expect(screen.getByTestId('kb-status')).toHaveTextContent(`Bilgi tabanı ${KB_UPDATED_VERSION}`);
     await waitFor(() => expect(within(history).getAllByRole('listitem')).toHaveLength(4));
@@ -479,9 +485,9 @@ describe('B-12 global KB error banner + top status bar', () => {
 
     // E-08 still shows the persistent error box; retry recovers.
     await user.click(screen.getByRole('link', { name: 'Ayarlar' }));
-    await screen.findByRole('heading', { level: 1, name: 'Gizlilik' });
+    await screen.findByRole('heading', { level: 2, name: 'Gizlilik' });
     await user.click(screen.getByRole('link', { name: 'Bilgi tabanı' }));
-    await screen.findByRole('heading', { level: 1, name: 'Bilgi tabanı ve kural paketleri' });
+    await screen.findByRole('heading', { level: 2, name: 'Bilgi tabanı ve kural paketleri' });
     const alert = await screen.findByRole('alert');
     expect(alert).toHaveTextContent(KB_NETWORK_MESSAGE);
     await user.click(within(alert).getByRole('button', { name: 'Yeniden dene' }));
@@ -547,7 +553,7 @@ describe('B-12 global KB error banner + top status bar', () => {
     const again = await screen.findByTestId('kb-banner');
     await user.click(within(again).getByRole('button', { name: 'Bilgi tabanına git' }));
     expect(
-      await screen.findByRole('heading', { level: 1, name: 'Bilgi tabanı ve kural paketleri' }),
+      await screen.findByRole('heading', { level: 2, name: 'Bilgi tabanı ve kural paketleri' }),
     ).toBeInTheDocument();
   });
 
@@ -590,8 +596,8 @@ describe('E-14 KB status card states (B-31)', () => {
       screen.getByRole('heading', { level: 2, name: 'Bilgi tabanı' }).closest('section')!;
 
     expect(within(card()).getByText(kbBundledSeedMessage('2026.12.21'))).toBeInTheDocument();
+    // E-14 keeps the shared B-31 card content (unchanged by the E-08 layout rötuş).
     expect(within(card()).getByText(SEED_VERSION_LINE)).toBeInTheDocument();
-    expect(within(card()).getByText('Kural paketi .NET 2026.12.2, Angular 2026.12.2')).toBeInTheDocument();
 
     // updating
     await act(async () => {
@@ -622,7 +628,7 @@ describe('E-14 KB status card states (B-31)', () => {
 
     await user.click(within(card()).getByRole('button', { name: 'Bilgi tabanını yönet' }));
     expect(
-      await screen.findByRole('heading', { level: 1, name: 'Bilgi tabanı ve kural paketleri' }),
+      await screen.findByRole('heading', { level: 2, name: 'Bilgi tabanı ve kural paketleri' }),
     ).toBeInTheDocument();
   });
 
@@ -657,8 +663,5 @@ describe('E-14 KB status card states (B-31)', () => {
     const card = screen.getByRole('heading', { level: 2, name: 'Bilgi tabanı' }).closest('section')!;
     expect(await within(card).findByText('Güncel')).toBeInTheDocument();
     expect(within(card).getByText(UPDATED_VERSION_LINE)).toBeInTheDocument();
-    expect(
-      within(card).getByText('Kural paketi .NET 2026.12.3, Angular 2026.12.3'),
-    ).toBeInTheDocument();
   });
 });

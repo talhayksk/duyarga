@@ -216,7 +216,7 @@ describe('E-12 evidence report — active-test section', () => {
     expect(await screen.findByRole('heading', { level: 1, name: 'Kanıt raporu' })).toBeInTheDocument();
     // Table of contents lists the section.
     const toc = await screen.findByRole('navigation', { name: 'İçindekiler' });
-    expect(within(toc).getByRole('button', { name: 'Aktif test' })).toBeInTheDocument();
+    expect(within(toc).getByRole('button', { name: /^Aktif test/ })).toBeInTheDocument();
 
     const section = (await screen.findByRole('heading', { level: 2, name: 'Aktif test' })).closest(
       'section',
@@ -226,13 +226,17 @@ describe('E-12 evidence report — active-test section', () => {
     expect(within(section).getByText('yerel kullanıcı • 21.12.2026 14:05')).toBeInTheDocument();
     expect(within(section).getByText('Kapsam')).toBeInTheDocument();
     expect(within(section).getByText(`${TARGET} (/)`)).toBeInTheDocument();
-    expect(within(section).getByText('Kontrol sınıfları')).toBeInTheDocument();
+    expect(within(section).getAllByText('Kontrol sınıfları').length).toBeGreaterThanOrEqual(1);
     expect(within(section).getByText('Bütçe kullanımı')).toBeInTheDocument();
-    expect(within(section).getByText('1/200')).toBeInTheDocument();
-    expect(within(section).getByText('Durdurma durumu')).toBeInTheDocument();
-    expect(within(section).getByText('Tamamlandı')).toBeInTheDocument();
+    expect(within(section).getAllByText('1/200').length).toBeGreaterThanOrEqual(1);
+    expect(within(section).getAllByText('Durdurma durumu').length).toBeGreaterThanOrEqual(1);
+    expect(within(section).getAllByText('Tamamlandı').length).toBeGreaterThanOrEqual(1);
 
-    expect(within(section).getByRole('heading', { level: 3, name: `Kanıt: ${ACTIVE_TITLE}` })).toBeInTheDocument();
+    // #34: evidence items moved into control-class groups (group heading + h4 items).
+    expect(
+      within(section).getByRole('heading', { level: 3, name: 'Güvenlik başlıkları ve yapılandırma — 1 bulgu' }),
+    ).toBeInTheDocument();
+    expect(within(section).getByRole('heading', { level: 4, name: `Kanıt: ${ACTIVE_TITLE}` })).toBeInTheDocument();
     expect(within(section).getByText('İstek özeti')).toBeInTheDocument();
     expect(within(section).getByText(/GET \/ HTTP\/1\.1/)).toBeInTheDocument();
     expect(within(section).getByText('Yanıt özeti')).toBeInTheDocument();
@@ -241,6 +245,6 @@ describe('E-12 evidence report — active-test section', () => {
 
     // The active finding is also part of the decisions section (same report, same decision flow).
     const decisions = screen.getByRole('heading', { level: 2, name: 'Bulgular ve kararlar' }).closest('section')!;
-    expect(within(decisions).getByRole('heading', { level: 3, name: ACTIVE_TITLE })).toBeInTheDocument();
+    expect(within(decisions).getAllByText(ACTIVE_TITLE).length).toBeGreaterThanOrEqual(1);
   });
 });

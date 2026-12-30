@@ -10,6 +10,8 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+import { resolveBundledBrowsersPath } from '../src/playwright.js';
+
 const here = dirname(fileURLToPath(import.meta.url));
 const runnerPath = join(here, '..', 'runner.js');
 
@@ -1134,6 +1136,88 @@ test('runE2e reports NO_E2E_CONFIG, NO_E2E_TESTS, BROWSER_MISSING, NPM_DEPS_MISS
     } finally {
       await sidecar.close();
       cleanup(workspace, runDir, stubDir);
+    }
+  }
+});
+
+// ---------------------------------------------------------------------------
+// Bundled Playwright vendor browsers path (P1 note): PLAYWRIGHT_BROWSERS_PATH
+// is set to <runner>/vendor/ms-playwright only when the caller did not set it.
+// ---------------------------------------------------------------------------
+
+test('resolveBundledBrowsersPath uses vendor/ms-playwright only when env is unset and the dir exists', () => {
+  const root = mkdtempSync(join(tmpdir(), 'duyarga-runner-vendor-'));
+  try {
+    assert.equal(resolveBundledBrowsersPath({}, root), null, 'absent directory leaves env untouched');
+    mkdirSync(join(root, 'vendor'), { recursive: true });
+    writeFileSync(join(root, 'vendor', 'ms-playwright'), 'not a directory', 'utf8');
+    assert.equal(resolveBundledBrowsersPath({}, root), null, 'a file is not a browsers directory');
+    rmSync(join(root, 'vendor', 'ms-playwright'), { force: true });
+    mkdirSync(join(root, 'vendor', 'ms-playwright'), { recursive: true });
+    const expected = join(root, 'vendor', 'ms-playwright');
+    assert.equal(resolveBundledBrowsersPath({}, root), expected);
+    assert.equal(resolveBundledBrowsersPath({ PLAYWRIGHT_BROWSERS_PATH: '' }, root), expected, 'empty value counts as unset');
+    assert.equal(resolveBundledBrowsersPath({ PLAYWRIGHT_BROWSERS_PATH: '   ' }, root), expected);
+    assert.equal(
+      resolveBundledBrowsersPath({ PLAYWRIGHT_BROWSERS_PATH: 'C:/custom/browsers' }, root),
+      null,
+      'explicit env value is never overridden',
+    );
+    assert.equal(resolveBundledBrowsersPath({ PLAYWRIGHT_BROWSERS_PATH: '0' }, root), null);
+  } finally {
+    cleanup(root);
+  }
+});
+
+test('runE2e passes the bundled browsers path to Playwright only when unset and the vendor directory exists', async () => {
+  const runnerRoot = join(here, '..');
+  const vendorRoot = join(runnerRoot, 'vendor');
+  const vendorDir = join(vendorRoot, 'ms-playwright');
+  const hadVendorDir = existsSync(vendorDir);
+  const hadVendorRoot = existsSync(vendorRoot);
+  const workspace = makeE2eWorkspace();
+  const runDir = tempDir('run');
+  const argsLog = join(workspace, 'env-log.txt');
+  const stub = `import { writeFileSync } from 'node:fs';\nconst value = process.env.PLAYWRIGHT_BROWSERS_PATH;\nwriteFileSync(${JSON.stringify(argsLog)}, value === undefined || value === '' ? 'MISSING' : value);\nprocess.exit(0);\n`;
+  const { dir: stubDir, cliPath } = writeStubCli(stub);
+  const runOnce = async (extraEnv) => {
+    rmSync(argsLog, { force: true });
+    const sidecar = new Sidecar(workspace, runDir, { DUYARGA_PLAYWRIGHT_CLI: cliPath, ...extraEnv });
+    try {
+      const response = await sidecar.request('runner.runE2e', {
+        run_id: 'run-vendor',
+        workspace,
+        config_path: 'playwright.config.ts',
+        timeout_ms: 10000,
+      });
+      assert.equal(response.error, undefined, JSON.stringify(response));
+      return readFileSync(argsLog, 'utf8');
+    } finally {
+      await sidecar.close();
+    }
+  };
+  try {
+    // 1) Env unset, no vendor directory -> the variable stays absent.
+    if (!hadVendorDir) {
+      assert.equal(await runOnce({ PLAYWRIGHT_BROWSERS_PATH: '' }), 'MISSING');
+    }
+    // 2) Env unset, vendor/ms-playwright directory present -> child receives it.
+    mkdirSync(vendorDir, { recursive: true });
+    assert.equal(await runOnce({ PLAYWRIGHT_BROWSERS_PATH: '' }), vendorDir);
+    // 3) Env explicitly provided -> preserved even though the vendor directory exists.
+    assert.equal(await runOnce({ PLAYWRIGHT_BROWSERS_PATH: 'C:/custom/browsers' }), 'C:/custom/browsers');
+  } finally {
+    await Promise.resolve();
+    cleanup(workspace, runDir, stubDir);
+    if (!hadVendorDir) {
+      rmSync(vendorDir, { recursive: true, force: true });
+      if (!hadVendorRoot) {
+        try {
+          rmSync(vendorRoot, { recursive: true, force: true });
+        } catch {
+          // best effort
+        }
+      }
     }
   }
 });

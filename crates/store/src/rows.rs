@@ -1,7 +1,15 @@
 //! Plain row structs returned by the repositories and inputs for inserts.
 //! Enum columns are parsed into `duyarga-contract` vocabulary types.
 
-use duyarga_contract::commands::{Consent, RulePackStatus, Workspace};
+use duyarga_contract::commands::{
+    AppUpdateChannel, AppUpdateCheckStatus, AppUpdateSignatureStatus, AppUpdateState, Consent,
+    RulePackStatus, Workspace,
+};
+use duyarga_contract::d_event::{
+    DBrowser, DBytesQuality, DCaptureBackend, DContentVisibility, DDirection, DExtensionInstallState,
+    DExtensionKind, DExtensionStatus, DEvent, DHostSource, DMonitoringPeriod, DPlatform, DProtocol,
+    DRecordsAction, DServiceState, DStopReason,
+};
 use duyarga_contract::vocab::{
     Confidence, ConsentKind, FindingStatus, Origin, ScanKind, ScanStatus, ScanTrigger, SessionStatus,
     Severity, WorkspaceKind,
@@ -2047,4 +2055,352 @@ pub struct NewAutoPlanStepRow<'a> {
     pub kind: &'a str,
     pub params_json: &'a str,
     pub state: &'a str,
+}
+
+// ---------------------------------------------------------------------------
+// Module D (#24-#28 / migration 0013)
+// ---------------------------------------------------------------------------
+
+pub const D_SERVICE_STATE_COLUMNS: &str = "id, state, consent_id, platform, service_version, \
+permissions_json, enabled_at, started_at, stopped_at, last_event_at, lost_events, \
+last_error_code, last_error_message";
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct DServiceStateRow {
+    pub id: i64,
+    pub state: DServiceState,
+    pub consent_id: Option<String>,
+    pub platform: DPlatform,
+    pub service_version: Option<String>,
+    pub permissions_json: Option<String>,
+    pub enabled_at: Option<String>,
+    pub started_at: Option<String>,
+    pub stopped_at: Option<String>,
+    pub last_event_at: Option<String>,
+    pub lost_events: u32,
+    pub last_error_code: Option<String>,
+    pub last_error_message: Option<String>,
+}
+
+impl DServiceStateRow {
+    pub fn from_row(row: &Row<'_>) -> rusqlite::Result<Self> {
+        let state: String = row.get("state")?;
+        let platform: String = row.get("platform")?;
+        Ok(Self {
+            id: row.get("id")?,
+            state: parse_enum(state, "d_service_state.state")?,
+            consent_id: row.get("consent_id")?,
+            platform: parse_enum(platform, "d_service_state.platform")?,
+            service_version: row.get("service_version")?,
+            permissions_json: row.get("permissions_json")?,
+            enabled_at: row.get("enabled_at")?,
+            started_at: row.get("started_at")?,
+            stopped_at: row.get("stopped_at")?,
+            last_event_at: row.get("last_event_at")?,
+            lost_events: row.get::<_, i64>("lost_events")? as u32,
+            last_error_code: row.get("last_error_code")?,
+            last_error_message: row.get("last_error_message")?,
+        })
+    }
+}
+
+pub const D_MONITORING_PERIOD_COLUMNS: &str =
+    "id, started_at, ended_at, stop_reason, records_action, event_count";
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct DMonitoringPeriodRow {
+    pub id: String,
+    pub started_at: String,
+    pub ended_at: Option<String>,
+    pub stop_reason: Option<DStopReason>,
+    pub records_action: DRecordsAction,
+    pub event_count: u32,
+}
+
+impl DMonitoringPeriodRow {
+    pub fn from_row(row: &Row<'_>) -> rusqlite::Result<Self> {
+        let stop_reason: Option<String> = row.get("stop_reason")?;
+        let records_action: String = row.get("records_action")?;
+        Ok(Self {
+            id: row.get("id")?,
+            started_at: row.get("started_at")?,
+            ended_at: row.get("ended_at")?,
+            stop_reason: parse_opt_enum(stop_reason, "d_monitoring_periods.stop_reason")?,
+            records_action: parse_enum(records_action, "d_monitoring_periods.records_action")?,
+            event_count: row.get::<_, i64>("event_count")? as u32,
+        })
+    }
+
+    pub fn to_contract(&self) -> DMonitoringPeriod {
+        DMonitoringPeriod {
+            id: self.id.clone(),
+            started_at: self.started_at.clone(),
+            ended_at: self.ended_at.clone(),
+            stop_reason: self.stop_reason,
+            records_action: self.records_action,
+            event_count: self.event_count,
+        }
+    }
+}
+
+pub struct NewDMonitoringPeriodRow<'a> {
+    pub id: &'a str,
+    pub started_at: &'a str,
+}
+
+pub const D_EVENT_COLUMNS: &str = "id, event_uuid, period_id, ts_utc, app_name, app_path, app_signer, \
+app_bundle_id, pid, dest_host, dest_host_source, dest_sni, dest_ip, dest_port, protocol, direction, \
+bytes_out, bytes_quality, capture_backend, content_visibility, agent_version, created_at";
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct DEventRow {
+    pub id: i64,
+    pub event_uuid: String,
+    pub period_id: Option<String>,
+    pub ts_utc: String,
+    pub app_name: String,
+    pub app_path: Option<String>,
+    pub app_signer: Option<String>,
+    pub app_bundle_id: Option<String>,
+    pub pid: Option<u32>,
+    pub dest_host: Option<String>,
+    pub dest_host_source: DHostSource,
+    pub dest_sni: Option<String>,
+    pub dest_ip: Option<String>,
+    pub dest_port: Option<u16>,
+    pub protocol: DProtocol,
+    pub direction: DDirection,
+    pub bytes_out: u64,
+    pub bytes_quality: DBytesQuality,
+    pub capture_backend: DCaptureBackend,
+    pub content_visibility: DContentVisibility,
+    pub agent_version: String,
+    pub created_at: String,
+}
+
+impl DEventRow {
+    pub fn from_row(row: &Row<'_>) -> rusqlite::Result<Self> {
+        let host_source: String = row.get("dest_host_source")?;
+        let protocol: String = row.get("protocol")?;
+        let direction: String = row.get("direction")?;
+        let bytes_quality: String = row.get("bytes_quality")?;
+        let capture_backend: String = row.get("capture_backend")?;
+        let content_visibility: String = row.get("content_visibility")?;
+        Ok(Self {
+            id: row.get("id")?,
+            event_uuid: row.get("event_uuid")?,
+            period_id: row.get("period_id")?,
+            ts_utc: row.get("ts_utc")?,
+            app_name: row.get("app_name")?,
+            app_path: row.get("app_path")?,
+            app_signer: row.get("app_signer")?,
+            app_bundle_id: row.get("app_bundle_id")?,
+            pid: row.get::<_, Option<i64>>("pid")?.map(|v| v as u32),
+            dest_host: row.get("dest_host")?,
+            dest_host_source: parse_enum(host_source, "d_events.dest_host_source")?,
+            dest_sni: row.get("dest_sni")?,
+            dest_ip: row.get("dest_ip")?,
+            dest_port: row.get::<_, Option<i64>>("dest_port")?.map(|v| v as u16),
+            protocol: parse_enum(protocol, "d_events.protocol")?,
+            direction: parse_enum(direction, "d_events.direction")?,
+            bytes_out: row.get::<_, i64>("bytes_out")? as u64,
+            bytes_quality: parse_enum(bytes_quality, "d_events.bytes_quality")?,
+            capture_backend: parse_enum(capture_backend, "d_events.capture_backend")?,
+            content_visibility: parse_enum(content_visibility, "d_events.content_visibility")?,
+            agent_version: row.get("agent_version")?,
+            created_at: row.get("created_at")?,
+        })
+    }
+
+    pub fn to_contract(&self) -> DEvent {
+        DEvent {
+            event_uuid: self.event_uuid.clone(),
+            ts_utc: self.ts_utc.clone(),
+            app: duyarga_contract::d_event::DApp {
+                name: self.app_name.clone(),
+                path: self.app_path.clone(),
+                signer: self.app_signer.clone(),
+                bundle_id: self.app_bundle_id.clone(),
+            },
+            pid: self.pid,
+            dest: duyarga_contract::d_event::DDest {
+                host: self.dest_host.clone(),
+                host_source: self.dest_host_source,
+                sni: self.dest_sni.clone(),
+                ip: self.dest_ip.clone(),
+                port: self.dest_port,
+                protocol: self.protocol,
+            },
+            direction: self.direction,
+            bytes_out: self.bytes_out,
+            bytes_quality: self.bytes_quality,
+            capture_backend: self.capture_backend,
+            content_visibility: self.content_visibility,
+            agent_version: self.agent_version.clone(),
+        }
+    }
+}
+
+pub struct NewDEventRow<'a> {
+    pub event_uuid: &'a str,
+    pub period_id: Option<&'a str>,
+    pub ts_utc: &'a str,
+    pub app_name: &'a str,
+    pub app_path: Option<&'a str>,
+    pub app_signer: Option<&'a str>,
+    pub app_bundle_id: Option<&'a str>,
+    pub pid: Option<u32>,
+    pub dest_host: Option<&'a str>,
+    pub dest_host_source: DHostSource,
+    pub dest_sni: Option<&'a str>,
+    pub dest_ip: Option<&'a str>,
+    pub dest_port: Option<u16>,
+    pub protocol: DProtocol,
+    pub bytes_out: u64,
+    pub bytes_quality: DBytesQuality,
+    pub capture_backend: DCaptureBackend,
+    pub agent_version: &'a str,
+    pub created_at: &'a str,
+}
+
+pub const D_EXTENSION_EVENT_COLUMNS: &str =
+    "id, period_id, ts_utc, browser, extension_version, site_host, kind, field_types_json, files_json";
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct DExtensionEventRow {
+    pub id: String,
+    pub period_id: Option<String>,
+    pub ts_utc: String,
+    pub browser: DBrowser,
+    pub extension_version: String,
+    pub site_host: String,
+    pub kind: DExtensionKind,
+    pub field_types_json: String,
+    pub files_json: Option<String>,
+}
+
+impl DExtensionEventRow {
+    pub fn from_row(row: &Row<'_>) -> rusqlite::Result<Self> {
+        let browser: String = row.get("browser")?;
+        let kind: String = row.get("kind")?;
+        Ok(Self {
+            id: row.get("id")?,
+            period_id: row.get("period_id")?,
+            ts_utc: row.get("ts_utc")?,
+            browser: parse_enum(browser, "d_extension_events.browser")?,
+            extension_version: row.get("extension_version")?,
+            site_host: row.get("site_host")?,
+            kind: parse_enum(kind, "d_extension_events.kind")?,
+            field_types_json: row.get("field_types_json")?,
+            files_json: row.get("files_json")?,
+        })
+    }
+}
+
+pub struct NewDExtensionEventRow<'a> {
+    pub id: &'a str,
+    pub period_id: Option<&'a str>,
+    pub ts_utc: &'a str,
+    pub browser: DBrowser,
+    pub extension_version: &'a str,
+    pub site_host: &'a str,
+    pub kind: DExtensionKind,
+    pub field_types_json: &'a str,
+    pub files_json: Option<&'a str>,
+}
+
+pub const D_EXTENSION_INSTALLATION_COLUMNS: &str =
+    "browser, state, extension_version, connected_at, last_seen_at, disabled_at, consent_id";
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct DExtensionInstallationRow {
+    pub browser: DBrowser,
+    pub state: DExtensionInstallState,
+    pub extension_version: Option<String>,
+    pub connected_at: Option<String>,
+    pub last_seen_at: Option<String>,
+    pub disabled_at: Option<String>,
+    pub consent_id: Option<String>,
+}
+
+impl DExtensionInstallationRow {
+    pub fn from_row(row: &Row<'_>) -> rusqlite::Result<Self> {
+        let browser: String = row.get("browser")?;
+        let state: String = row.get("state")?;
+        Ok(Self {
+            browser: parse_enum(browser, "d_extension_installations.browser")?,
+            state: parse_enum(state, "d_extension_installations.state")?,
+            extension_version: row.get("extension_version")?,
+            connected_at: row.get("connected_at")?,
+            last_seen_at: row.get("last_seen_at")?,
+            disabled_at: row.get("disabled_at")?,
+            consent_id: row.get("consent_id")?,
+        })
+    }
+
+    pub fn to_contract(&self) -> DExtensionStatus {
+        DExtensionStatus {
+            browser: self.browser,
+            state: self.state,
+            extension_version: self.extension_version.clone(),
+            connected_at: self.connected_at.clone(),
+            last_seen_at: self.last_seen_at.clone(),
+            disabled_at: self.disabled_at.clone(),
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// app_update_state (migration 0014, single row id = 1; never seeded)
+// ---------------------------------------------------------------------------
+
+pub const APP_UPDATE_STATE_COLUMNS: &str = "id, channel, current_version, latest_version, \
+last_checked_at, last_check_status, state, signature_status, last_error";
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct AppUpdateStateRow {
+    pub id: i64,
+    pub channel: AppUpdateChannel,
+    pub current_version: String,
+    pub latest_version: Option<String>,
+    pub last_checked_at: Option<String>,
+    pub last_check_status: AppUpdateCheckStatus,
+    pub state: AppUpdateState,
+    pub signature_status: Option<AppUpdateSignatureStatus>,
+    pub last_error: Option<String>,
+}
+
+impl AppUpdateStateRow {
+    /// Defaults synthesised before the first check (no seed row).
+    pub fn initial(current_version: &str) -> Self {
+        Self {
+            id: 1,
+            channel: AppUpdateChannel::Stable,
+            current_version: current_version.to_string(),
+            latest_version: None,
+            last_checked_at: None,
+            last_check_status: AppUpdateCheckStatus::Idle,
+            state: AppUpdateState::Idle,
+            signature_status: None,
+            last_error: None,
+        }
+    }
+
+    pub fn from_row(row: &Row<'_>) -> rusqlite::Result<Self> {
+        let channel: String = row.get("channel")?;
+        let last_check_status: String = row.get("last_check_status")?;
+        let state: String = row.get("state")?;
+        let signature_status: Option<String> = row.get("signature_status")?;
+        Ok(Self {
+            id: row.get("id")?,
+            channel: parse_enum(channel, "app_update_state.channel")?,
+            current_version: row.get("current_version")?,
+            latest_version: row.get("latest_version")?,
+            last_checked_at: row.get("last_checked_at")?,
+            last_check_status: parse_enum(last_check_status, "app_update_state.last_check_status")?,
+            state: parse_enum(state, "app_update_state.state")?,
+            signature_status: parse_opt_enum(signature_status, "app_update_state.signature_status")?,
+            last_error: row.get("last_error")?,
+        })
+    }
 }

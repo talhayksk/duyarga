@@ -1,12 +1,13 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Main window capabilities: core IPC (ipc command, event listen, window close) and the native folder dialog. No shell/fs/http plugin permissions are granted to the WebView; file system and network access stay inside the Rust core.",
+  "description": "Main window capabilities: core IPC (ipc command, event listen, window close), the native folder dialog and local OS notifications (D finding alerts). No shell/fs/http/process plugin permissions and no updater JS permissions are granted to the WebView; file system, network and update handling stay inside the Rust core.",
   "windows": ["main"],
   "permissions": [
     "core:default",
     "core:window:allow-close",
     "dialog:default",
-    "dialog:allow-open"
+    "dialog:allow-open",
+    "notification:default"
   ]
 }

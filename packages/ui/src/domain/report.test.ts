@@ -10,6 +10,7 @@ import {
   buildReportSessionOptions,
   defaultReportTargetPath,
   fileNameFromPath,
+  formatGroupSummary,
   pickReportSession,
   reportFileTimestamp,
   reportFormatFilter,
@@ -242,7 +243,12 @@ describe('round 4 adapter mappings (#09/#10)', () => {
     expect(view?.suggestedFileName).toBe('duyarga-kanit-raporu-2026-12-21-1405-siparisyonetimi');
     expect(view?.sections.map((s) => s.key)).toEqual(['summary', 'rescans']);
     expect(view?.sections[0]?.items[0]?.fields[0]).toEqual({ label: 'Bulgu sayısı', value: '6' });
-    expect(view?.sections[1]?.tables[0]).toEqual({ columns: ['A', 'B'], rows: [['1', '2']] });
+    expect(view?.sections[1]?.tables[0]).toEqual({
+      title: '',
+      columns: ['A', 'B'],
+      rows: [['1', '2']],
+    });
+    expect(view?.sections[0]?.groups).toEqual([]);
     expect(view?.summary.findingsByStatus.open).toBe(5);
     expect(view?.formats).toEqual([
       { format: 'pdf', label: 'PDF', extension: 'pdf', supported: false, reasonCode: 'pdf_platform_print_unavailable' },
@@ -256,6 +262,108 @@ describe('round 4 adapter mappings (#09/#10)', () => {
     expect(permissive?.formats.every((f) => f.supported)).toBe(true);
     expect(permissive?.sections).toEqual([]);
     expect(toReportPreviewView(null)).toBeNull();
+  });
+
+  it('parses ReportSection.groups and ReportTable.title and drops unknown group shapes (#34/#39)', () => {
+    const view = toReportPreviewView({
+      content: {
+        session_id: 's',
+        session_title: 't',
+        workspace_name: 'w',
+        generated_at: 'x',
+        suggested_file_name: 'f',
+        sections: [
+          {
+            key: 'findings_decisions',
+            title: 'Bulgular ve kararlar',
+            items: [],
+            tables: [{ title: 'Bulgu aileleri özeti', columns: ['Aile'], rows: [['XSS (CWE-79)']] }],
+            groups: [
+              {
+                key: 'cwe-79',
+                title: 'XSS (CWE-79)',
+                count: 3,
+                highest_severity: 'high',
+                severity_counts: { critical: 0, high: 2, medium: 1, low: 0, info: 0, unknown: 0 },
+                status_counts: { open: 2, verified: 1 },
+                items: [],
+                tables: [
+                  { title: 'Bulgular — XSS (CWE-79)', columns: ['Önem'], rows: [['Yüksek']] },
+                ],
+              },
+              { key: 'missing-title', count: 2 },
+              { key: 'bad-severity', title: 'X', count: 1, highest_severity: 'huge' },
+              { title: 'no-key', count: 1 },
+              { key: 'zero', title: 'Zero', count: 0 },
+            ],
+          },
+          // Only unknown group shapes → section dropped (no items/tables valid).
+          { key: 'broken', title: 'Bozuk', items: [], tables: [], groups: [{ key: 'x' }, null, 1] },
+          // Groups-only section stays present.
+          {
+            key: 'active_test',
+            title: 'Aktif test',
+            items: [],
+            tables: [],
+            groups: [{ key: 'active-tls-basics', title: 'TLS temelleri', count: 1, items: [], tables: [] }],
+          },
+        ],
+        summary: {},
+      },
+    });
+    expect(view?.sections.map((s) => s.key)).toEqual(['findings_decisions', 'active_test']);
+    const section = view!.sections[0]!;
+    expect(section.tables[0]?.title).toBe('Bulgu aileleri özeti');
+    expect(section.groups).toHaveLength(1);
+    expect(section.groups[0]).toEqual({
+      key: 'cwe-79',
+      title: 'XSS (CWE-79)',
+      count: 3,
+      highestSeverity: 'high',
+      severityCounts: { critical: 0, high: 2, medium: 1, low: 0, info: 0, unknown: 0 },
+      statusCounts: { open: 2, verified: 1 },
+      items: [],
+      tables: [{ title: 'Bulgular — XSS (CWE-79)', columns: ['Önem'], rows: [['Yüksek']] }],
+    });
+    const active = view!.sections[1]!;
+    expect(active.groups[0]?.highestSeverity).toBeNull();
+    expect(active.groups[0]?.statusCounts).toBeNull();
+  });
+
+  it('formatGroupSummary matches every summary in fixtures/finding-families.json', async () => {
+    const { readFileSync } = await import('node:fs');
+    const { resolve } = await import('node:path');
+    const fixture = JSON.parse(
+      readFileSync(resolve(__dirname, '../../../../fixtures/finding-families.json'), 'utf8'),
+    ) as {
+      summaries: {
+        name: string;
+        group: {
+          highest_severity?: string;
+          severity_counts: Record<'critical' | 'high' | 'medium' | 'low' | 'info' | 'unknown', number>;
+          status_counts?: Record<string, number>;
+        };
+        summary: string;
+      }[];
+    };
+    expect(fixture.summaries.length).toBeGreaterThan(0);
+    for (const item of fixture.summaries) {
+      expect(
+        formatGroupSummary({
+          highestSeverity: (item.group.highest_severity ?? null) as
+            | 'critical'
+            | 'high'
+            | 'medium'
+            | 'low'
+            | 'info'
+            | 'unknown'
+            | null,
+          severityCounts: item.group.severity_counts,
+          statusCounts: item.group.status_counts ?? null,
+        }),
+        item.name,
+      ).toBe(item.summary);
+    }
   });
 
   it('maps reports.export and report/own-edit errors to Turkish copy', () => {

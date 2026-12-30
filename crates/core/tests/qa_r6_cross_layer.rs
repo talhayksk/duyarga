@@ -498,12 +498,20 @@ fn active_findings_feed_decisions_ai_free_guidance_and_the_report_section() {
     for needle in ["yerel kullanıcı", TARGET, STATEMENT, scope_hash.as_str()] {
         assert!(auth_text.contains(needle), "authorization item missing {needle}: {auth_text}");
     }
-    let finding_items: Vec<&Value> = items
+    assert_eq!(items.len(), 1, "only the authorization record stays section-level");
+    let groups = active_section["groups"].as_array().unwrap();
+    assert!(!groups.is_empty(), "active groups present");
+    assert!(groups.iter().all(|g| {
+        g["tables"].as_array().unwrap().is_empty()
+            && g["items"].as_array().unwrap().len() as u64 == g["count"].as_u64().unwrap()
+    }));
+    let finding_items: Vec<&Value> = groups
         .iter()
+        .flat_map(|g| g["items"].as_array().unwrap().iter())
         .filter(|i| i["title"].as_str().unwrap_or("").starts_with("Aktif bulgu"))
         .collect();
     assert_eq!(finding_items.len(), 9, "one report item per active finding");
-    let items_text = items.iter().map(|i| i.to_string()).collect::<Vec<_>>().join("\n");
+    let items_text = groups.iter().map(|g| g.to_string()).collect::<Vec<_>>().join("\n");
     assert!(items_text.contains("Yeniden üretim adımları"), "reproduction steps in report body");
     assert!(items_text.contains(TARGET));
     assert!(items_text.contains("DUY-ACT-007"));

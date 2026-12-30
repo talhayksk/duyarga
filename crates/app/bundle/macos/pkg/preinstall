@@ -1,0 +1,29 @@
+#!/bin/sh
+# Duyarga macOS pkg preinstall (upgrade path).
+#
+# Runs as root BEFORE the new Duyarga.app is laid down by the Installer.
+# Purpose: if a previous Duyarga.app installed the D launchd daemon
+# (app.duyarga.d-service), remove that registration so the new app can be
+# installed cleanly. The D service binary removes its own launchd plist and
+# boots the job out; the data directory is NEVER touched here.
+#
+# NOTE: macOS Installer packages have NO uninstall hook. Use
+# bundle/macos/scripts/uninstall-macos.sh for removal (it also handles the
+# Network Extension system extension and the user-data choice).
+set -u
+
+DATA_DIR="/Library/Application Support/Duyarga/data"
+OLD_BIN="/Applications/Duyarga.app/Contents/MacOS/duyarga-d-service"
+
+if [ -x "$OLD_BIN" ]; then
+  "$OLD_BIN" uninstall --data-dir "$DATA_DIR" >/dev/null 2>&1 || true
+fi
+
+# Best-effort fallback if the old app binary is gone but the launchd plist is
+# left behind. Never fail the install.
+if [ -f "/Library/LaunchDaemons/app.duyarga.d-service.plist" ]; then
+  /bin/launchctl bootout system/app.duyarga.d-service >/dev/null 2>&1 || true
+  /bin/rm -f "/Library/LaunchDaemons/app.duyarga.d-service.plist" >/dev/null 2>&1 || true
+fi
+
+exit 0

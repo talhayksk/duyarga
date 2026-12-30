@@ -50,8 +50,39 @@ import type {
   AiProvidersListResult,
   AiUpdatedEvent,
   AppBootstrap,
+  AppUpdateCheckResult,
+  AppUpdateCheckStatus,
+  AppUpdateEvent,
+  AppUpdateInstallParams,
+  AppUpdateInstallResult,
+  AppUpdatePrepareInstallParams,
+  AppUpdatePrepareInstallResult,
+  AppUpdateState,
   Approval,
   ApprovalConfirmations,
+  DDeleteAllResult,
+  DDeleteEventsResult,
+  DEventItem,
+  DEventsDeleteParams,
+  DEventsEvent,
+  DEventsFilter,
+  DEventsGetParams,
+  DEventsListParams,
+  DEventsListResult,
+  DExtensionMatch,
+  DExtensionSetEnabledParams,
+  DExtensionStatus,
+  DExtensionStatusEvent,
+  DExtensionStatusResult,
+  DInstallProgressEvent,
+  DMonitoringPeriod,
+  DPrepareActivateParams,
+  DPrepareActivateResult,
+  DResolveStopChoiceParams,
+  DResolveStopChoiceResult,
+  DStatus,
+  DStatusEvent,
+  DStopResult,
   ApprovalsCancelParams,
   ApprovalsCancelResult,
   ApprovalsDecideParams,
@@ -87,6 +118,8 @@ import type {
   FixUpdatedEvent,
   LocalEndpointInfo,
   ReportContent,
+  ReportGroup,
+  Severity,
   ReportExportResult,
   ReportField,
   ReportFormat,
@@ -219,10 +252,12 @@ import {
 import {
   buildReportFileStem,
   fileNameFromPath,
+  formatGroupSummary,
   REPORT_FORMATS,
   reportFormatLabel,
 } from '../../domain/report';
 import { formatDateTime } from '../../domain/format';
+import { activeCheckClassFamily, findingFamily, type FindingFamily } from '../../domain/findingFamilies';
 import {
   FINDING_STATUS_LABELS,
   FINDING_STATUS_ORDER,
@@ -281,8 +316,13 @@ import {
   ACTIVE_ACCEPTED_BY,
   AI_PROVIDERS,
   ANGULAR_TEST_PLAN,
+  APP_UPDATE_AVAILABLE_VERSION,
   CLI_AGENT_ORDER,
+  D_SAMPLE_PERIOD_ID,
   DEFAULT_SETTINGS,
+  dDefaultStatus,
+  dSampleEvents,
+  dSampleExtensionItems,
   DOTNET_TEST_PLAN,
   E2E_CONFIG_FILE,
   E2E_TEST_PLAN,
@@ -355,6 +395,37 @@ export type {
   MockGitPreset,
 } from './fixtures';
 
+/**
+ * Module D activation outcome for the mock `approvals.decide` of a `d_activate`
+ * approval (mirrors S5a `dTestKit` `InstallOutcome`).
+ */
+export type MockDInstallOutcome =
+  | 'ok'
+  | 'elevation_denied'
+  | 'permission_required'
+  | 'install_failed'
+  | 'unsupported_kernel';
+
+/** Deterministic outcome of `appUpdate.*` in the mock (P3 / #32). */
+export type MockAppUpdateScenario =
+  | 'up_to_date'
+  | 'available'
+  | 'offline'
+  | 'check_error'
+  | 'network_error'
+  | 'signature_error'
+  | 'not_available'
+  | 'install_failed';
+
+export interface MockDOptions {
+  status?: Partial<DStatus>;
+  events?: DEventItem[];
+  extensionItems?: DExtensionMatch[];
+  installOutcome?: MockDInstallOutcome;
+  /** Test-only: caps `d.events.list` page size to exercise `next_cursor` paging. */
+  pageSizeOverride?: number;
+}
+
 export interface MockTransportOptions {
   /** Clock used for timestamps; inject a fixed clock in tests. */
   now?: () => Date;
@@ -364,6 +435,10 @@ export interface MockTransportOptions {
   autoTick?: boolean;
   /** Interval between automatic scan progress frames in ms. */
   tickMs?: number;
+  /** Module D mock state (S5b). Defaults to disabled + three sample events. */
+  d?: MockDOptions;
+  /** Application update scenario (P3). Defaults to `up_to_date`. */
+  appUpdate?: MockAppUpdateScenario;
 }
 
 interface RunningScan {
@@ -524,6 +599,7 @@ interface MockApproval {
     | 'active_run'
     | 'test_write'
     | 'package_update'
+    | 'd_activate'
     | MockGitApprovalKind;
   subject_type:
     | 'fix'
@@ -531,7 +607,8 @@ interface MockApproval {
     | 'generated_test'
     | 'package_update'
     | 'git_action'
-    | 'auto_plan_step';
+    | 'auto_plan_step'
+    | 'd_service';
   subject_id: string;
   status: MockApprovalStatus;
   payload: Record<string, unknown>;
@@ -862,11 +939,36 @@ export class MockTransport {
   private readonly gates = new Map<string, Array<Promise<void>>>();
   private readonly failures = new Map<string, IpcErrorPayload[]>();
 
+  /* Module D (S5b): state machine mirroring S5a dTestKit and the S0 core. */
+  private readonly dStatus: DStatus;
+  private dEvents: DEventItem[];
+  private dExtensionItems: DExtensionMatch[];
+  private readonly dInstallOutcome: MockDInstallOutcome;
+  private readonly dPageSizeOverride: number | null;
+  private dApprovalSeq = 0;
+
+  /* Application update (#32 / P3). */
+  private readonly appUpdateScenario: MockAppUpdateScenario;
+  private appUpdateCheckStatus: AppUpdateCheckStatus = 'idle';
+  private appUpdateState: AppUpdateState = 'idle';
+  private appUpdateLatest: string | null = null;
+  private appUpdateErrorCode: string | null = null;
+  private appUpdatePending: { token: string; version: string; expiresAtMs: number } | null = null;
+  private appUpdateTokenSeq = 0;
+
   constructor(options: MockTransportOptions = {}) {
     this.now = options.now ?? (() => new Date());
     this.latencyMs = options.latencyMs ?? 0;
     this.autoTick = options.autoTick ?? false;
     this.tickMs = options.tickMs ?? 400;
+    const nowIso = this.now().toISOString();
+    const dOptions = options.d ?? {};
+    this.dStatus = { ...dDefaultStatus(), ...(dOptions.status ?? {}) };
+    this.dEvents = clone(dOptions.events ?? dSampleEvents(nowIso));
+    this.dExtensionItems = clone(dOptions.extensionItems ?? dSampleExtensionItems(nowIso));
+    this.dInstallOutcome = dOptions.installOutcome ?? 'ok';
+    this.dPageSizeOverride = dOptions.pageSizeOverride ?? null;
+    this.appUpdateScenario = options.appUpdate ?? 'up_to_date';
   }
 
   /* ---------------------------- Transport ---------------------------- */
@@ -935,6 +1037,26 @@ export class MockTransport {
     const list = this.failures.get(method) ?? [];
     list.push(error as unknown as IpcErrorPayload);
     this.failures.set(method, list);
+  }
+
+  /**
+   * Test/preview control for the D live stream (S5b): stores the events in the
+   * mock period and emits one `evt.d.events` batch (`events.len() <= 200`, plus
+   * `dropped`). Returns the emitted payload.
+   */
+  emitDEvents(events: DEventItem[], dropped = 0): DEventsEvent {
+    const batch = events.slice(0, 200);
+    this.dEvents.push(...batch);
+    const active = this.dStatus.active_period;
+    if (active) {
+      const added = batch.filter(
+        (item) => (item.period_id ?? D_SAMPLE_PERIOD_ID) === active.id,
+      ).length;
+      if (added > 0) active.event_count += added;
+    }
+    const payload: DEventsEvent = { events: clone(batch), dropped };
+    this.emit(EVENTS.dEvents, payload);
+    return payload;
   }
 
   emit(event: string, payload: unknown): void {
@@ -1547,7 +1669,7 @@ export class MockTransport {
 
   /** Seeds a prior completed scan/session (tests and preview deep links). */
   seedCompletedScan(
-    args: { workspacePath?: string; findingSet?: 'default' | 'none' } = {},
+    args: { workspacePath?: string; findingSet?: 'default' | 'none' | 'many' } = {},
   ): ScanSummary {
     const path = args.workspacePath ?? MOCK_PATHS.siparis;
     const ws = this.ensureWorkspace(path);
@@ -1616,6 +1738,18 @@ export class MockTransport {
     testResults: Record<string, TestResultItem[]>;
     /** #14: generated test rows (written or proposed). */
     generatedTests: GeneratedTest[];
+    /** S5b: current D status, stored events and extension submission rows. */
+    d: DStatus;
+    dEvents: DEventItem[];
+    dExtensionItems: DExtensionMatch[];
+    /** P3: application update state machine snapshot. */
+    appUpdate: {
+      checkStatus: AppUpdateCheckStatus;
+      state: AppUpdateState;
+      latestVersion: string | null;
+      errorCode: string | null;
+      pendingInstall: boolean;
+    };
   } {
     const findingsCounts: Record<string, number> = {};
     for (const [id, list] of this.sessions.entries()) findingsCounts[id] = list.length;
@@ -1661,6 +1795,16 @@ export class MockTransport {
         this.testRuns.map((record) => [record.run.id, clone(record.results)]),
       ),
       generatedTests: clone(this.generatedTests.map((test) => this.generatedTestWire(test))),
+      d: clone(this.dStatus),
+      dEvents: clone(this.dEvents),
+      dExtensionItems: clone(this.dExtensionItems),
+      appUpdate: {
+        checkStatus: this.appUpdateCheckStatus,
+        state: this.appUpdateState,
+        latestVersion: this.appUpdateLatest,
+        errorCode: this.appUpdateErrorCode,
+        pendingInstall: this.appUpdatePending !== null,
+      },
     };
   }
 
@@ -1862,6 +2006,32 @@ export class MockTransport {
         return this.autoPlanRejectAll(params as unknown as AutoPlanIdParams);
       case 'autoPlan.close':
         return this.autoPlanClose(params as unknown as AutoPlanIdParams);
+      case 'd.status':
+        return this.dStatusNow();
+      case 'd.prepareActivate':
+        return this.prepareDActivate(params as unknown as DPrepareActivateParams);
+      case 'd.stop':
+        return this.stopD();
+      case 'd.resolveStopChoice':
+        return this.resolveDStopChoice(params as unknown as DResolveStopChoiceParams);
+      case 'd.events.list':
+        return this.listDEvents(params as unknown as DEventsListParams);
+      case 'd.events.get':
+        return this.getDEvent(params as unknown as DEventsGetParams);
+      case 'd.events.delete':
+        return this.deleteDEvents(params as unknown as DEventsDeleteParams);
+      case 'd.events.deleteAll':
+        return this.deleteAllDEvents();
+      case 'd.extension.status':
+        return this.dExtensionStatus();
+      case 'd.extension.setEnabled':
+        return this.setDExtensionEnabled(params as unknown as DExtensionSetEnabledParams);
+      case 'appUpdate.check':
+        return this.checkAppUpdate();
+      case 'appUpdate.prepareInstall':
+        return this.prepareAppUpdateInstall(params as unknown as AppUpdatePrepareInstallParams);
+      case 'appUpdate.install':
+        return this.installAppUpdate(params as unknown as AppUpdateInstallParams);
       case 'runtime.stopAll':
         return this.stopAll();
       default:
@@ -1906,7 +2076,11 @@ export class MockTransport {
         connected: this.aiKey !== null,
         provider: this.aiKey ? this.aiKey.provider : null,
       },
-      d: { state: 'disabled', available: false, reason_code: 'device_level_disabled_by_default' },
+      d: {
+        state: this.dStatus.state,
+        available: this.dStatus.supported,
+        reason_code: 'device_level_disabled_by_default',
+      },
       privacy_text_id: PRIVACY_TEXT_ID,
       privacy_text_version: PRIVACY_TEXT_VERSION,
     };
@@ -2290,12 +2464,7 @@ export class MockTransport {
     const generation = this.sessionGenerations.get(sessionId) ?? 0;
     this.sessionGenerations.set(sessionId, generation + 1);
     if (spec.findingSet === 'none') return [];
-    return SAMPLE_FINDING_DETAILS.map((base) => {
-      const finding = clone(base);
-      if (generation > 0) {
-        finding.finding_id = `${base.finding_id}-s${generation + 1}`;
-        finding.fingerprint = `${base.fingerprint}-s${generation + 1}`;
-      }
+    const stamp = (finding: FindingDetail): FindingDetail => {
       finding.first_seen_at = startedAt;
       finding.last_seen_at = finishedAt;
       finding.created_at = finishedAt;
@@ -2303,7 +2472,55 @@ export class MockTransport {
       finding.first_scan_id = scanId;
       finding.last_scan_id = scanId;
       return finding;
+    };
+    const findings = SAMPLE_FINDING_DETAILS.map((base) => {
+      const finding = clone(base);
+      if (generation > 0) {
+        finding.finding_id = `${base.finding_id}-s${generation + 1}`;
+        finding.fingerprint = `${base.fingerprint}-s${generation + 1}`;
+      }
+      return stamp(finding);
     });
+    if (spec.findingSet === 'many') {
+      const suffix = generation > 0 ? `-s${generation + 1}` : '';
+      // Grouped sample: ten more XSS findings of the same family (cwe-79) ...
+      const xssTemplate = SAMPLE_FINDING_DETAILS.find((finding) => finding.cwe_id === 'CWE-79');
+      if (xssTemplate) {
+        for (let index = 1; index <= 10; index += 1) {
+          const extra = clone(xssTemplate);
+          extra.finding_id = `0193b7c4-9b${String(index).padStart(2, '0')}-7d52-8e10-71c2a4b6d9${String(
+            30 + index,
+          )}${suffix}`;
+          extra.fingerprint = `fp-code-dom-xss-${index}${suffix}`;
+          extra.title = `DOM XSS (bypassSecurityTrustHtml) #${index}`;
+          extra.location = {
+            file: `src/Siparis.Web/src/app/siparis/siparis-list-${index}.component.ts`,
+            start_line: 60 + index,
+            end_line: 60 + index,
+          };
+          findings.push(stamp(extra));
+        }
+      }
+      // ... and two more overposting findings (cwe-915) so two groups can collapse.
+      const overpostTemplate = SAMPLE_FINDING_DETAILS.find((finding) => finding.cwe_id === 'CWE-915');
+      if (overpostTemplate) {
+        for (let index = 1; index <= 2; index += 1) {
+          const extra = clone(overpostTemplate);
+          extra.finding_id = `0193b7c4-9c${String(index).padStart(2, '0')}-7d52-8e10-71c2a4b6d9${String(
+            60 + index,
+          )}${suffix}`;
+          extra.fingerprint = `fp-code-overpost-${index}${suffix}`;
+          extra.title = `Aşırı veri bağlama (overposting) ek ${index}`;
+          extra.location = {
+            file: `src/Siparis.Api/Controllers/SiparislerController${index}.cs`,
+            start_line: 30 + index,
+            end_line: 30 + index,
+          };
+          findings.push(stamp(extra));
+        }
+      }
+    }
+    return findings;
   }
 
   private startScan(p: ScanStartParams): Promise<ScanStartResult> {
@@ -2480,11 +2697,544 @@ export class MockTransport {
       cancelledTests.push(tests.run.id);
       this.finishTestRun(tests, 'cancelled');
     }
+    // S5b / D6: the single [Durdur] also stops an enabled D monitoring service
+    // (the closed period stays pending the keep/delete decision, E-47).
+    let dStopped = false;
+    if (this.dStatus.state === 'enabled') {
+      this.closeDPeriod('user_stop', this.nowIso());
+      dStopped = true;
+    }
     return {
       cancelled_scan_ids: id ? [id] : [],
       stopped_active_run_ids: stopped,
       cancelled_test_run_ids: cancelledTests,
+      d_stopped: dStopped,
     };
+  }
+
+  /* -------------------- Module D monitoring (S5b) -------------------- */
+
+  private dStatusNow(): DStatus {
+    this.requireConsent();
+    return clone(this.dStatus);
+  }
+
+  private dPeriodEventCount(periodId: string): number {
+    return this.dEvents.filter((item) => (item.period_id ?? D_SAMPLE_PERIOD_ID) === periodId).length;
+  }
+
+  private dStatusEventPayload(): DStatusEvent {
+    return {
+      state: this.dStatus.state,
+      lost_events: this.dStatus.lost_events,
+      ...(this.dStatus.last_event_at !== undefined
+        ? { last_event_at: this.dStatus.last_event_at }
+        : {}),
+    };
+  }
+
+  private emitDInstallStep(
+    step: DInstallProgressEvent['step'],
+    status: DInstallProgressEvent['status'],
+    errorCode?: string,
+  ): void {
+    this.emit(EVENTS.dInstallProgress, {
+      step,
+      status,
+      ...(errorCode !== undefined ? { error_code: errorCode } : {}),
+    } satisfies DInstallProgressEvent);
+  }
+
+  private emitDInstallOutcome(outcome: MockDInstallOutcome): void {
+    switch (outcome) {
+      case 'ok':
+        this.emitDInstallStep('elevation', 'ok');
+        this.emitDInstallStep('register', 'ok');
+        this.emitDInstallStep('start', 'ok');
+        this.emitDInstallStep('verify', 'ok');
+        break;
+      case 'elevation_denied':
+        this.emitDInstallStep('elevation', 'denied', 'D_ELEVATION_DENIED');
+        break;
+      case 'permission_required':
+        this.emitDInstallStep('elevation', 'ok');
+        this.emitDInstallStep('register', 'denied', 'D_PERMISSION_REQUIRED');
+        break;
+      case 'install_failed':
+        this.emitDInstallStep('elevation', 'ok');
+        this.emitDInstallStep('register', 'ok');
+        this.emitDInstallStep('start', 'failed', 'D_INSTALL_FAILED');
+        break;
+      case 'unsupported_kernel':
+        this.emitDInstallStep('elevation', 'ok');
+        this.emitDInstallStep('register', 'failed', 'UNSUPPORTED_KERNEL');
+        break;
+    }
+  }
+
+  private failDInstall(code: string): DStatus {
+    this.dStatus.state = 'disabled';
+    this.dStatus.service_running = false;
+    this.dStatus.last_error_code = code;
+    this.dStatus.last_error_message = code;
+    this.emit(EVENTS.dStatus, this.dStatusEventPayload());
+    return clone(this.dStatus);
+  }
+
+  private prepareDActivate(p: DPrepareActivateParams): DPrepareActivateResult {
+    this.requireConsent();
+    const ids = Array.isArray(p.consent_ids) ? p.consent_ids : [];
+    const granted = ids
+      .map((id) => this.consents.find((c) => c.id === id && c.granted && c.revoked_at === null))
+      .filter((c): c is Consent => c !== undefined);
+    const activation = granted.find((c) => c.kind === 'd_activation');
+    const statement = granted.find((c) => c.kind === 'd_institution_statement');
+    if (ids.length !== 2 || ids[0] === ids[1] || !activation || !statement) {
+      throw mockError('CONSENT_REQUIRED', 'The two D activation consents are required.', {
+        consent_kind: 'd_activation',
+      });
+    }
+    if (this.dStatus.state === 'enabled') {
+      throw mockError('D_ALREADY_ENABLED', 'Module D is already enabled.');
+    }
+    const clientRequestId = p.client_request_id ?? null;
+    if (clientRequestId !== null) {
+      const existing = this.approvals.find(
+        (a) => a.kind === 'd_activate' && a.clientRequestId === clientRequestId,
+      );
+      if (existing) {
+        return { approval_id: existing.approval_id, approval: this.approvalWire(existing) };
+      }
+    }
+    this.dApprovalSeq += 1;
+    const approvalId = `approval-d-${this.dApprovalSeq}`;
+    const approval: MockApproval = {
+      approval_id: approvalId,
+      session_id: null,
+      kind: 'd_activate',
+      subject_type: 'd_service',
+      subject_id: 'activate',
+      status: 'pending',
+      payload: {
+        consent_ids: [activation.id, statement.id],
+        platform: this.dStatus.platform,
+        app_version: appInfo().app_version,
+      },
+      payload_hash: 'payload-hash',
+      confirmations: null,
+      clientRequestId,
+      requested_at: this.nowIso(),
+      decided_at: null,
+      decided_by: null,
+      executed_at: null,
+      invalidated_reason: null,
+      result: null,
+    };
+    this.approvals.push(approval);
+    return { approval_id: approvalId, approval: this.approvalWire(approval) };
+  }
+
+  private decideDActivateApproval(
+    approval: MockApproval,
+    decision: 'approve' | 'reject',
+    now: string,
+  ): ApprovalsDecideResult {
+    approval.decided_at = now;
+    approval.decided_by = ACTIVE_ACCEPTED_BY;
+    if (decision === 'reject') {
+      approval.status = 'rejected';
+      this.emitDInstallOutcome('elevation_denied');
+      const rejected = this.failDInstall('D_ELEVATION_DENIED');
+      return { approval: this.approvalWire(approval), d_status: rejected };
+    }
+    approval.status = 'approved';
+    this.dStatus.state = 'enabling';
+    const outcome = this.dInstallOutcome;
+    this.emitDInstallOutcome(outcome);
+    if (outcome === 'ok') {
+      this.dStatus.state = 'enabled';
+      this.dStatus.enabled_at = now;
+      this.dStatus.started_at = now;
+      this.dStatus.stopped_at = undefined;
+      this.dStatus.service_installed = true;
+      this.dStatus.service_running = true;
+      this.dStatus.service_version = appInfo().app_version;
+      this.dStatus.last_error_code = undefined;
+      this.dStatus.last_error_message = undefined;
+      this.dStatus.active_period = {
+        id: D_SAMPLE_PERIOD_ID,
+        started_at: now,
+        records_action: 'pending',
+        event_count: this.dPeriodEventCount(D_SAMPLE_PERIOD_ID),
+      };
+      const consentIds = Array.isArray((approval.payload as { consent_ids?: unknown }).consent_ids)
+        ? ((approval.payload as { consent_ids: unknown[] }).consent_ids as unknown[])
+        : [];
+      if (typeof consentIds[0] === 'string') this.dStatus.consent_id = consentIds[0];
+      this.emit(EVENTS.dStatus, this.dStatusEventPayload());
+      approval.status = 'executed';
+      approval.executed_at = now;
+      return { approval: this.approvalWire(approval), d_status: clone(this.dStatus) };
+    }
+    const code =
+      outcome === 'elevation_denied'
+        ? 'D_ELEVATION_DENIED'
+        : outcome === 'permission_required'
+          ? 'D_PERMISSION_REQUIRED'
+          : outcome === 'unsupported_kernel'
+            ? 'UNSUPPORTED_KERNEL'
+            : 'D_INSTALL_FAILED';
+    const failed = this.failDInstall(code);
+    return { approval: this.approvalWire(approval), d_status: failed };
+  }
+
+  /**
+   * Closes the open monitoring period and disables D. `user_stop` leaves the
+   * period pending the keep/delete decision (E-47); `upgrade` closes it as
+   * `kept` with no prompt (application update, §13.6 #32).
+   */
+  private closeDPeriod(reason: 'user_stop' | 'upgrade', now: string): { periodId: string; eventCount: number } {
+    const active = this.dStatus.active_period;
+    const periodId = active?.id ?? D_SAMPLE_PERIOD_ID;
+    const eventCount = this.dPeriodEventCount(periodId);
+    if (reason === 'user_stop') {
+      const period: DMonitoringPeriod = {
+        id: periodId,
+        started_at: active?.started_at ?? now,
+        ended_at: now,
+        stop_reason: 'user_stop',
+        records_action: 'pending',
+        event_count: eventCount,
+      };
+      this.dStatus.pending_stop_period = period;
+    }
+    this.dStatus.state = 'disabled';
+    this.dStatus.active_period = undefined;
+    this.dStatus.stopped_at = now;
+    this.dStatus.service_running = false;
+    this.emit(EVENTS.dStatus, this.dStatusEventPayload());
+    return { periodId, eventCount };
+  }
+
+  private stopD(): DStopResult {
+    this.requireConsent();
+    if (this.dStatus.state !== 'enabled') {
+      throw mockError('D_NOT_ACTIVATED', 'Module D is not enabled.');
+    }
+    const { periodId, eventCount } = this.closeDPeriod('user_stop', this.nowIso());
+    return {
+      state: 'disabled',
+      period_id: periodId,
+      event_count: eventCount,
+      records_action: 'pending',
+    };
+  }
+
+  private resolveDStopChoice(p: DResolveStopChoiceParams): DResolveStopChoiceResult {
+    this.requireConsent();
+    const pending = this.dStatus.pending_stop_period;
+    if (!pending || pending.id !== p.period_id || pending.records_action !== 'pending') {
+      throw mockError('D_STOP_NOT_PENDING', 'The period is not awaiting a decision.', {
+        period_id: p.period_id,
+      });
+    }
+    if (p.action !== 'keep' && p.action !== 'delete') throw paramError('action');
+    let deletedEvents = 0;
+    if (p.action === 'delete') {
+      const before = this.dEvents.length;
+      this.dEvents = this.dEvents.filter(
+        (item) => (item.period_id ?? D_SAMPLE_PERIOD_ID) !== p.period_id,
+      );
+      deletedEvents = before - this.dEvents.length;
+    }
+    this.dStatus.pending_stop_period = undefined;
+    return {
+      period_id: p.period_id,
+      records_action: p.action === 'delete' ? 'deleted' : 'kept',
+      deleted_events: deletedEvents,
+      deleted_extension_events: 0,
+    };
+  }
+
+  private listDEvents(p: DEventsListParams): DEventsListResult {
+    this.requireConsent();
+    const filter: DEventsFilter = p.filter ?? {};
+    const requested = Math.min(200, Math.max(1, Math.trunc(p.limit ?? 50)));
+    const limit =
+      this.dPageSizeOverride !== null ? Math.min(requested, this.dPageSizeOverride) : requested;
+    let rows = this.dEvents.filter((item) => {
+      const event = item.event;
+      if (filter.app_name !== undefined && event.app.name !== filter.app_name) return false;
+      if (filter.dest_host !== undefined && event.dest.host !== filter.dest_host) return false;
+      if (filter.dest_ip !== undefined && event.dest.ip !== filter.dest_ip) return false;
+      if (filter.from_utc !== undefined && event.ts_utc < filter.from_utc) return false;
+      if (filter.to_utc !== undefined && event.ts_utc > filter.to_utc) return false;
+      if (filter.period_id !== undefined && item.period_id !== filter.period_id) return false;
+      return true;
+    });
+    rows = [...rows].sort((a, b) => {
+      if (a.event.ts_utc === b.event.ts_utc) return b.id - a.id;
+      return a.event.ts_utc < b.event.ts_utc ? 1 : -1;
+    });
+    const offset = p.cursor ? Number.parseInt(p.cursor.replace(/^cur-/, ''), 10) || 0 : 0;
+    const page = rows.slice(offset, offset + limit);
+    const nextCursor = offset + limit < rows.length ? `cur-${offset + limit}` : null;
+    const extensionItems = this.dExtensionItems.filter((match) => {
+      if (filter.dest_host !== undefined) return match.site_host === filter.dest_host;
+      return true;
+    });
+    return {
+      items: clone(page),
+      extension_items: clone(extensionItems),
+      next_cursor: nextCursor,
+    };
+  }
+
+  private getDEvent(p: DEventsGetParams): DEventItem {
+    this.requireConsent();
+    const uuid = String(p.event_uuid ?? '');
+    const found = this.dEvents.find((item) => item.event.event_uuid === uuid);
+    if (!found) throw mockError('NOT_FOUND', 'Event not found.', { event_uuid: uuid });
+    return clone(found);
+  }
+
+  private deleteDEvents(p: DEventsDeleteParams): DDeleteEventsResult {
+    this.requireConsent();
+    if (!Array.isArray(p.event_uuids)) throw paramError('event_uuids');
+    const uuids = new Set(p.event_uuids);
+    const before = this.dEvents.length;
+    this.dEvents = this.dEvents.filter((item) => !uuids.has(item.event.event_uuid));
+    return { deleted_events: before - this.dEvents.length, deleted_extension_events: 0 };
+  }
+
+  private deleteAllDEvents(): DDeleteAllResult {
+    this.requireConsent();
+    const deleted = this.dEvents.length;
+    this.dEvents = [];
+    this.dExtensionItems = [];
+    return { deleted_events: deleted, deleted_extension_events: 0 };
+  }
+
+  private dExtensionStatus(): DExtensionStatusResult {
+    this.requireConsent();
+    return {
+      items: clone(this.dStatus.extension),
+      d_enabled: this.dStatus.state === 'enabled',
+    };
+  }
+
+  private setDExtensionEnabled(p: DExtensionSetEnabledParams): DExtensionStatus {
+    this.requireConsent();
+    const browser = p.browser;
+    if (browser !== 'chrome' && browser !== 'edge' && browser !== 'firefox') {
+      throw paramError('browser');
+    }
+    if (typeof p.enabled !== 'boolean') throw paramError('enabled');
+    const enabled = p.enabled;
+    let item = this.dStatus.extension.find((entry) => entry.browser === browser);
+    if (enabled) {
+      const consentId = typeof p.consent_id === 'string' ? p.consent_id : '';
+      const consent = this.consents.find(
+        (c) =>
+          c.id === consentId &&
+          c.kind === 'extension_activation' &&
+          c.granted &&
+          c.revoked_at === null,
+      );
+      if (!consentId || !consent) {
+        throw mockError('CONSENT_REQUIRED', 'Extension activation consent required.', {
+          consent_kind: 'extension_activation',
+        });
+      }
+      if (this.dStatus.state !== 'enabled') {
+        throw mockError('D_NOT_ACTIVATED', 'Module D is not enabled.');
+      }
+      if (!item || item.state === 'not_installed') {
+        throw mockError('D_EXTENSION_NOT_AVAILABLE', 'Extension is not installed.', { browser });
+      }
+      item = { ...item, state: 'enabled', disabled_at: undefined };
+    } else if (!item) {
+      item = { browser, state: 'installed_disabled' };
+    } else {
+      item = { ...item, state: 'installed_disabled', disabled_at: this.nowIso() };
+    }
+    const updated = item;
+    this.dStatus.extension = this.dStatus.extension.map((entry) =>
+      entry.browser === browser ? updated : entry,
+    );
+    this.emit(EVENTS.dExtensionStatus, {
+      browser,
+      state: updated.state,
+    } satisfies DExtensionStatusEvent);
+    return clone(updated);
+  }
+
+  /* ---------------- Application update (#32 / P3) -------------------- */
+
+  private appUpdateChannel(): 'stable' | 'beta' {
+    return this.settingsValues.update_channel === 'beta' ? 'beta' : 'stable';
+  }
+
+  private appUpdateEventPayload(): AppUpdateEvent {
+    return {
+      state: this.appUpdateState,
+      ...(this.appUpdateLatest !== null ? { latest_version: this.appUpdateLatest } : {}),
+    };
+  }
+
+  private appUpdateScenarioHasUpdate(): boolean {
+    return (
+      this.appUpdateScenario === 'available' ||
+      this.appUpdateScenario === 'network_error' ||
+      this.appUpdateScenario === 'signature_error' ||
+      this.appUpdateScenario === 'not_available' ||
+      this.appUpdateScenario === 'install_failed'
+    );
+  }
+
+  private checkAppUpdate(): AppUpdateCheckResult {
+    this.requireConsent();
+    const current = appInfo().app_version;
+    const channel = this.appUpdateChannel();
+    if (this.appUpdateScenarioHasUpdate()) {
+      if (this.appUpdateState === 'failed') this.appUpdateState = 'idle';
+      this.appUpdateCheckStatus = 'available';
+      this.appUpdateErrorCode = null;
+      this.appUpdateLatest = APP_UPDATE_AVAILABLE_VERSION;
+      this.emit(EVENTS.appUpdate, this.appUpdateEventPayload());
+      return {
+        current_version: current,
+        channel,
+        latest_version: APP_UPDATE_AVAILABLE_VERSION,
+        status: 'available',
+      };
+    }
+    const result = (
+      status: AppUpdateCheckStatus,
+      errorCode?: string,
+      latest?: string,
+    ): AppUpdateCheckResult => {
+      this.appUpdateCheckStatus = status;
+      this.appUpdateErrorCode = errorCode ?? null;
+      if (latest !== undefined) this.appUpdateLatest = latest;
+      return {
+        current_version: current,
+        channel,
+        ...(this.appUpdateLatest !== null ? { latest_version: this.appUpdateLatest } : {}),
+        status,
+        ...(errorCode !== undefined ? { error_code: errorCode } : {}),
+      };
+    };
+    if (this.appUpdateScenario === 'up_to_date') {
+      return result('up_to_date', undefined, current);
+    }
+    if (this.appUpdateScenario === 'offline') {
+      return result('offline', 'APP_UPDATE_NETWORK');
+    }
+    return result('error', 'APP_UPDATE_FAILED');
+  }
+
+  private prepareAppUpdateInstall(
+    p: AppUpdatePrepareInstallParams,
+  ): AppUpdatePrepareInstallResult {
+    this.requireConsent();
+    const version = typeof p.version === 'string' ? p.version : '';
+    if (this.appUpdateState === 'installing') {
+      throw mockError('APP_UPDATE_FAILED', 'An update is already installing.', {
+        reason: 'installing',
+      });
+    }
+    if (
+      !version ||
+      this.appUpdateCheckStatus !== 'available' ||
+      this.appUpdateLatest !== version
+    ) {
+      throw mockError('APP_UPDATE_NOT_AVAILABLE', 'The version is not the available update.', {
+        reason: this.appUpdateCheckStatus !== 'available' ? 'not_available' : 'version_not_latest',
+      });
+    }
+    this.appUpdateTokenSeq += 1;
+    // 64 hex characters, deterministic per prepare call (single-use in-memory token).
+    const token = this.appUpdateTokenSeq.toString(16).padStart(8, '0').repeat(8);
+    this.appUpdatePending = {
+      token,
+      version,
+      expiresAtMs: this.now().getTime() + 600_000,
+    };
+    this.appUpdateState = 'downloading';
+    this.appUpdateErrorCode = null;
+    this.emit(EVENTS.appUpdate, this.appUpdateEventPayload());
+    return { confirm_token: token };
+  }
+
+  private installAppUpdate(p: AppUpdateInstallParams): AppUpdateInstallResult {
+    this.requireConsent();
+    const token = typeof p.confirm_token === 'string' ? p.confirm_token : '';
+    const pending = this.appUpdatePending;
+    if (!pending) {
+      throw mockError('APP_UPDATE_NOT_AVAILABLE', 'No pending install.', {
+        reason: 'no_pending_install',
+      });
+    }
+    if (token !== pending.token) {
+      throw mockError('APP_UPDATE_NOT_AVAILABLE', 'The confirmation token does not match.', {
+        reason: 'token_mismatch',
+      });
+    }
+    const nowMs = this.now().getTime();
+    if (nowMs > pending.expiresAtMs) {
+      this.appUpdatePending = null;
+      this.failAppUpdate('APP_UPDATE_NOT_AVAILABLE', pending.version, {
+        reason: 'expired_token',
+      });
+    }
+    if (this.appUpdateState !== 'downloading') {
+      throw mockError('APP_UPDATE_NOT_AVAILABLE', 'No download is in progress.', {
+        reason: 'not_downloading',
+      });
+    }
+    // Single use: the token is consumed before any work starts.
+    this.appUpdatePending = null;
+    // (1) Stop an enabled D service first (no prompt; the period closes as
+    // `upgrade` + `kept`, §13.6 #32 / §25.3 P0).
+    if (this.dStatus.state === 'enabled') {
+      this.closeDPeriod('upgrade', this.nowIso());
+    }
+    const version = pending.version;
+    const failCode =
+      this.appUpdateScenario === 'network_error'
+        ? 'APP_UPDATE_NETWORK'
+        : this.appUpdateScenario === 'signature_error'
+          ? 'APP_UPDATE_SIGNATURE'
+          : this.appUpdateScenario === 'not_available'
+            ? 'APP_UPDATE_NOT_AVAILABLE'
+            : this.appUpdateScenario === 'install_failed'
+              ? 'APP_UPDATE_FAILED'
+              : null;
+    if (failCode !== null) {
+      const stage =
+        failCode === 'APP_UPDATE_SIGNATURE'
+          ? 'verify'
+          : failCode === 'APP_UPDATE_NETWORK'
+            ? 'download'
+            : 'install';
+      this.failAppUpdate(failCode, version, { stage });
+    }
+    this.appUpdateState = 'installing';
+    this.appUpdateErrorCode = null;
+    this.emit(EVENTS.appUpdate, this.appUpdateEventPayload());
+    return { state: 'installing', installed_version: version };
+  }
+
+  private failAppUpdate(
+    code: string,
+    version: string,
+    extra: Record<string, unknown>,
+  ): never {
+    this.appUpdateState = 'failed';
+    this.appUpdateErrorCode = code;
+    this.emit(EVENTS.appUpdate, this.appUpdateEventPayload());
+    throw mockError(code, `Application update failed: ${code}`, { version, ...extra });
   }
 
   /* ----------------------------- Findings ---------------------------- */
@@ -4616,6 +5366,10 @@ export class MockTransport {
     ) {
       return this.decideGitApproval(approval, decision, now);
     }
+    // S5b: D activation approval (E-43 → E-44 install steps → enabled).
+    if (approval.kind === 'd_activate') {
+      return this.decideDActivateApproval(approval, decision, now);
+    }
     const fix = this.fixes.find((f) => f.detail.fix_id === approval.subject_id);
     if (!fix) {
       throw mockError('FIX_NOT_FOUND', `No fix with id ${approval.subject_id}`, {
@@ -5588,6 +6342,7 @@ export class MockTransport {
           },
         ],
         tables: [],
+        groups: [],
       },
       'summary',
     );
@@ -5609,38 +6364,105 @@ export class MockTransport {
               },
             ],
             tables: [],
+            groups: [],
           }
         : null,
       'kb_versions',
     );
 
-    // 3) findings_decisions (each finding: status + decision history)
-    push(
-      findings.length > 0
-        ? {
-            key: 'findings_decisions',
-            title: 'Bulgular ve kararlar',
-            items: findings.map((finding) => {
-              const fields: ReportField[] = [
-                field('Önem', SEVERITY_LABELS[finding.severity]),
-                field('Durum', FINDING_STATUS_LABELS[finding.status]),
-                field('Konum', formatFindingLocation(finding.location, 'full')),
-              ];
-              if (finding.cwe_id) fields.push(field('CWE', finding.cwe_id));
-              for (const decision of finding.decision_history) {
-                fields.push(field('Karar', reportDecisionLine(decision)));
-              }
-              return {
-                title: finding.title,
-                fields,
-                body: finding.snippet_masked ?? undefined,
-              };
-            }),
-            tables: [],
-          }
-        : null,
-      'findings_decisions',
-    );
+    // 3) findings_decisions (architecture §14.1: family groups + family/Kararlar tables)
+    if (findings.length > 0) {
+      const buckets = new Map<string, { family: FindingFamily; members: FindingDetail[] }>();
+      for (const finding of findings) {
+        const family = findingFamily(finding);
+        const bucket = buckets.get(family.key);
+        if (bucket) bucket.members.push(finding);
+        else buckets.set(family.key, { family, members: [finding] });
+      }
+      const findingGroups: ReportGroup[] = [...buckets.values()].map(({ family, members }) => {
+        const sorted = [...members].sort(compareFindings);
+        const highest = mockHighestSeverity(sorted);
+        return {
+          key: family.key,
+          title: family.title,
+          count: sorted.length,
+          ...(highest ? { highest_severity: highest } : {}),
+          severity_counts: mockSeverityCounts(sorted),
+          status_counts: mockStatusCounts(sorted),
+          items: [],
+          tables: [
+            {
+              title: `Bulgular — ${family.title}`,
+              columns: ['Önem', 'Durum', 'Bulgu', 'Konum', 'Kural', 'Kanıt (maskeli)'],
+              rows: sorted.map((finding) => [
+                SEVERITY_LABELS[finding.severity],
+                FINDING_STATUS_LABELS[finding.status],
+                finding.title,
+                formatFindingLocation(finding.location, 'full'),
+                finding.rule_id ?? '—',
+                finding.snippet_masked ?? '—',
+              ]),
+            },
+          ],
+        };
+      });
+      mockSortGroups(findingGroups);
+      const familyRows = findingGroups.map((group) => {
+        const members = findings.filter((finding) => findingFamily(finding).key === group.key);
+        const cwes = [...new Set(members.map((finding) => finding.cwe_id).filter((c): c is string => !!c))];
+        return [
+          group.title,
+          cwes.length > 0 ? cwes.join(', ') : '—',
+          String(group.count),
+          String(group.severity_counts.critical),
+          String(group.severity_counts.high),
+          String(group.severity_counts.medium),
+          String(group.severity_counts.low),
+          String(group.severity_counts.info),
+          String(group.severity_counts.unknown),
+          group.highest_severity ? SEVERITY_LABELS[group.highest_severity] : '—',
+          mockStatusLine(group.status_counts),
+        ];
+      });
+      const decisionRows: string[][] = [];
+      for (const finding of findings) {
+        const family = findingFamily(finding);
+        for (const decision of finding.decision_history) {
+          decisionRows.push([finding.title, family.title, reportDecisionLine(decision)]);
+        }
+      }
+      push(
+        {
+          key: 'findings_decisions',
+          title: 'Bulgular ve kararlar',
+          items: [],
+          tables: [
+            {
+              title: 'Bulgu aileleri özeti',
+              columns: [
+                'Aile',
+                'CWE',
+                'Bulgu',
+                'Kritik',
+                'Yüksek',
+                'Orta',
+                'Düşük',
+                'Bilgi',
+                'Bilinmiyor',
+                'En yüksek',
+                'Durum',
+              ],
+              rows: familyRows,
+            },
+            { title: 'Kararlar', columns: ['Bulgu', 'Aile', 'Karar'], rows: decisionRows },
+          ],
+          groups: findingGroups,
+        },
+        'findings_decisions',
+      );
+    } else {
+      push(null, 'findings_decisions');
+    }
 
     // 4) approvals_changes (fixes with approval state, files and diff)
     push(
@@ -5668,6 +6490,7 @@ export class MockTransport {
               };
             }),
             tables: [],
+            groups: [],
           }
         : null,
       'approvals_changes',
@@ -5697,6 +6520,7 @@ export class MockTransport {
               };
             }),
             tables: [],
+            groups: [],
           }
         : null,
       'rescans',
@@ -5706,48 +6530,98 @@ export class MockTransport {
     const sessionActiveRuns = this.activeRuns
       .filter((record) => record.sessionId === sessionId)
       .sort((a, b) => (a.run.started_at < b.run.started_at ? -1 : 1));
-    push(
-      sessionActiveRuns.length > 0
-        ? {
-            key: 'active_test',
-            title: 'Aktif test',
-            items: sessionActiveRuns.flatMap((record) => {
-              const run = record.run;
-              const auth = record.authorization;
-              const runItem = {
-                title: `Aktif test: ${formatDateTime(run.started_at)}`,
-                fields: [
-                  field('Yazılı yetki onayı', `${auth.accepted_by} • ${formatDateTime(auth.accepted_at)}`),
-                  field(
-                    'Kapsam',
-                    auth.targets
-                      .map((target) => `${target.origin} (${target.path_prefix || '/'})`)
-                      .join(', '),
-                  ),
-                  field('Kontrol sınıfları', run.check_classes.map((cls) => activeCheckClassLabel(cls)).join(', ')),
-                  field('Bütçe kullanımı', `${run.requests_sent}/${run.budget_requests}`),
-                  field('Durdurma durumu', activeStopReasonLabel(run.stop_reason, run.status)),
-                ],
-              };
-              const evidenceItems = record.findings.map((finding) => ({
-                title: `Kanıt: ${finding.title}`,
-                fields: [
-                  field('Önem', SEVERITY_LABELS[finding.severity]),
-                  field('Durum', FINDING_STATUS_LABELS[finding.status]),
-                  field('Adres', finding.url),
-                  field('Kontrol', activeCheckClassLabel(finding.evidence.check_class)),
-                  field('İstek özeti', finding.evidence.request_summary),
-                  field('Yanıt özeti', finding.evidence.response_summary),
-                  field('Yeniden üretim adımları', finding.evidence.reproduction_steps.join(' ')),
-                ],
-              }));
-              return [runItem, ...evidenceItems];
-            }),
-            tables: [],
+    if (sessionActiveRuns.length > 0) {
+      const activeItems: ReportItem[] = [];
+      const activeRows: string[][] = [];
+      const activeBuckets = new Map<
+        string,
+        { family: FindingFamily; findings: ActiveRunFinding[]; items: ReportItem[] }
+      >();
+      for (const record of sessionActiveRuns) {
+        const run = record.run;
+        const auth = record.authorization;
+        activeItems.push({
+          title: `Aktif test: ${formatDateTime(run.started_at)}`,
+          fields: [
+            field('Yazılı yetki onayı', `${auth.accepted_by} • ${formatDateTime(auth.accepted_at)}`),
+            field(
+              'Kapsam',
+              auth.targets
+                .map((target) => `${target.origin} (${target.path_prefix || '/'})`)
+                .join(', '),
+            ),
+            field('Kontrol sınıfları', run.check_classes.map((cls) => activeCheckClassLabel(cls)).join(', ')),
+            field('Bütçe kullanımı', `${run.requests_sent}/${run.budget_requests}`),
+            field('Durdurma durumu', activeStopReasonLabel(run.stop_reason, run.status)),
+          ],
+        });
+        activeRows.push([
+          formatDateTime(run.started_at),
+          auth.accepted_by,
+          run.check_classes.map((cls) => activeCheckClassLabel(cls)).join(', '),
+          `${run.requests_sent}/${run.budget_requests}`,
+          activeStopReasonLabel(run.stop_reason, run.status),
+        ]);
+        for (const finding of record.findings) {
+          const family = activeCheckClassFamily(finding.evidence.check_class);
+          const bucket = activeBuckets.get(family.key);
+          const evidenceItem: ReportItem = {
+            title: `Kanıt: ${finding.title}`,
+            fields: [
+              field('Önem', SEVERITY_LABELS[finding.severity]),
+              field('Durum', FINDING_STATUS_LABELS[finding.status]),
+              field('Adres', finding.url),
+              field('Kontrol', activeCheckClassLabel(finding.evidence.check_class)),
+              field('İstek özeti', finding.evidence.request_summary),
+              field('Yanıt özeti', finding.evidence.response_summary),
+              field('Yeniden üretim adımları', finding.evidence.reproduction_steps.join(' ')),
+            ],
+          };
+          if (bucket) {
+            bucket.findings.push(finding);
+            bucket.items.push(evidenceItem);
+          } else {
+            activeBuckets.set(family.key, {
+              family,
+              findings: [finding],
+              items: [evidenceItem],
+            });
           }
-        : null,
-      'active_test',
-    );
+        }
+      }
+      const activeGroups: ReportGroup[] = [...activeBuckets.values()].map(({ family, findings, items }) => {
+        const highest = mockHighestSeverity(findings);
+        return {
+          key: family.key,
+          title: family.title,
+          count: findings.length,
+          ...(highest ? { highest_severity: highest } : {}),
+          severity_counts: mockSeverityCounts(findings),
+          status_counts: mockStatusCounts(findings),
+          items,
+          tables: [],
+        };
+      });
+      mockSortGroups(activeGroups);
+      push(
+        {
+          key: 'active_test',
+          title: 'Aktif test',
+          items: activeItems,
+          tables: [
+            {
+              title: 'Aktif test çalıştırmaları',
+              columns: ['Tarih', 'Kabul eden', 'Kontrol sınıfları', 'Bütçe', 'Durdurma durumu'],
+              rows: activeRows,
+            },
+          ],
+          groups: activeGroups,
+        },
+        'active_test',
+      );
+    } else {
+      push(null, 'active_test');
+    }
 
     // 7) test_results (#13/#15): run counts, failed tests and the skipped note.
     const sessionTestRuns = this.testRuns
@@ -5947,6 +6821,7 @@ export class MockTransport {
             title: 'Test sonuçları',
             items: testSectionItems,
             tables: [],
+            groups: [],
           }
         : null,
       'test_results',
@@ -6126,6 +7001,7 @@ export class MockTransport {
             title: 'Paket güncellemeleri',
             items: packageItems,
             tables: [],
+            groups: [],
           }
         : null,
       'package_updates',
@@ -6286,7 +7162,7 @@ export class MockTransport {
     }
     push(
       sessionActions.length > 0 || sessionPrs.length > 0 || sessionPlans.length > 0
-        ? { key: 'git_ci', title: GIT_REPORT_SECTION_TITLE, items: gitItems, tables: gitTables }
+        ? { key: 'git_ci', title: GIT_REPORT_SECTION_TITLE, items: gitItems, tables: gitTables, groups: [] }
         : null,
       'git_ci',
     );
@@ -8806,6 +9682,58 @@ function countStatus(findings: readonly FindingDetail[], status: string): number
   return findings.filter((finding) => finding.status === status).length;
 }
 
+const MOCK_SEVERITY_RANK: Record<Severity, number> = {
+  critical: 5,
+  high: 4,
+  medium: 3,
+  low: 2,
+  info: 1,
+  unknown: 0,
+};
+
+function mockSeverityCounts(findings: readonly { severity: Severity }[]): Record<Severity, number> {
+  const counts = { critical: 0, high: 0, medium: 0, low: 0, info: 0, unknown: 0 } as Record<Severity, number>;
+  for (const finding of findings) counts[finding.severity] += 1;
+  return counts;
+}
+
+function mockStatusCounts(findings: readonly { status: string }[]): Record<string, number> {
+  const counts: Record<string, number> = {};
+  for (const status of FINDING_STATUS_ORDER) counts[status] = 0;
+  for (const finding of findings) counts[finding.status] = (counts[finding.status] ?? 0) + 1;
+  return counts;
+}
+
+function mockHighestSeverity(findings: readonly { severity: Severity }[]): Severity | null {
+  let highest: Severity | null = null;
+  for (const finding of findings) {
+    if (highest === null || MOCK_SEVERITY_RANK[finding.severity] > MOCK_SEVERITY_RANK[highest]) {
+      highest = finding.severity;
+    }
+  }
+  return highest;
+}
+
+/** Architecture §14.1 group order: highest severity -> count desc -> title (tr-TR) -> key. */
+function mockSortGroups(groups: ReportGroup[]): ReportGroup[] {
+  return groups.sort((a, b) => {
+    const rankA = a.highest_severity ? MOCK_SEVERITY_RANK[a.highest_severity] : -1;
+    const rankB = b.highest_severity ? MOCK_SEVERITY_RANK[b.highest_severity] : -1;
+    if (rankB !== rankA) return rankB - rankA;
+    if (b.count !== a.count) return b.count - a.count;
+    const titleDiff = a.title.localeCompare(b.title, 'tr');
+    return titleDiff !== 0 ? titleDiff : a.key.localeCompare(b.key);
+  });
+}
+
+function mockStatusLine(counts: Record<string, number | undefined> | undefined): string {
+  if (!counts) return '—';
+  const parts = FINDING_STATUS_ORDER.filter((status) => (counts[status] ?? 0) > 0).map(
+    (status) => `${FINDING_STATUS_LABELS[status]} ${counts[status]}`,
+  );
+  return parts.length > 0 ? parts.join(', ') : '—';
+}
+
 function reportDecisionLine(decision: FindingDetail['decision_history'][number]): string {
   const parts = [formatDateTime(decision.decided_at), decision.decided_by, decisionOptionLabel(decision.option)];
   if (decision.own_proposal_text) parts.push(`Talimat: ${decision.own_proposal_text}`);
@@ -8905,6 +9833,24 @@ function renderMockReport(content: ReportContent, format: ReportFormat): string 
         if (item.body) lines.push('', '```', item.body, '```');
         lines.push('');
       }
+      for (const group of section.groups) {
+        lines.push(`### ${group.title} — ${group.count} bulgu`, '');
+        lines.push(
+          `_${formatGroupSummary({
+            highestSeverity: group.highest_severity ?? null,
+            severityCounts: group.severity_counts,
+            statusCounts: group.status_counts ?? null,
+          })}_`,
+          '',
+        );
+        for (const table of group.tables) {
+          lines.push(`#### ${table.title}`, '');
+          lines.push(`| ${table.columns.join(' | ')} |`);
+          lines.push(`| ${table.columns.map(() => '---').join(' | ')} |`);
+          for (const row of table.rows) lines.push(`| ${row.join(' | ')} |`);
+          lines.push('');
+        }
+      }
     }
     return lines.join('\n');
   }
@@ -8918,6 +9864,45 @@ function renderMockReport(content: ReportContent, format: ReportFormat): string 
               `<article><h3>${escapeHtml(item.title)}</h3><dl>${item.fields
                 .map((f) => `<dt>${escapeHtml(f.label)}</dt><dd>${escapeHtml(f.value)}</dd>`)
                 .join('')}</dl></article>`,
+          )
+          .join('')}${section.tables
+          .map(
+            (table) =>
+              `<h3>${escapeHtml(table.title)}</h3><table><thead><tr>${table.columns
+                .map((column) => `<th>${escapeHtml(column)}</th>`)
+                .join('')}</tr></thead><tbody>${table.rows
+                .map(
+                  (row) =>
+                    `<tr>${row.map((cell) => `<td>${escapeHtml(cell)}</td>`).join('')}</tr>`,
+                )
+                .join('')}</tbody></table>`,
+          )
+          .join('')}${section.groups
+          .map(
+            (group) =>
+              `<section class="group" id="grup-${escapeHtml(group.key)}"><h3>${escapeHtml(
+                group.title,
+              )} — ${group.count} bulgu</h3><p class="note">${escapeHtml(
+                formatGroupSummary({
+                  highestSeverity: group.highest_severity ?? null,
+                  severityCounts: group.severity_counts,
+                  statusCounts: group.status_counts ?? null,
+                }),
+              )}</p>${group.tables
+                .map(
+                  (table) =>
+                    `<div class="table-wrap"><table><caption>${escapeHtml(
+                      table.title,
+                    )}</caption><thead><tr>${table.columns
+                      .map((column) => `<th>${escapeHtml(column)}</th>`)
+                      .join('')}</tr></thead><tbody>${table.rows
+                      .map(
+                        (row) =>
+                          `<tr>${row.map((cell) => `<td>${escapeHtml(cell)}</td>`).join('')}</tr>`,
+                      )
+                      .join('')}</tbody></table></div>`,
+                )
+                .join('')}</section>`,
           )
           .join('')}</section>`,
     )

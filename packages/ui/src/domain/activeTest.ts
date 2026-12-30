@@ -443,6 +443,26 @@ export function activeRunTitle(run: Pick<ActiveRun, 'started_at'>): string {
   return `Aktif test • ${formatDateTime(run.started_at)}`;
 }
 
+/**
+ * E-25 header line with the date exactly once (#38 UX-11):
+ * "Aktif test • 21.12.2026 14:05 • Tamamlandı" (a different end time on the
+ * same day renders as "14:05 – 14:07"; another day shows the full end date).
+ */
+export function activeResultMetaLine(
+  run: Pick<ActiveRun, 'started_at' | 'finished_at' | 'status' | 'stop_reason'>,
+): string {
+  const start = formatDateTime(run.started_at);
+  let when = start;
+  if (run.finished_at) {
+    const end = formatDateTime(run.finished_at);
+    if (end !== start) {
+      const sameDay = end.slice(0, 10) === start.slice(0, 10);
+      when = sameDay ? `${start} – ${end.slice(11)}` : `${start} – ${end}`;
+    }
+  }
+  return `Aktif test • ${when} • ${activeStopReasonLabel(run.stop_reason, run.status)}`;
+}
+
 export function activeRunFindingCount(detail: ActiveRunDetail): number {
   return detail.findings.length;
 }

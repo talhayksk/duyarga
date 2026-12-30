@@ -1,0 +1,54 @@
+#!/bin/sh
+# Duyarga Debian prerm (dpkg maintainer script).
+#
+# On REMOVE (not on upgrade) stop and unregister an activated module D
+# service, best effort: a missing binary, a missing systemd or any error must
+# never block package removal. Local user data is NEVER deleted here - the
+# default is keep data (architecture 13.6 --keep-data decision). Removing the
+# package preserves ~/.local/share/app.duyarga.desktop; deletion is an
+# explicit user action (see deb/postrm and README.md).
+#
+# NOTE: the current duyarga-d-service CLI (S0) requires `--data-dir <abs>`
+# for every verb and has NO `--keep-data` flag; the keep-data decision is
+# therefore enforced by this script (it simply never deletes data).
+set -e
+
+resolve_data_dir() {
+  user="${SUDO_USER:-${DOAS_USER:-}}"
+  if [ -z "$user" ] && [ -n "${PKEXEC_UID:-}" ] && command -v getent >/dev/null 2>&1; then
+    user="$(getent passwd "$PKEXEC_UID" 2>/dev/null | cut -d: -f1)"
+  fi
+  home=""
+  if [ -n "$user" ] && [ "$user" != "root" ] && command -v getent >/dev/null 2>&1; then
+    home="$(getent passwd "$user" 2>/dev/null | cut -d: -f6)"
+  fi
+  [ -n "$home" ] || home="${HOME:-/root}"
+  xdg="${XDG_DATA_HOME:-}"
+  [ -n "$xdg" ] || xdg="${home}/.local/share"
+  printf '%s/app.duyarga.desktop' "$xdg"
+}
+
+if [ "$1" = "remove" ]; then
+  DATA_DIR="$(resolve_data_dir)"
+  D_BIN="/usr/bin/duyarga-d-service"
+
+  # 1) Ask the D service binary to remove its own systemd unit (disable --now,
+  #    rm unit, daemon-reload). Ignore all errors.
+  if [ -x "$D_BIN" ]; then
+    "$D_BIN" uninstall --data-dir "$DATA_DIR" >/dev/null 2>&1 || true
+  fi
+
+  # 2) Fallback when the binary could not run: remove only the unit the Rust
+  #    installer writes. Never touch user data or project files.
+  if [ -f /etc/systemd/system/duyarga-d-service.service ]; then
+    if command -v systemctl >/dev/null 2>&1; then
+      systemctl disable --now duyarga-d-service.service >/dev/null 2>&1 || true
+    fi
+    rm -f /etc/systemd/system/duyarga-d-service.service >/dev/null 2>&1 || true
+    if command -v systemctl >/dev/null 2>&1; then
+      systemctl daemon-reload >/dev/null 2>&1 || true
+    fi
+  fi
+fi
+
+exit 0

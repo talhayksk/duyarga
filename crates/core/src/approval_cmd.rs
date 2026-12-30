@@ -13,6 +13,7 @@ use crate::mapping::{approval_row_to_dto, map_scan_error, map_store_error, map_w
 use crate::scan_cmd::new_finding_row;
 use crate::test_fix_cmd::{load_session_workspace, rerun_test_fix_test};
 use duyarga_contract::commands::*;
+use duyarga_contract::d_cmd::DStatus;
 use duyarga_contract::error::{ApiError, ErrorCode};
 use duyarga_contract::event::{
     Event, FindingsUpdatedEvent, ScanProgressEvent, ScanUpdatedEvent, FixUpdatedEvent,
@@ -349,6 +350,13 @@ impl Engine {
                 } else {
                     (None, None)
                 };
+                // Rejecting a d_activate approval leaves D disabled with a
+                // denied elevation step and returns the D status (§13.2).
+                let d_status: Option<DStatus> = if row.kind == "d_activate" && changed {
+                    Some(self.reject_d_activate(&row)?)
+                } else {
+                    None
+                };
                 to_value(ApprovalsDecideResult {
                     approval: approval_row_to_dto(&updated)?,
                     active_run_id: None,
@@ -362,6 +370,7 @@ impl Engine {
                     pr_url: None,
                     plan_id,
                     step_id,
+                    d_status,
                 })
             }
             ApprovalDecision::Approve => {
@@ -376,7 +385,11 @@ impl Engine {
                 let mut pr_url: Option<String> = None;
                 let mut plan_id: Option<String> = None;
                 let mut step_id: Option<String> = None;
+                let mut d_status: Option<DStatus> = None;
                 match row.kind.as_str() {
+                    "d_activate" => {
+                        d_status = Some(self.approve_d_activate(&row, &payload, &now)?);
+                    }
                     "fix_apply" => {
                         test_run_id = self.approve_fix_apply(&row, &merged, &now)?;
                     }
@@ -437,6 +450,7 @@ impl Engine {
                     pr_url,
                     plan_id,
                     step_id,
+                    d_status,
                 })
             }
         }

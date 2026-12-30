@@ -367,11 +367,37 @@ fn node_usable_path(path: PathBuf) -> PathBuf {
     }
 }
 
-/// Resolves `runner.js`: `DUYARGA_RUNNER_PATH` → `<exe_dir>/../../packages/runner/runner.js`
-/// (development layout) → `<exe_dir>/runner/runner.js` (packaged layout, #29 later).
+/// Linux FHS resource directory where Tauri's `bundle.resources`
+/// (`./bundle/runner/` -> `runner/`) places the sidecar: `/usr/lib/Duyarga/runner/runner.js`.
+pub const LINUX_RUNNER_LIB_ROOT: &str = "/usr/lib";
+/// Product directory under the Linux library root.
+pub const LINUX_RUNNER_PRODUCT_DIR: &str = "Duyarga";
+
+/// Resolves `runner.js` in this order:
+/// 1. `DUYARGA_RUNNER_PATH` (a set-but-missing override is an explicit error);
+/// 2. development layout `<exe_dir>/../../packages/runner/runner.js`;
+/// 3. packaged layout next to the executable `<exe_dir>/runner/runner.js`
+///    (Windows installer `$INSTDIR\runner\`, Linux `/usr/bin/runner/`);
+/// 4. macOS app bundle `<exe_dir>/../Resources/runner/runner.js`
+///    (`Contents/MacOS/duyarga` -> `Contents/Resources/runner/runner.js`);
+/// 5. Linux FHS resource layout `/usr/lib/Duyarga/runner/runner.js`;
+/// 6. relative sibling `<exe_dir>/../lib/Duyarga/runner/runner.js`
+///    (`/usr/bin/duyarga` -> `/usr/lib/Duyarga/runner/runner.js`).
 /// Every returned path is node-loadable: on Windows the verbatim prefix that
 /// `canonicalize()` produces is stripped (BUG-R9-01).
 pub fn resolve_runner_path(exe_dir: &Path, env_override: Option<&Path>) -> Result<PathBuf, TestkitError> {
+    resolve_runner_path_in(exe_dir, env_override, Path::new(LINUX_RUNNER_LIB_ROOT))
+}
+
+/// Testable core of [`resolve_runner_path`]: `linux_lib_root` is `/usr/lib` in
+/// production and a temporary directory in tests, so every candidate -
+/// including the absolute Linux resource path - can be exercised with a fake
+/// directory tree without a real executable.
+pub fn resolve_runner_path_in(
+    exe_dir: &Path,
+    env_override: Option<&Path>,
+    linux_lib_root: &Path,
+) -> Result<PathBuf, TestkitError> {
     if let Some(path) = env_override {
         if path.is_file() {
             return Ok(node_usable_path(path.to_path_buf()));
@@ -381,13 +407,30 @@ pub fn resolve_runner_path(exe_dir: &Path, env_override: Option<&Path>) -> Resul
             format!("DUYARGA_RUNNER_PATH points to a missing file: {}", path.display()),
         ));
     }
-    let dev = exe_dir.join("..").join("..").join("packages").join("runner").join("runner.js");
-    if dev.is_file() {
-        return Ok(node_usable_path(dev.canonicalize().unwrap_or(dev)));
-    }
-    let packaged = exe_dir.join("runner").join("runner.js");
-    if packaged.is_file() {
-        return Ok(node_usable_path(packaged.canonicalize().unwrap_or(packaged)));
+    let candidates: Vec<PathBuf> = vec![
+        // Development layout: <exe_dir>/../../packages/runner/runner.js.
+        exe_dir.join("..").join("..").join("packages").join("runner").join("runner.js"),
+        // Packaged layout next to the executable: <exe_dir>/runner/runner.js.
+        exe_dir.join("runner").join("runner.js"),
+        // macOS .app bundle: Contents/MacOS -> Contents/Resources/runner/runner.js.
+        exe_dir.join("..").join("Resources").join("runner").join("runner.js"),
+        // Linux FHS resource layout: /usr/lib/Duyarga/runner/runner.js.
+        linux_lib_root
+            .join(LINUX_RUNNER_PRODUCT_DIR)
+            .join("runner")
+            .join("runner.js"),
+        // Sibling of a /usr/bin executable: ../lib/Duyarga/runner/runner.js.
+        exe_dir
+            .join("..")
+            .join("lib")
+            .join(LINUX_RUNNER_PRODUCT_DIR)
+            .join("runner")
+            .join("runner.js"),
+    ];
+    for candidate in candidates {
+        if candidate.is_file() {
+            return Ok(node_usable_path(candidate.canonicalize().unwrap_or(candidate)));
+        }
     }
     Err(TestkitError::new(
         TestkitErrorKind::RunnerMissing,

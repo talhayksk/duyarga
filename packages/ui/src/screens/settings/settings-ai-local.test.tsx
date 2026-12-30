@@ -26,7 +26,7 @@ async function openAi(mock?: MockTransport) {
   const m = mock ?? createMock();
   if (!mock) await seedReady(m);
   const rendered = renderApp(m, '/settings/ai');
-  await screen.findByRole('heading', { level: 1, name: 'AI anahtarı' });
+  await screen.findByRole('heading', { level: 2, name: 'AI anahtarı' });
   return { mock: m, ...rendered };
 }
 
@@ -84,7 +84,7 @@ describe('#33 E-07 connect: CLI and local', () => {
     expect(screen.queryByLabelText('API anahtarı')).not.toBeInTheDocument();
 
     // Live announcement + status bar label.
-    expect(await screen.findByText('Bağlandı: CLI: opencode (kendi oturumu)')).toHaveAttribute(
+    expect(await screen.findByText('Bağlantı kuruldu: CLI: opencode (kendi oturumu)')).toHaveAttribute(
       'role',
       'status',
     );
@@ -154,7 +154,7 @@ describe('#33 E-07 connect: CLI and local', () => {
     );
     expect(card.textContent).not.toContain('••••');
 
-    expect(await screen.findByText('Bağlandı: Yerel model — Ollama')).toHaveAttribute(
+    expect(await screen.findByText('Bağlantı kuruldu: Yerel model — Ollama')).toHaveAttribute(
       'role',
       'status',
     );
@@ -185,7 +185,7 @@ describe('#33 E-07 connect: CLI and local', () => {
     await seedReady(mock);
     mock.connectAi({ kind: 'cli', agentId: 'opencode' });
     const { user } = renderApp(mock, '/settings/ai');
-    await screen.findByRole('heading', { level: 1, name: 'AI anahtarı' });
+    await screen.findByRole('heading', { level: 2, name: 'AI anahtarı' });
     const region = await discoveryRows();
     await waitFor(() => expect(screen.getByText('AI: Bağlı (opencode CLI)')).toBeInTheDocument());
     const localButton = within(region).getByRole('button', { name: 'Bağlan: Ollama (llama3.2)' });

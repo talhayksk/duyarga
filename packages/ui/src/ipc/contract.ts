@@ -19,6 +19,33 @@
  */
 import {
   EVENT_NAMES,
+  type AppUpdateCheckResult,
+  type AppUpdateEvent,
+  type AppUpdateInstallParams,
+  type AppUpdateInstallResult,
+  type AppUpdatePrepareInstallParams,
+  type AppUpdatePrepareInstallResult,
+  type DDeleteAllResult,
+  type DDeleteEventsResult,
+  type DEventItem,
+  type DEventsDeleteParams,
+  type DEventsEvent,
+  type DEventsGetParams,
+  type DEventsListParams,
+  type DEventsListResult,
+  type DExtensionSetEnabledParams,
+  type DExtensionStatus,
+  type DExtensionStatusEvent,
+  type DExtensionStatusResult,
+  type DInstallProgressEvent,
+  type DMonitoringPeriod,
+  type DPrepareActivateParams,
+  type DPrepareActivateResult,
+  type DResolveStopChoiceParams,
+  type DResolveStopChoiceResult,
+  type DStatus,
+  type DStatusEvent,
+  type DStopResult,
   type ActiveRunDetail,
   type ActiveRunIdParams,
   type ActiveRunListParams,
@@ -399,5 +426,40 @@ export interface MethodMap {
   'autoPlan.retryStep': { params: AutoPlanStepIdParams; result: AutoPlanStepWire };
   'autoPlan.rejectAll': { params: AutoPlanIdParams; result: AutoPlan };
   'autoPlan.close': { params: AutoPlanIdParams; result: AutoPlan };
+  /* --- Module D monitoring (§13.2, S0 contract) --- */
+  'd.status': { params: NoParams; result: DStatus };
+  'd.prepareActivate': { params: DPrepareActivateParams; result: DPrepareActivateResult };
+  'd.stop': { params: NoParams; result: DStopResult };
+  'd.resolveStopChoice': {
+    params: DResolveStopChoiceParams;
+    result: DResolveStopChoiceResult;
+  };
+  'd.events.list': { params: DEventsListParams; result: DEventsListResult };
+  'd.events.get': { params: DEventsGetParams; result: DEventItem };
+  'd.events.delete': { params: DEventsDeleteParams; result: DDeleteEventsResult };
+  'd.events.deleteAll': { params: NoParams; result: DDeleteAllResult };
+  'd.extension.status': { params: NoParams; result: DExtensionStatusResult };
+  'd.extension.setEnabled': { params: DExtensionSetEnabledParams; result: DExtensionStatus };
+  /* --- Packaging P0: application update (#32, §13.6) --- */
+  'appUpdate.check': { params: NoParams; result: AppUpdateCheckResult };
+  'appUpdate.prepareInstall': {
+    params: AppUpdatePrepareInstallParams;
+    result: AppUpdatePrepareInstallResult;
+  };
+  'appUpdate.install': { params: AppUpdateInstallParams; result: AppUpdateInstallResult };
   'runtime.stopAll': { params: NoParams; result: RuntimeStopAllResult };
 }
+
+/**
+ * Typed payloads of the D module events (`evt.d.*`) and the application update
+ * event (`evt.appUpdate`). Names live in `EVENT_NAMES` (`EVENTS`).
+ */
+export type {
+  AppUpdateCheckResult,
+  AppUpdateEvent,
+  DEventsEvent,
+  DExtensionStatusEvent,
+  DInstallProgressEvent,
+  DMonitoringPeriod,
+  DStatusEvent,
+};

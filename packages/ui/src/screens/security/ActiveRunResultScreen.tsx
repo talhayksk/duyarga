@@ -19,7 +19,8 @@ import {
   toFindingActiveEvidenceView,
 } from '../../ipc/adapters';
 import { useActiveRunDetail } from '../../app/queries';
-import { formatDateTime } from '../../domain/format';
+import { groupActiveFindings } from './activeGrouping';
+import { FindingGroupSection } from './FindingGroupSection';
 import {
   ACTIVE_EVIDENCE_HIDE,
   ACTIVE_EVIDENCE_MASK_NOTE,
@@ -44,8 +45,7 @@ import {
   ACTIVE_RESULT_TITLE,
   ACTIVE_EVIDENCE_SECTION_TITLE,
   activeCheckClassLabel,
-  activeRunTitle,
-  activeStopReasonLabel,
+  activeResultMetaLine,
 } from '../../domain/activeTest';
 import { useAppStore } from '../../state/appStore';
 import { useActiveStore } from '../../state/activeStore';
@@ -65,6 +65,7 @@ export function ActiveRunResultScreen({ shell }: { shell: ShellData }) {
   const adoptRun = useActiveStore((s) => s.adoptRun);
   const setReportTarget = useAppStore((s) => s.setReportTarget);
   const [openEvidence, setOpenEvidence] = useState<Set<string>>(() => new Set());
+  const [collapsedGroups, setCollapsedGroups] = useState<Set<string>>(() => new Set());
 
   // The one-line stop notice belongs to the run just finished; clear it when
   // the result screen is left so a later visit does not repeat it.
@@ -139,13 +140,21 @@ export function ActiveRunResultScreen({ shell }: { shell: ShellData }) {
   const run = detail.run;
   const record = toActiveRunRecordView(detail);
   const findings = detail.findings;
+  const groups = groupActiveFindings(findings);
+
+  function toggleGroup(key: string) {
+    setCollapsedGroups((prev) => {
+      const next = new Set(prev);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
+  }
 
   return (
     <div className={styles.page}>
       <ScreenTitle>{ACTIVE_RESULT_TITLE}</ScreenTitle>
-      <p className={styles.muted}>
-        {activeRunTitle(run)} • {formatDateTime(run.started_at)} • {activeStopReasonLabel(run.stop_reason, run.status)}
-      </p>
+      <p className={styles.muted}>{activeResultMetaLine(run)}</p>
 
       {notice ? (
         <p role="status" className={styles.noticeStatus} data-testid="active-result-notice">
@@ -211,20 +220,36 @@ export function ActiveRunResultScreen({ shell }: { shell: ShellData }) {
             <p className={styles.lead}>{ACTIVE_RESULT_NO_FINDINGS}</p>
           </EmptyState>
         ) : (
-          <ul className={styles.findingList}>
-            {findings.map((finding) => {
-              const expanded = openEvidence.has(finding.finding_id);
+          <div className={styles.groups}>
+            {groups.map((group) => {
+              const collapsible = group.count > 1;
+              const expanded = collapsible ? !collapsedGroups.has(group.key) : true;
               return (
-                <li key={finding.finding_id}>
-                  <ActiveResultFindingCard
-                    finding={finding}
-                    expanded={expanded}
-                    onToggle={() => toggleEvidence(finding.finding_id)}
-                  />
-                </li>
+                <FindingGroupSection
+                  key={group.key}
+                  idPrefix="active-group"
+                  group={group}
+                  expanded={expanded}
+                  onToggle={collapsible ? () => toggleGroup(group.key) : undefined}
+                >
+                  <ul className={styles.findingList}>
+                    {group.items.map((finding) => {
+                      const evidenceOpen = openEvidence.has(finding.finding_id);
+                      return (
+                        <li key={finding.finding_id}>
+                          <ActiveResultFindingCard
+                            finding={finding}
+                            expanded={evidenceOpen}
+                            onToggle={() => toggleEvidence(finding.finding_id)}
+                          />
+                        </li>
+                      );
+                    })}
+                  </ul>
+                </FindingGroupSection>
               );
             })}
-          </ul>
+          </div>
         )}
       </section>
     </div>

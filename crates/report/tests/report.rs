@@ -1589,3 +1589,587 @@ fn git_ci_section_renders_ci_error_and_unknown_status_without_false_pass() {
     assert!(md.contains("GITHUB"));
     assert!(!md.contains("geçti"));
 }
+
+// ---------------------------------------------------------------------------
+// Round 14 / S0: ReportGroup grouping, family parity fixture, HTML/Markdown
+// group rendering and VS-07 brand palette (architecture §14.1).
+// ---------------------------------------------------------------------------
+
+const FAMILY_FIXTURE: &str = include_str!("../../../fixtures/finding-families.json");
+
+fn family_fixture() -> Value {
+    serde_json::from_str(FAMILY_FIXTURE).expect("fixture is valid JSON")
+}
+
+#[test]
+fn finding_families_fixture_parity_for_cases_and_summaries() {
+    use duyarga_contract::commands::ReportGroup;
+    use duyarga_contract::finding::Location;
+    use duyarga_report::families::{classify_family, group_summary, FamilyInput};
+
+    let fixture = family_fixture();
+    let cases = fixture["cases"].as_array().expect("cases");
+    assert!(cases.len() >= 20, "fixture covers all priority rows");
+    for case in cases {
+        let input = &case["input"];
+        let name = case["name"].as_str().unwrap_or("?");
+        let origin = match input["origin"].as_str().unwrap() {
+            "code" => Origin::Code,
+            "secret" => Origin::Secret,
+            "dependency" => Origin::Dependency,
+            "active" => Origin::Active,
+            other => panic!("{name}: unknown origin {other}"),
+        };
+        let location: Option<Location> = if input["location"].is_null() {
+            None
+        } else {
+            Some(serde_json::from_value(input["location"].clone()).expect("location parses"))
+        };
+        let family = classify_family(&FamilyInput {
+            origin,
+            rule_id: input["rule_id"].as_str(),
+            cwe_id: input["cwe_id"].as_str(),
+            cwe_title: input["cwe_title"].as_str(),
+            location: location.as_ref(),
+            check_class: None,
+        });
+        assert_eq!(family.key, case["expected"]["key"].as_str().unwrap(), "{name}: key");
+        assert_eq!(family.title, case["expected"]["title"].as_str().unwrap(), "{name}: title");
+    }
+
+    let summaries = fixture["summaries"].as_array().expect("summaries");
+    assert!(summaries.len() >= 4, "fixture covers highest-severity/None/zero/all-status cases");
+    for case in summaries {
+        let name = case["name"].as_str().unwrap_or("?");
+        let group: ReportGroup =
+            serde_json::from_value(case["group"].clone()).expect("group parses");
+        assert_eq!(group_summary(&group), case["summary"].as_str().unwrap(), "{name}");
+    }
+}
+
+fn custom_finding(
+    id: &str,
+    title: &str,
+    origin: Origin,
+    severity: Severity,
+    status: FindingStatus,
+    rule_id: Option<&str>,
+    cwe_id: Option<&str>,
+    cwe_title: Option<&str>,
+    location_json: &str,
+) -> FindingRow {
+    let mut row = finding_row(id, title, origin, severity, status);
+    row.rule_id = rule_id.map(|s| s.to_string());
+    row.cwe_id = cwe_id.map(|s| s.to_string());
+    row.cwe_title = cwe_title.map(|s| s.to_string());
+    row.location_json = location_json.to_string();
+    row.file_path = None;
+    row
+}
+
+fn grouped_data() -> SessionReportData {
+    let mut data = empty_data();
+    // 3 XSS findings (2 high + 1 medium), one critical deserialization, one
+    // secret, one rule-only, one dependency family, one single-member group.
+    data.findings = vec![
+        custom_finding("x1", "XSS <script>alert('x')</script>", Origin::Code, Severity::High, FindingStatus::Open, Some("DUY-NG-001"), Some("CWE-79"), Some("Cross-site Scripting"), r#"{"file":"src/a.ts","start_line":1,"end_line":1}"#),
+        custom_finding("x2", "İkinci XSS", Origin::Code, Severity::High, FindingStatus::Verified, Some("DUY-NET-010"), Some("CWE-79"), None, r#"{"file":"src/b.cs","start_line":2,"end_line":2}"#),
+        custom_finding("x3", "Üçüncü XSS", Origin::Code, Severity::Medium, FindingStatus::UntouchedUserDecision, Some("DUY-NG-001"), Some("CWE-79"), None, r#"{"file":"src/c.ts","start_line":3,"end_line":3}"#),
+        custom_finding("d1", "BinaryFormatter", Origin::Code, Severity::Critical, FindingStatus::Open, Some("DUY-NET-001"), Some("CWE-502"), Some("Deserialization"), r#"{"file":"src/d.cs","start_line":4,"end_line":4}"#),
+        custom_finding("s1", "AWS anahtarı", Origin::Secret, Severity::High, FindingStatus::Open, Some("DUY-SEC-AWSKEY"), None, None, r#"{"file":"src/appsettings.json","start_line":5,"end_line":5}"#),
+        custom_finding("r1", "Kural bulgusu", Origin::Code, Severity::Low, FindingStatus::Open, Some("DUY-NET-003"), None, None, r#"{"file":"src/e.cs","start_line":6,"end_line":6}"#),
+        custom_finding("p1", "Newtonsoft.Json 12.0.3", Origin::Dependency, Severity::High, FindingStatus::Open, None, Some("CWE-502"), None, r#"{"package":"Newtonsoft.Json","ecosystem":"NuGet","version":"12.0.3"}"#),
+        custom_finding("o1", "Diğer", Origin::Code, Severity::Unknown, FindingStatus::RiskAccepted, None, None, None, r#"{"file":"src/f.cs","start_line":7,"end_line":7}"#),
+    ];
+    data.decisions = vec![DecisionRow {
+        id: "dec-x".into(),
+        finding_id: "x1".into(),
+        session_id: "sess-1".into(),
+        option: "leave".into(),
+        status_before: FindingStatus::Open,
+        status_after: FindingStatus::UntouchedUserDecision,
+        user_note: None,
+        own_proposal_text: None,
+        ai_call_id: None,
+        fix_id: None,
+        approval_id: None,
+        rescan_scan_id: None,
+        outcome: None,
+        is_bulk: false,
+        decided_by: "yerel kullanıcı".into(),
+        decided_at: NOW.into(),
+        client_request_id: None,
+    }];
+    data
+}
+
+#[test]
+fn findings_are_grouped_by_family_ordered_and_deterministic() {
+    let data = grouped_data();
+    let content = build_content(&data, NOW).unwrap();
+    let section = content
+        .sections
+        .iter()
+        .find(|s| s.key == "findings_decisions")
+        .expect("findings section");
+    assert!(section.items.is_empty(), "grouped findings have no section-level items");
+    let table_titles: Vec<&str> = section.tables.iter().map(|t| t.title.as_str()).collect();
+    assert_eq!(table_titles, vec!["Bulgu aileleri özeti", "Kararlar"]);
+    let overview = &section.tables[0];
+    assert_eq!(overview.columns, vec!["Aile", "Bulgu", "Özet"]);
+    let decisions = &section.tables[1];
+    assert_eq!(
+        decisions.columns,
+        vec![
+            "Zaman",
+            "Kim",
+            "Bulgu",
+            "Aile",
+            "Seçenek",
+            "Kendi önerisi",
+            "Sonuç",
+            "Durum değişimi",
+            "Not"
+        ]
+    );
+    assert_eq!(decisions.rows[0][1], "yerel kullanıcı");
+    assert_eq!(decisions.rows[0][3], "XSS (CWE-79)", "Kararlar carries the family title after Bulgu");
+
+    // Groups: order = highest severity desc, count desc, title, key.
+    let groups = &section.groups;
+    assert_eq!(groups.len(), 6, "no empty group is produced");
+    let keys: Vec<&str> = groups.iter().map(|g| g.key.as_str()).collect();
+    assert_eq!(
+        keys,
+        vec![
+            "cwe-502",
+            "cwe-79",
+            "dep-nuget-newtonsoft-json-12-0-3",
+            "cwe-798",
+            "rule-duy-net-003",
+            "origin-code",
+        ]
+    );
+    assert_eq!(groups[0].highest_severity, Some(Severity::Critical));
+    assert_eq!(groups[0].count, 1, "a single-finding group is still a group");
+    let xss_group = groups.iter().find(|g| g.key == "cwe-79").unwrap();
+    assert_eq!(xss_group.count, 3);
+    assert_eq!(xss_group.highest_severity, Some(Severity::High));
+    assert_eq!(xss_group.severity_counts.critical, 0);
+    assert_eq!(xss_group.severity_counts.high, 2);
+    assert_eq!(xss_group.severity_counts.medium, 1);
+    assert_eq!(xss_group.severity_counts.low, 0);
+    assert_eq!(xss_group.severity_counts.info, 0);
+    assert_eq!(xss_group.severity_counts.unknown, 0);
+    let status_counts = xss_group.status_counts.as_ref().expect("finding group has status_counts");
+    assert_eq!(status_counts.len(), 5, "all five fixed status keys are always present");
+    assert_eq!(status_counts["open"], 1);
+    assert_eq!(status_counts["verified"], 1);
+    assert_eq!(status_counts["untouched_user_decision"], 1);
+    assert_eq!(status_counts["risk_accepted"], 0);
+    assert_eq!(status_counts["fixed_unverified"], 0);
+    assert!(xss_group.items.is_empty());
+    assert_eq!(xss_group.tables.len(), 1);
+    let xss_table = &xss_group.tables[0];
+    assert_eq!(xss_table.title, "Bulgular — XSS (CWE-79)");
+    assert_eq!(
+        xss_table.columns,
+        vec!["Önem", "Durum", "Bulgu", "Konum", "Kural", "Kanıt (maskeli)"]
+    );
+    assert_eq!(xss_table.rows.len(), 3);
+    // Within-group order is the existing data order.
+    assert_eq!(xss_table.rows[0][2], "XSS <script>alert('x')</script>");
+    assert_eq!(xss_table.rows[0][3], "src/a.ts:1");
+    assert_eq!(xss_table.rows[0][4], "DUY-NG-001");
+    assert_eq!(xss_table.rows[1][2], "İkinci XSS");
+    assert_eq!(xss_table.rows[2][1], "dokunulmadı (kullanıcı kararı)");
+    // High count-1 groups are ordered by tr-TR title: "Bağımlılık…" before "Gömülü…".
+    let high_single: Vec<&str> = groups
+        .iter()
+        .filter(|g| g.highest_severity == Some(Severity::High) && g.count == 1)
+        .map(|g| g.title.as_str())
+        .collect();
+    assert_eq!(
+        high_single,
+        vec!["Bağımlılık açığı — Newtonsoft.Json 12.0.3 (NuGet)", "Gömülü sırlar (CWE-798)"]
+    );
+    // Every group has count >= 1 and matching row/item counts.
+    for group in groups {
+        assert!(group.count >= 1);
+        assert!(group.status_counts.is_some());
+        assert_eq!(group.status_counts.as_ref().unwrap().len(), 5);
+        if group.tables.len() == 1 {
+            assert_eq!(group.tables[0].rows.len() as u32, group.count);
+        }
+    }
+    // No HashMap randomness: two builds serialize to identical bytes.
+    let a = serde_json::to_string(&build_content(&grouped_data(), NOW).unwrap()).unwrap();
+    let b = serde_json::to_string(&build_content(&grouped_data(), NOW).unwrap()).unwrap();
+    assert_eq!(a, b, "ReportContent is byte-identical across builds");
+    assert!(!a.contains("HashMap"));
+}
+
+#[test]
+fn group_ordering_tie_breakers_use_turkish_collation_and_key() {
+    use duyarga_contract::commands::{ReportGroup, ReportSeverityCounts};
+    use duyarga_report::families::{compare_groups, tr_collate};
+    use std::cmp::Ordering;
+
+    // Turkish alphabet: ç after c, ğ after g, ı before i, ö after o, ş after s, ü after u.
+    assert_eq!(tr_collate("ç", "d"), Ordering::Less);
+    assert_eq!(tr_collate("ğ", "h"), Ordering::Less);
+    assert_eq!(tr_collate("ı", "i"), Ordering::Less);
+    assert_eq!(tr_collate("I", "İ"), Ordering::Less, "I → ı, İ → i");
+    assert_eq!(tr_collate("ş", "t"), Ordering::Less);
+    assert_eq!(tr_collate("ü", "v"), Ordering::Less);
+
+    let make = |key: &str, title: &str, count: u32, severity: Option<Severity>| ReportGroup {
+        key: key.into(),
+        title: title.into(),
+        count,
+        highest_severity: severity,
+        severity_counts: ReportSeverityCounts {
+            critical: 0,
+            high: 0,
+            medium: 0,
+            low: 0,
+            info: 0,
+            unknown: 0,
+        },
+        status_counts: None,
+        items: vec![],
+        tables: vec![],
+    };
+    // Count desc before title.
+    assert_eq!(compare_groups(&make("a", "Z", 2, Some(Severity::Low)), &make("b", "A", 1, Some(Severity::Low))), Ordering::Less);
+    // Title tr-TR before key.
+    assert_eq!(compare_groups(&make("z", "İ", 1, Some(Severity::Low)), &make("a", "I", 1, Some(Severity::Low))), Ordering::Greater);
+    // Key is the last tie-breaker.
+    assert_eq!(compare_groups(&make("a", "Aynı", 1, Some(Severity::Low)), &make("b", "Aynı", 1, Some(Severity::Low))), Ordering::Less);
+    // None highest severity sorts after every severity.
+    assert_eq!(compare_groups(&make("a", "A", 9, None), &make("b", "B", 1, Some(Severity::Unknown))), Ordering::Greater);
+}
+
+fn active_data() -> SessionReportData {
+    let mut data = empty_data();
+    data.active_authorizations = vec![AuthorizationRow {
+        id: "auth-1".into(),
+        workspace_id: "ws-1".into(),
+        targets_json: r#"[{"origin":"https://app.example.com","path_prefix":"/"}]"#.into(),
+        scope_hash: "scope-hash".into(),
+        statement_version: "duyarga-active-terms-v1".into(),
+        confirm_ownership: true,
+        confirm_terms: true,
+        accepted_by: "Ayşe Yılmaz".into(),
+        accepted_at: NOW.into(),
+    }];
+    data.active_runs = vec![ActiveRunRow {
+        id: "ar-1".into(),
+        session_id: "sess-1".into(),
+        workspace_id: "ws-1".into(),
+        authorization_id: "auth-1".into(),
+        approval_id: None,
+        scope_hash: "scope-hash".into(),
+        check_classes_json: r#"["security_headers_config","tls_basics","auth_required_probe","input_reflection_probe"]"#.into(),
+        budget_requests: 200,
+        rate_limit_per_sec: 5,
+        protected_paths_json: "[]".into(),
+        reflection_probes_json: "[]".into(),
+        status: "completed".into(),
+        stop_reason: None,
+        requests_sent: 12,
+        findings_count: 5,
+        last_request_summary: None,
+        started_at: NOW.into(),
+        finished_at: Some(NOW.into()),
+    }];
+    let active_loc = r#"{"url":"https://app.example.com/","host":"app.example.com"}"#;
+    data.findings = vec![
+        custom_finding("a1", "CSP eksik", Origin::Active, Severity::Medium, FindingStatus::Open, Some("DUY-ACT-001"), Some("CWE-693"), Some("Protection Mechanism Failure"), active_loc),
+        custom_finding("a2", "HSTS eksik", Origin::Active, Severity::Low, FindingStatus::Open, Some("DUY-ACT-002"), Some("CWE-319"), Some("Cleartext Transmission"), active_loc),
+        custom_finding("a3", "Sertifika süresi", Origin::Active, Severity::Low, FindingStatus::Open, Some("DUY-ACT-010"), Some("CWE-295"), Some("Improper Certificate Validation"), active_loc),
+        custom_finding("a4", "Kimlik doğrulama yok", Origin::Active, Severity::High, FindingStatus::Open, Some("DUY-ACT-020"), Some("CWE-306"), Some("Missing Authentication"), active_loc),
+        custom_finding("a5", "Yansıma", Origin::Active, Severity::High, FindingStatus::Open, Some("DUY-ACT-021"), Some("CWE-79"), Some("XSS"), active_loc),
+    ];
+    data.active_evidence = vec![
+        ActiveEvidenceViewRow { evidence_id: "e1".into(), run_id: "ar-1".into(), finding_id: "a1".into(), check_class: "security_headers_config".into(), summary: "CSP yok".into(), reproduction_steps_json: r#"["GET /"]"#.into(), created_at: NOW.into(), method: Some("GET".into()), url: Some("https://app.example.com/".into()), request_summary_json: None, response_summary_json: None },
+        ActiveEvidenceViewRow { evidence_id: "e2".into(), run_id: "ar-1".into(), finding_id: "a2".into(), check_class: "security_headers_config".into(), summary: "HSTS yok".into(), reproduction_steps_json: "[]".into(), created_at: NOW.into(), method: Some("GET".into()), url: Some("https://app.example.com/".into()), request_summary_json: None, response_summary_json: None },
+        ActiveEvidenceViewRow { evidence_id: "e3".into(), run_id: "ar-1".into(), finding_id: "a3".into(), check_class: "tls_basics".into(), summary: "Sertifika".into(), reproduction_steps_json: "[]".into(), created_at: NOW.into(), method: Some("TLS".into()), url: Some("app.example.com:443".into()), request_summary_json: None, response_summary_json: None },
+        ActiveEvidenceViewRow { evidence_id: "e4".into(), run_id: "ar-1".into(), finding_id: "a4".into(), check_class: "auth_required_probe".into(), summary: "200 döndü".into(), reproduction_steps_json: "[]".into(), created_at: NOW.into(), method: Some("GET".into()), url: Some("https://app.example.com/admin".into()), request_summary_json: None, response_summary_json: None },
+        ActiveEvidenceViewRow { evidence_id: "e5".into(), run_id: "ar-1".into(), finding_id: "a5".into(), check_class: "input_reflection_probe".into(), summary: "Yansıdı".into(), reproduction_steps_json: "[]".into(), created_at: NOW.into(), method: Some("GET".into()), url: Some("https://app.example.com/search?q=x".into()), request_summary_json: None, response_summary_json: None },
+    ];
+    data
+}
+
+#[test]
+fn active_test_groups_by_check_class_and_labels_match_the_ui() {
+    let data = active_data();
+    let content = build_content(&data, NOW).unwrap();
+    let section = content
+        .sections
+        .iter()
+        .find(|s| s.key == "active_test")
+        .expect("active_test section");
+    // Section-level items: only the written authorization record.
+    assert_eq!(section.items.len(), 1);
+    assert_eq!(section.items[0].title, "Yazılı yetki onayı");
+    assert_eq!(section.tables.len(), 1);
+    assert_eq!(section.tables[0].title, "Aktif test çalıştırmaları");
+    assert!(section.tables[0].rows[0][2].contains("Giriş doğrulama (korumalı yollar)"));
+    assert!(section.tables[0].rows[0][2].contains("Girdi yansıması (GET parametresi)"));
+
+    let groups = &section.groups;
+    let keys: Vec<&str> = groups.iter().map(|g| g.key.as_str()).collect();
+    // High count-1 groups first (tr title: "Girdi…" < "Giriş…"), then medium, then low.
+    assert_eq!(
+        keys,
+        vec![
+            "active-input-reflection-probe",
+            "active-auth-required-probe",
+            "active-security-headers-config",
+            "active-tls-basics"
+        ]
+    );
+    let titles: Vec<&str> = groups.iter().map(|g| g.title.as_str()).collect();
+    assert_eq!(
+        titles,
+        vec![
+            "Girdi yansıması (GET parametresi)",
+            "Giriş doğrulama (korumalı yollar)",
+            "Güvenlik başlıkları ve yapılandırma",
+            "TLS temelleri"
+        ]
+    );
+    for group in groups {
+        assert!(group.tables.is_empty(), "active groups carry items, not tables");
+        assert_eq!(group.items.len() as u32, group.count);
+        assert!(group.items.iter().all(|item| item.title.starts_with("Aktif bulgu — ")));
+        assert!(group.status_counts.is_some());
+    }
+    let security = groups
+        .iter()
+        .find(|g| g.key == "active-security-headers-config")
+        .unwrap();
+    assert_eq!(security.count, 2);
+    assert_eq!(security.severity_counts.medium, 1);
+    assert_eq!(security.severity_counts.low, 1);
+    assert_eq!(security.highest_severity, Some(Severity::Medium));
+    // Active findings keep their CWE in item fields, never in the group title.
+    assert!(security.items[0].fields.iter().any(|f| f.label == "CWE" && f.value == "CWE-693"));
+    assert!(!security.title.contains("CWE"));
+
+    // HTML/Markdown render the same groups and items before tables/groups order.
+    let html = render_html(&content);
+    let md = render_markdown(&content);
+    assert!(html.contains("id=\"grup-active_test-active-auth-required-probe\""));
+    assert!(html.contains("<h3 id=\"grup-baslik-active_test-active-auth-required-probe\">Giriş doğrulama (korumalı yollar) — 1 bulgu</h3>"));
+    assert!(html.contains("<li><a href=\"#grup-active_test-active-auth-required-probe\">Giriş doğrulama (korumalı yollar) — 1 bulgu</a></li>"));
+    assert!(html.contains("<h4>Aktif bulgu — Kimlik doğrulama yok</h4>"));
+    let active_section = &html[html.find("<section id=\"bolum-active_test\">").unwrap()..];
+    let auth_pos = active_section.find("<article class=\"item\">\n<h3>Yazılı yetki onayı</h3>").unwrap();
+    let table_pos = active_section.find("<caption>Aktif test çalıştırmaları</caption>").unwrap();
+    let group_pos = active_section.find("<section class=\"group\" id=\"grup-active_test-active-").unwrap();
+    assert!(
+        auth_pos < table_pos && table_pos < group_pos,
+        "items → tables → groups (auth={auth_pos}, table={table_pos}, group={group_pos})"
+    );
+    assert!(md.contains("### Giriş doğrulama (korumalı yollar) — 1 bulgu"));
+    assert!(md.contains("#### Aktif bulgu — Kimlik doğrulama yok"));
+}
+
+#[test]
+fn html_group_ids_are_section_scoped_so_the_same_family_never_duplicates_an_id() {
+    // Active findings are grouped in both `findings_decisions` (by family) and
+    // `active_test` (by check class) with the same group key (`active-*`).
+    let data = active_data();
+    let content = build_content(&data, NOW).unwrap();
+    let html = render_html(&content);
+    assert_eq!(html, render_html(&content), "HTML stays deterministic");
+
+    let findings = content
+        .sections
+        .iter()
+        .find(|s| s.key == "findings_decisions")
+        .expect("findings section");
+    let active = content
+        .sections
+        .iter()
+        .find(|s| s.key == "active_test")
+        .expect("active section");
+    let findings_keys: Vec<&str> = findings.groups.iter().map(|g| g.key.as_str()).collect();
+    let active_keys: Vec<&str> = active.groups.iter().map(|g| g.key.as_str()).collect();
+    let shared: Vec<String> = findings_keys
+        .iter()
+        .filter(|k| active_keys.contains(k))
+        .map(|k| (*k).to_string())
+        .collect();
+    assert!(
+        !shared.is_empty(),
+        "test data must share at least one group key across both sections (findings={findings_keys:?}, active={active_keys:?})"
+    );
+
+    for key in &shared {
+        // Both section-scoped ids exist and the old unscoped id is gone.
+        assert!(html.contains(&format!("id=\"grup-findings_decisions-{key}\"")), "findings id for {key}");
+        assert!(html.contains(&format!("id=\"grup-baslik-findings_decisions-{key}\"")), "findings heading for {key}");
+        assert!(html.contains(&format!("aria-labelledby=\"grup-baslik-findings_decisions-{key}\"")), "findings aria for {key}");
+        assert!(html.contains(&format!("id=\"grup-active_test-{key}\"")), "active id for {key}");
+        assert!(html.contains(&format!("id=\"grup-baslik-active_test-{key}\"")), "active heading for {key}");
+        assert!(html.contains(&format!("aria-labelledby=\"grup-baslik-active_test-{key}\"")), "active aria for {key}");
+        assert!(!html.contains(&format!("id=\"grup-{key}\"")), "unscoped id must not remain for {key}");
+        // Table-of-contents links point at the scoped ids.
+        assert!(html.contains(&format!("href=\"#grup-findings_decisions-{key}\"")), "findings TOC link for {key}");
+        assert!(html.contains(&format!("href=\"#grup-active_test-{key}\"")), "active TOC link for {key}");
+    }
+
+    // Every id attribute in the whole document is unique and every TOC href
+    // fragment resolves to an existing id.
+    let mut ids: Vec<&str> = Vec::new();
+    let mut rest = html.as_str();
+    while let Some(pos) = rest.find("id=\"") {
+        let after = &rest[pos + 4..];
+        let end = after.find('"').expect("closing quote of id");
+        ids.push(&after[..end]);
+        rest = &after[end + 1..];
+    }
+    let mut unique = ids.clone();
+    unique.sort_unstable();
+    unique.dedup();
+    assert_eq!(unique.len(), ids.len(), "duplicate HTML id attributes: {ids:?}");
+    let mut rest = html.as_str();
+    while let Some(pos) = rest.find("href=\"#") {
+        let after = &rest[pos + 7..];
+        let end = after.find('"').expect("closing quote of href");
+        let target = &after[..end];
+        assert!(unique.contains(&target), "dead TOC link #{target}");
+        rest = &after[end + 1..];
+    }
+
+    // Markdown keeps its group headings once per section (no ids involved).
+    let md = render_markdown(&content);
+    assert_eq!(md, render_markdown(&content), "Markdown stays deterministic");
+    let md_heading = format!("### {}", findings.groups[0].title);
+    assert!(md.contains(&md_heading));
+}
+
+fn grouped_ten_xss_data() -> SessionReportData {
+    let mut data = grouped_data();
+    // Add 7 more XSS findings so the family has 10 members (UX-01 scenario).
+    for i in 4..=10 {
+        let id = format!("x{i}");
+        data.findings.push(custom_finding(
+            &id,
+            &format!("XSS bulgusu {i}"),
+            Origin::Code,
+            Severity::Medium,
+            FindingStatus::Open,
+            Some("DUY-NG-001"),
+            Some("CWE-79"),
+            None,
+            r#"{"file":"src/page.ts","start_line":10,"end_line":10}"#,
+        ));
+    }
+    data
+}
+
+#[test]
+fn html_markdown_render_group_sections_brand_css_and_keep_escaping() {
+    let data = grouped_ten_xss_data();
+    let content = build_content(&data, NOW).unwrap();
+    let html = render_html(&content);
+    let again = render_html(&content);
+    assert_eq!(html, again, "HTML is deterministic");
+    let md = render_markdown(&content);
+    assert_eq!(md, render_markdown(&content), "Markdown is deterministic");
+
+    // Group structure and heading levels: h2 section → h3 group → h4 item/table title.
+    assert!(html.contains("<section class=\"group\" id=\"grup-findings_decisions-cwe-79\" aria-labelledby=\"grup-baslik-findings_decisions-cwe-79\">"));
+    assert!(html.contains("<h3 id=\"grup-baslik-findings_decisions-cwe-79\">XSS (CWE-79) — 10 bulgu</h3>"));
+    assert!(html.contains("<p class=\"note\">En yüksek: Yüksek • Kritik 0 · Yüksek 2 · Orta 8 · Düşük 0 · Bilgi 0 · Bilinmiyor 0 • Durum: 8 açık, 1 dokunulmadı (kullanıcı kararı), 1 doğrulandı</p>"));
+    assert!(html.contains("<div class=\"table-wrap\">"));
+    assert!(html.contains("<th scope=\"col\">Önem</th><th scope=\"col\">Durum</th><th scope=\"col\">Bulgu</th><th scope=\"col\">Konum</th><th scope=\"col\">Kural</th><th scope=\"col\">Kanıt (maskeli)</th>"));
+    // Nested table of contents entry for the group.
+    assert!(html.contains("<a href=\"#bolum-findings_decisions\">Bulgular ve kararlar</a>\n<ol>"));
+    assert!(html.contains("<li><a href=\"#grup-findings_decisions-cwe-79\">XSS (CWE-79) — 10 bulgu</a></li>"));
+    // Section order inside findings: overview table → decisions → groups.
+    let overview_pos = html.find("Bulgu aileleri özeti").unwrap();
+    let decisions_pos = html.find("Kararlar").unwrap();
+    let group_pos = html.find("id=\"grup-findings_decisions-cwe-502\"").unwrap();
+    assert!(overview_pos < decisions_pos && decisions_pos < group_pos);
+    // Escaping inside group table cells is unchanged.
+    assert!(html.contains("XSS &lt;script&gt;alert(&#39;x&#39;)&lt;/script&gt;"));
+    assert!(!html.contains("<script>alert"));
+    // Masking unchanged.
+    for raw in [RAW_AWS, RAW_PASSWORD, RAW_JWT, RAW_AI_KEY] {
+        assert!(!html.contains(raw));
+        assert!(!md.contains(raw));
+    }
+
+    // VS-07 brand palette, contrast borders, 13 px code, focus ring, embedded brand.
+    for token in [
+        "background:#f6f4ef",
+        "color:#0e1f26",
+        "background:#ffffff",
+        "border:1px solid #74868e",
+        "#dad5ca",
+        "background:#e9eeef",
+        "color:#52646c",
+        "font:13px/1.5",
+        "outline:2px solid #a8500f",
+        "outline-offset:2px",
+        "<span>Duyarga</span>",
+        "fill=\"#CC641C\"",
+    ] {
+        assert!(html.contains(token), "VS-07 CSS/brand token missing: {token}");
+    }
+    for old in ["#c9c4b8", "#d6d1c4", "#fffdf9", "#ece7db", "#4a5a60", "font:12px"] {
+        assert!(!html.contains(old), "off-palette value still present: {old}");
+    }
+
+    // Markdown: ### group heading + _summary_ + #### table title.
+    assert!(md.contains("## Bulgular ve kararlar"));
+    assert!(md.contains("### XSS (CWE-79) — 10 bulgu"));
+    assert!(md.contains("_En yüksek: Yüksek • Kritik 0 · Yüksek 2 · Orta 8 · Düşük 0 · Bilgi 0 · Bilinmiyor 0 • Durum: 8 açık, 1 dokunulmadı (kullanıcı kararı), 1 doğrulandı_"));
+    assert!(md.contains("#### Bulgular — XSS (CWE-79)"));
+    assert!(md.contains("| Önem | Durum | Bulgu | Konum | Kural | Kanıt (maskeli) |"));
+
+    // Plain path stays unchanged: non-grouped sections have groups: [] and
+    // no group markup; plain items remain h3 / ###.
+    for section in &content.sections {
+        if section.key != "findings_decisions" {
+            assert!(section.groups.is_empty(), "{} stays ungrouped", section.key);
+        }
+        if section.key == "summary" {
+            assert!(!section.items.is_empty());
+        }
+    }
+    assert!(html.contains("<h3>Oturum</h3>"));
+    assert!(md.contains("### Oturum"));
+
+    // Also verify the flat (groups: []) renderer path directly: a section with
+    // items/tables but no groups renders h3 items and no group wrapper.
+    let mut flat_section_content = content.clone();
+    for section in &mut flat_section_content.sections {
+        if section.key == "findings_decisions" {
+            let xss_group = section
+                .groups
+                .iter()
+                .find(|g| g.key == "cwe-79")
+                .expect("cwe-79 group")
+                .clone();
+            section.items = vec![duyarga_contract::commands::ReportItem {
+                title: "Düz item".into(),
+                fields: vec![],
+                body: None,
+            }];
+            section.tables = xss_group.tables.clone();
+            section.groups.clear();
+        }
+    }
+    let flat_html = render_html(&flat_section_content);
+    let flat_md = render_markdown(&flat_section_content);
+    assert!(flat_html.contains("<h3>Düz item</h3>"));
+    assert!(!flat_html.contains("class=\"group\""));
+    assert!(flat_md.contains("### Düz item"));
+    assert!(flat_md.contains("#### Bulgular — XSS (CWE-79)"));
+}

@@ -6,6 +6,9 @@
 //! the finding draft model. No logic, no I/O.
 
 pub mod commands;
+pub mod d_cmd;
+pub mod d_event;
+pub mod d_ipc;
 pub mod envelope;
 pub mod error;
 pub mod event;

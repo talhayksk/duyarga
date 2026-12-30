@@ -13,7 +13,7 @@ const KB_SOURCE_LINE =
   'Bilgi tabanı 2026.12.21 • 21.12.2026 • Kaynak: OSV/GHSA (NuGet, npm) + FIRST EPSS - gömülü başlangıç';
 
 describe('E-04 shell', () => {
-  it('renders landmarks, navigation (only the disabled module is marked "yakında"), workspace, version and status bar', async () => {
+  it('renders landmarks, navigation (all seven modules live, no "yakında"), workspace, version and status bar', async () => {
     setOffline(true);
     const mock = createMock();
     await seedReady(mock);
@@ -27,8 +27,8 @@ describe('E-04 shell', () => {
     expect(screen.getByRole('main')).toBeInTheDocument();
     expect(screen.getByRole('link', { name: 'İçeriğe geç' })).toBeInTheDocument();
 
-    // Navigation: six enabled routes (Panel, Güvenlik, Testler, Git/CI, Kanıt raporu, Ayarlar),
-    // and only "İzleme" is still disabled with "yakında" (Git/CI is live since #21/#22/#23).
+    // Navigation: all seven routes are live (Panel, Güvenlik, Testler, Git/CI,
+    // İzleme, Kanıt raporu, Ayarlar) — "İzleme" is a real link since S5b.
     const nav = screen.getByRole('navigation', { name: 'Ana gezinme' });
     const panelLink = within(nav).getByRole('link', { name: 'Panel' });
     expect(panelLink).toHaveAttribute('aria-current', 'page');
@@ -38,12 +38,10 @@ describe('E-04 shell', () => {
     expect(within(nav).getByRole('link', { name: 'Kanıt raporu' })).toBeInTheDocument();
     expect(within(nav).getByRole('link', { name: 'Ayarlar' })).toBeInTheDocument();
 
-    for (const label of ['İzleme']) {
-      const disabled = within(nav).getByText(label).closest('[aria-disabled="true"]');
-      expect(disabled, label).not.toBeNull();
-      expect(disabled!.textContent).toContain('yakında');
-      expect(within(nav).queryByRole('link', { name: label })).not.toBeInTheDocument();
-    }
+    const monitoring = within(nav).getByRole('link', { name: 'İzleme' });
+    expect(monitoring).toHaveAttribute('href', '#/monitoring');
+    expect(within(nav).queryByText('yakında')).not.toBeInTheDocument();
+    expect(nav.querySelector('[aria-disabled="true"]')).toBeNull();
 
     // Sidebar footer: workspace + version/channel (BE app_version + settings update_channel=stable)
     expect(screen.getByText('SiparisYonetimi')).toBeInTheDocument();
@@ -60,7 +58,7 @@ describe('E-04 shell', () => {
 
     // #07: the AI key link opens Settings → AI (E-07).
     await user.click(screen.getByRole('button', { name: 'AI anahtarı bağla' }));
-    expect(await screen.findByRole('heading', { level: 1, name: 'AI anahtarı' })).toBeInTheDocument();
+    expect(await screen.findByRole('heading', { level: 2, name: 'AI anahtarı' })).toBeInTheDocument();
   });
 
   it('hides the offline note when navigator reports online', async () => {
@@ -84,7 +82,7 @@ describe('E-04 shell', () => {
     expect(screen.getByRole('link', { name: 'Güvenlik' })).toHaveAttribute('aria-current', 'page');
 
     await user.click(screen.getByRole('link', { name: 'Ayarlar' }));
-    expect(await screen.findByRole('heading', { level: 1, name: 'Gizlilik' })).toBeInTheDocument();
+    expect(await screen.findByRole('heading', { level: 2, name: 'Gizlilik' })).toBeInTheDocument();
   });
 });
 
@@ -111,6 +109,8 @@ describe('E-05 dashboard', () => {
     expect(within(items[0]!).getByText('Güvenlik')).toBeInTheDocument();
     expect(within(items[3]!).getByText('İzleme')).toBeInTheDocument();
     expect(within(items[3]!).getByText('Kapalı')).toBeInTheDocument();
+    expect(within(items[3]!).getByText("Ayarlar'dan etkinleştirilir")).toBeInTheDocument();
+    expect(within(items[3]!).getByRole('link')).toHaveAttribute('href', '#/monitoring');
     expect(within(items[4]!).getByText('Bilgi tabanı')).toBeInTheDocument();
     expect(within(items[4]!).getByText('2026.12.21 • 21.12.2026')).toBeInTheDocument();
   });
@@ -154,7 +154,7 @@ describe('E-06 Ayarlar → Gizlilik', () => {
     await seedReady(mock);
     renderApp(mock, '/settings/privacy');
 
-    expect(await screen.findByRole('heading', { level: 1, name: 'Gizlilik' })).toBeInTheDocument();
+    expect(await screen.findByRole('heading', { level: 2, name: 'Gizlilik' })).toBeInTheDocument();
     expect(
       await screen.findByText(`Kabul eden: yerel kullanıcı • ${TEST_NOW_DISPLAY}`),
     ).toBeInTheDocument();

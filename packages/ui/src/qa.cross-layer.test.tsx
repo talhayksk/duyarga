@@ -111,7 +111,7 @@ describe('FE requests match the shared cross-layer fixture (#01 + #02)', () => {
 
     // E-06 Settings → Privacy: re-reads the privacy notice and the consent record (consents.list)
     await user.click(screen.getByRole('link', { name: 'Ayarlar' }));
-    expect(await screen.findByRole('heading', { level: 1, name: 'Gizlilik' })).toBeInTheDocument();
+    expect(await screen.findByRole('heading', { level: 2, name: 'Gizlilik' })).toBeInTheDocument();
     await screen.findByText('Onay kaydı');
     await waitFor(() => expect(screen.getByText(/Kabul eden:/)).toBeInTheDocument());
 

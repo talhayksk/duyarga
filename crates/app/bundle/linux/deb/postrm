@@ -1,0 +1,33 @@
+#!/bin/sh
+# Duyarga Debian postrm (dpkg maintainer script).
+#
+# `remove` keeps local user data (default). `purge` deletes per-user data ONLY
+# when explicitly opted in with DUYARGA_PURGE_DATA=1, because deleting files
+# inside every /home/* as root by default is unsafe and because local data is
+# per-user, not system configuration:
+#     sudo env DUYARGA_PURGE_DATA=1 apt purge duyarga
+# Without the variable the script prints where the data lives and leaves it
+# intact. Project folders are never touched.
+set -e
+
+if [ "$1" = "purge" ]; then
+  if [ "${DUYARGA_PURGE_DATA:-0}" = "1" ]; then
+    for home in /root /home/*; do
+      [ -d "$home" ] || continue
+      data_dir="${home}/.local/share/app.duyarga.desktop"
+      if [ -d "$data_dir" ]; then
+        rm -rf "$data_dir" || true
+      fi
+    done
+  else
+    echo "Duyarga: keeping local user data (default)."
+    echo "Duyarga: data lives in ~/.local/share/app.duyarga.desktop (and is only removed"
+    echo "Duyarga: when you delete it yourself or run: sudo env DUYARGA_PURGE_DATA=1 apt purge duyarga)."
+  fi
+fi
+
+if command -v systemctl >/dev/null 2>&1; then
+  systemctl daemon-reload >/dev/null 2>&1 || true
+fi
+
+exit 0

@@ -24,11 +24,32 @@
     }
   },
   "bundle": {
-    "active": false,
+    "active": true,
+    "publisher": "Duyarga",
+    "copyright": "© 2026 Talha Yüksek",
+    "category": "DeveloperTool",
+    "shortDescription": "Duyarga - local-first security and test evidence desktop app",
+    "longDescription": "Duyarga combines passive and authorized active security checks, running your existing .NET and Angular tests, git/CI actions and an opt-in corporate data-egress monitor in one local-first desktop app. Findings close with evidence; data stays on your machine.",
     "icon": [
-      "../../brand/final/icons/favicon-32.png",
+      "../../brand/final/icons/windows/duyarga.ico",
       "../../brand/final/icons/icon-512.png",
-      "../../brand/final/icons/favicon.ico"
-    ]
+      "../../brand/final/icons/icon-192.png"
+    ],
+    "resources": {
+      "./bundle/runner/": "runner/"
+    },
+    "createUpdaterArtifacts": true
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "APP_UPDATE_PUBKEY",
+      "requireSignedVersion": true,
+      "endpoints": [
+        "https://github.com/talhayksk/duyarga/releases/latest/download/latest.json"
+      ],
+      "windows": {
+        "installMode": "passive"
+      }
+    }
   }
 }

@@ -2,11 +2,13 @@
  * E-05 — Panel (dashboard).
  * Empty state invites the first passive scan; after a scan it summarises the
  * last completed scan and module status. The B (Testler) card reads the last
- * `tests.history` record; C/D stay honest ("Henüz çalıştırılmadı" / "Kapalı -
- * yakında") until their data is wired. An unsupported workspace never offers
- * "Taramayı başlat" (UX-07): it shows the same message as E-14 and offers
- * [Başka klasör seç].
+ * `tests.history` record; D (İzleme) reads `d.status` (gated so the first-run
+ * request set stays minimal) and links to /monitoring; C stays honest
+ * ("Henüz çalıştırılmadı"). The E-10 update banner sits at the top of the
+ * Panel. An unsupported workspace never offers "Taramayı başlat" (UX-07): it
+ * shows the same message as E-14 and offers [Başka klasör seç].
  */
+import { useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Link } from 'react-router-dom';
 import type { ReactNode } from 'react';
@@ -17,17 +19,23 @@ import {
   formatSecurityCounts,
   type ShellData,
 } from '../../ipc/adapters';
+import { userMessageForError } from '../../ipc/errors';
 import {
   TEST_HISTORY_LIMIT,
+  useDStatus,
   useFindingsCounts,
   useStartScan,
   useTestsHistory,
 } from '../../app/queries';
+import { useUpdateActions } from '../../app/useAppUpdate';
 import { useAppStore } from '../../state/appStore';
+import { useUpdateStore } from '../../state/updateStore';
 import { Button } from '../../components/Button';
 import { EmptyState, ErrorBox } from '../../components/Feedback';
 import { ScreenTitle } from '../../components/ScreenTitle';
+import { UpdateBanner } from '../../components/UpdateBanner';
 import { cx } from '../../components/cx';
+import { formatCount } from '../d/dCopy';
 import styles from '../screens.module.css';
 
 function ModuleCard({
@@ -89,6 +97,58 @@ export function DashboardScreen({ shell }: { shell: ShellData }) {
   });
   const lastTestRun = testHistory.data?.[0] ?? null;
 
+  // S5b: D (İzleme) card. `d.status` is gated on the bootstrap D summary or a
+  // completed scan, so the first-run request set (the #01+#02 cross-layer
+  // fixture) declares no d.* shapes; a disabled D still reads honestly from
+  // the bootstrap summary ("Kapalı" + "Ayarlar'dan etkinleştirilir").
+  const dSummary = shell.d;
+  const dStatusQuery = useDStatus(dSummary.state !== 'disabled' || lastScan !== null);
+  const dStatus = dStatusQuery.data ?? null;
+  const dEnabled =
+    dStatus?.state === 'enabled' || (dStatus === null && dSummary.state === 'enabled');
+  let dStatusText = 'Kapalı';
+  let dNote: ReactNode = "Ayarlar'dan etkinleştirilir";
+  if (dStatus) {
+    if (dStatus.state === 'enabled') {
+      dStatusText = `Etkin - ${formatCount(dStatus.active_period?.event_count ?? 0)} olay`;
+      dNote = 'Kayıtlar İzleme ekranında.';
+    } else if (dStatus.state === 'error') {
+      dStatusText = 'Hata';
+      dNote = dStatus.last_error_code
+        ? userMessageForError({ code: dStatus.last_error_code })
+        : 'İzleme servisine ulaşılamıyor.';
+    } else if (dStatus.state === 'enabling') {
+      dStatusText = 'Etkinleştiriliyor…';
+      dNote = undefined;
+    } else if (dStatus.state === 'stopping') {
+      dStatusText = 'Durduruluyor…';
+      dNote = undefined;
+    }
+  } else if (dSummary.state === 'enabled') {
+    dStatusText = 'Etkin';
+    dNote = 'Kayıtlar İzleme ekranında.';
+  } else if (dSummary.state === 'error') {
+    dStatusText = 'Hata';
+    dNote = 'İzleme servisine ulaşılamıyor.';
+  } else if (dSummary.state === 'enabling') {
+    dStatusText = 'Etkinleştiriliyor…';
+    dNote = undefined;
+  } else if (dSummary.state === 'stopping') {
+    dStatusText = 'Durduruluyor…';
+    dNote = undefined;
+  }
+
+  // E-10: the Panel performs the session's automatic `appUpdate.check` once
+  // past first run (same request-set rule as the B/D cards). Settings →
+  // Gizlilik offers the manual check at any time.
+  const updateCheckAttempted = useUpdateStore((s) => s.autoCheckAttempted);
+  const { check: checkUpdate } = useUpdateActions();
+  useEffect(() => {
+    if (updateCheckAttempted || lastScan === null) return;
+    useUpdateStore.getState().markAutoCheck();
+    void checkUpdate();
+  }, [updateCheckAttempted, lastScan, checkUpdate]);
+
   let securityStatus: string;
   if (!lastScan) {
     securityStatus = 'Henüz çalıştırılmadı';
@@ -131,6 +191,8 @@ export function DashboardScreen({ shell }: { shell: ShellData }) {
   return (
     <div className={styles.page}>
       <ScreenTitle>Panel</ScreenTitle>
+
+      <UpdateBanner dEnabled={dEnabled} />
 
       {unsupported ? (
         <EmptyState
@@ -208,8 +270,9 @@ export function DashboardScreen({ shell }: { shell: ShellData }) {
           <ModuleCard
             tag="D"
             name="İzleme"
-            status="Kapalı"
-            note="yakında"
+            status={dStatusText}
+            note={dNote}
+            to="/monitoring"
           />
           <ModuleCard
             tag="KB"

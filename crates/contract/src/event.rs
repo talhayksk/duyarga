@@ -1,6 +1,11 @@
 //! Core → UI events (architecture §5.2): `evt.<area>.<event>`.
 //! Events carry invalidation, not bulk data; the UI refetches queries.
 
+use crate::d_cmd::DEventItem;
+use crate::d_event::{
+    DBrowser, DExtensionInstallState, DInstallStep, DInstallStepStatus, DServiceState,
+};
+use crate::commands::AppUpdateState;
 use crate::vocab::{ActiveRunStatus, CiStatus, ScanStatus, ScanStep, TestRunStatus};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -149,6 +154,55 @@ pub struct AutoPlanUpdatedEvent {
     pub plan_id: String,
 }
 
+/// `evt.d.status`: D service state changed (invalidation; the UI refetches `d.status`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct DStatusEvent {
+    pub state: DServiceState,
+    pub lost_events: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub last_event_at: Option<String>,
+}
+
+/// `evt.d.events`: batched live D events (`events.len() <= 200`, 250 ms batch).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct DEventsEvent {
+    pub events: Vec<DEventItem>,
+    pub dropped: u32,
+}
+
+/// `evt.d.install_progress`: one OS install step of the D activation flow (E-44).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct DInstallProgressEvent {
+    pub step: DInstallStep,
+    pub status: DInstallStepStatus,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub error_code: Option<String>,
+}
+
+/// `evt.d.extension_status`: one browser extension's state changed (E-48).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct DExtensionStatusEvent {
+    pub browser: DBrowser,
+    pub state: DExtensionInstallState,
+}
+
+/// `evt.appUpdate`: application update state changed (`available`, `downloading`,
+/// `installing`, `failed`; E-10). Invalidation event; the UI refetches `appUpdate.check`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct AppUpdateEvent {
+    pub state: AppUpdateState,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub latest_version: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum Event {
     ScanProgress(ScanProgressEvent),
@@ -166,6 +220,11 @@ pub enum Event {
     GitUpdated(GitUpdatedEvent),
     CiUpdated(CiUpdatedEvent),
     AutoPlanUpdated(AutoPlanUpdatedEvent),
+    DStatus(DStatusEvent),
+    DEvents(DEventsEvent),
+    DInstallProgress(DInstallProgressEvent),
+    DExtensionStatus(DExtensionStatusEvent),
+    AppUpdate(AppUpdateEvent),
 }
 
 impl Event {
@@ -184,6 +243,11 @@ impl Event {
     pub const GIT_UPDATED: &'static str = "evt.git.updated";
     pub const CI_UPDATED: &'static str = "evt.ci.updated";
     pub const AUTOPLAN_UPDATED: &'static str = "evt.autoPlan.updated";
+    pub const D_STATUS: &'static str = "evt.d.status";
+    pub const D_EVENTS: &'static str = "evt.d.events";
+    pub const D_INSTALL_PROGRESS: &'static str = "evt.d.install_progress";
+    pub const D_EXTENSION_STATUS: &'static str = "evt.d.extension_status";
+    pub const APP_UPDATE: &'static str = "evt.appUpdate";
 
     pub fn name(&self) -> &'static str {
         match self {
@@ -202,6 +266,11 @@ impl Event {
             Event::GitUpdated(_) => Self::GIT_UPDATED,
             Event::CiUpdated(_) => Self::CI_UPDATED,
             Event::AutoPlanUpdated(_) => Self::AUTOPLAN_UPDATED,
+            Event::DStatus(_) => Self::D_STATUS,
+            Event::DEvents(_) => Self::D_EVENTS,
+            Event::DInstallProgress(_) => Self::D_INSTALL_PROGRESS,
+            Event::DExtensionStatus(_) => Self::D_EXTENSION_STATUS,
+            Event::AppUpdate(_) => Self::APP_UPDATE,
         }
     }
 
@@ -222,6 +291,11 @@ impl Event {
             Event::GitUpdated(e) => serde_json::to_value(e).unwrap_or(Value::Null),
             Event::CiUpdated(e) => serde_json::to_value(e).unwrap_or(Value::Null),
             Event::AutoPlanUpdated(e) => serde_json::to_value(e).unwrap_or(Value::Null),
+            Event::DStatus(e) => serde_json::to_value(e).unwrap_or(Value::Null),
+            Event::DEvents(e) => serde_json::to_value(e).unwrap_or(Value::Null),
+            Event::DInstallProgress(e) => serde_json::to_value(e).unwrap_or(Value::Null),
+            Event::DExtensionStatus(e) => serde_json::to_value(e).unwrap_or(Value::Null),
+            Event::AppUpdate(e) => serde_json::to_value(e).unwrap_or(Value::Null),
         }
     }
 

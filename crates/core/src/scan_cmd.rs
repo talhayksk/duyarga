@@ -495,10 +495,13 @@ impl Engine {
         let stopped_active_run_ids = self.stop_all_active_runs()?;
         // ...and every running test run (#13/#15).
         let cancelled_test_run_ids = self.stop_all_test_runs()?;
+        // ...and module D when it is enabled (D6).
+        let d_stopped = self.stop_d_for_runtime_stop_all()?;
         to_value(RuntimeStopAllResult {
             cancelled_scan_ids: cancelled,
             stopped_active_run_ids,
             cancelled_test_run_ids,
+            d_stopped,
         })
     }
 }

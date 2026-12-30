@@ -37,7 +37,7 @@ async function openAiSettings(mock?: MockTransport) {
   const m = mock ?? createMock();
   if (!mock) await seedReady(m);
   const rendered = renderApp(m, '/settings/ai');
-  await screen.findByRole('heading', { level: 1, name: 'AI anahtarı' });
+  await screen.findByRole('heading', { level: 2, name: 'AI anahtarı' });
   await screen.findByText(AI_SETTINGS_EMPTY_COPY);
   await waitFor(() =>
     expect(screen.getByLabelText('Sağlayıcı')).toHaveValue('openai'),
@@ -50,7 +50,7 @@ describe('#07 E-07 settings section and empty state', () => {
     const mock = createMock();
     await seedReady(mock);
     const { user } = renderApp(mock, '/settings');
-    await screen.findByRole('heading', { level: 1, name: 'Gizlilik' });
+    await screen.findByRole('heading', { level: 2, name: 'Gizlilik' });
     const nav = screen.getByRole('navigation', { name: 'Ayarlar bölümleri' });
     const aiLink = within(nav).getByRole('link', { name: 'AI' });
     const disabled = within(nav).getByText('Genel ve veriler').closest('[aria-disabled="true"]');
@@ -58,7 +58,7 @@ describe('#07 E-07 settings section and empty state', () => {
     expect(disabled!.textContent).toContain('yakında');
 
     await user.click(aiLink);
-    expect(await screen.findByRole('heading', { level: 1, name: 'AI anahtarı' })).toBeInTheDocument();
+    expect(await screen.findByRole('heading', { level: 2, name: 'AI anahtarı' })).toBeInTheDocument();
     expect(within(nav).getByRole('link', { name: 'AI' })).toHaveAttribute('aria-current', 'page');
   });
 

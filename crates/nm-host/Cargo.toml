@@ -1,0 +1,25 @@
+[package]
+name = "duyarga-nm-host"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+# The bridge logic lives in the library so the pure helpers (framing, page
+# submit validation, spool, core client, bridge state machine) are unit- and
+# integration-testable; `src/main.rs` is the thin stdio native-messaging host.
+[lib]
+name = "duyarga_nm_host"
+path = "src/lib.rs"
+
+[[bin]]
+name = "duyarga-nm-host"
+path = "src/main.rs"
+
+[dependencies]
+# D3: the host only depends on the wire types, JSON and the shared d_agent
+# Windows pipe server-image verification helper (S3-02; no core, no store, no
+# HTTP client, no tokio).
+duyarga-contract = { path = "../contract" }
+duyarga-d-agent = { path = "../d_agent" }
+serde = { workspace = true }
+serde_json = { workspace = true }

@@ -4,6 +4,7 @@ import { QueryClient, QueryClientProvider, useQueryClient } from '@tanstack/reac
 import type {
   ActiveProgressEvent,
   ActiveUpdatedEvent,
+  AppUpdateEvent,
   ScanProgressEvent,
   ScanUpdatedEvent,
   TestsProgressEvent,
@@ -22,6 +23,7 @@ import { resetTestFixStore } from '../state/testFixStore';
 import { resetPackageFixStore } from '../state/packageUpdateStore';
 import { resetActiveStore, useActiveStore } from '../state/activeStore';
 import { resetTestsStore, useTestsStore } from '../state/testsStore';
+import { resetUpdateStore, useUpdateStore } from '../state/updateStore';
 import { toKbUpdatedEvent } from '../ipc/adapters';
 import { IpcContext, useIpc, type IpcContextValue } from './ipcContext';
 import { errorMessage, useShellData } from './queries';
@@ -48,6 +50,7 @@ import { TestsScreen } from '../screens/tests/TestsScreen';
 import { TestDetailScreen } from '../screens/tests/TestDetailScreen';
 import { GitScreen } from '../screens/git/GitScreen';
 import { PrResultScreen } from '../screens/git/PrResultScreen';
+import { DScreen } from '../screens/d/DScreen';
 import styles from '../screens/screens.module.css';
 
 /** Forwards core events into the flow store and refreshes affected queries. */
@@ -148,6 +151,15 @@ function EventBridge() {
     const offGitUpdated = client.on(EVENTS.gitUpdated, invalidateGit);
     const offCiUpdated = client.on(EVENTS.ciUpdated, invalidateGit);
     const offAutoPlanUpdated = client.on(EVENTS.autoPlanUpdated, invalidateGit);
+    // S5b: `evt.d.status` invalidates the D summaries (bootstrap DSummary + d.status).
+    const offDStatus = client.on(EVENTS.dStatus, () => {
+      void queryClient.invalidateQueries({ queryKey: ['d-status'] });
+      void queryClient.invalidateQueries({ queryKey: ['shell'] });
+    });
+    // P3 (#32): `evt.appUpdate {state, latest_version?}` drives the E-10 banner.
+    const offAppUpdate = client.on(EVENTS.appUpdate, (payload) => {
+      useUpdateStore.getState().applyEvent(payload as AppUpdateEvent);
+    });
     return () => {
       offProgress();
       offUpdated();
@@ -163,6 +175,8 @@ function EventBridge() {
       offGitUpdated();
       offCiUpdated();
       offAutoPlanUpdated();
+      offDStatus();
+      offAppUpdate();
     };
   }, [client, queryClient]);
 
@@ -203,6 +217,7 @@ function BootErrorScreen({ error, onRetry }: { error: unknown; onRetry: () => vo
 }
 
 function AppRoutes() {
+  const { transport } = useIpc();
   const shellQuery = useShellData();
 
   if (shellQuery.isPending) return <BootSplash />;
@@ -249,6 +264,7 @@ function AppRoutes() {
           <Route path="/tests/runs/:runId" element={<TestDetailScreen shell={shell} />} />
           <Route path="/git" element={<GitScreen shell={shell} />} />
           <Route path="/git/prs/:prId" element={<PrResultScreen shell={shell} />} />
+          <Route path="/monitoring" element={<DScreen transport={transport} />} />
           <Route
             path="/security/packages/updates/:updateId"
             element={<PackageUpdateResultScreen shell={shell} />}
@@ -293,6 +309,7 @@ export function App({ transport, native }: AppProps = {}) {
     resetPackageFixStore();
     resetActiveStore();
     resetTestsStore();
+    resetUpdateStore();
     if (transport) {
       return {
         client: new IpcClient(transport),

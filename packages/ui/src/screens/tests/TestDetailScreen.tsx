@@ -41,6 +41,8 @@ import {
   TEST_FRAMEWORK_LONG,
   formatTestDuration,
   formatTestLocation,
+  testDetailMessageText,
+  testDetailTitle,
   testOutcomeLabel,
   testScreenshotSavedLine,
 } from '../../domain/tests';
@@ -305,10 +307,12 @@ export function TestDetailScreen({ shell }: { shell: ShellData }) {
     return null;
   }
 
+  const failureMessageText = testDetailMessageText(selected.failureMessage);
+
   return (
     <>
     <div className={styles.page}>
-      <ScreenTitle>{TEST_DETAIL_TITLE}</ScreenTitle>
+      <ScreenTitle>{testDetailTitle(selected.outcome)}</ScreenTitle>
       <p className={styles.muted}>
         {TEST_FRAMEWORK_LONG[run.framework]} • {formatDateTime(run.startedAt)}
       </p>
@@ -361,9 +365,15 @@ export function TestDetailScreen({ shell }: { shell: ShellData }) {
           <>
             <div className={styles.testDetailBlock}>
               <h3 className={styles.subTitle}>{TEST_DETAIL_MESSAGE_LABEL}</h3>
-              <pre className={styles.testFailureMessage} data-testid="test-failure-message">
-                {selected.failureMessage ?? '—'}
-              </pre>
+              {failureMessageText !== null ? (
+                <pre className={styles.testFailureMessage} data-testid="test-failure-message">
+                  {failureMessageText}
+                </pre>
+              ) : (
+                <p className={styles.small} data-testid="test-failure-message-empty">
+                  Mesaj yok
+                </p>
+              )}
             </div>
 
             <div className={styles.testDetailBlock}>

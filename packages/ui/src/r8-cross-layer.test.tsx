@@ -123,8 +123,8 @@ describe('round 8 request shapes match the cross-layer fixture (#14/#16)', () =>
     await waitFor(() =>
       expect(screen.getByTestId('test-summary')).toHaveTextContent('Geçti 3 · Kaldı 1 · Atlandı 1'),
     );
-    const list = await screen.findByRole('list', { name: 'Test sonuçları' });
-    await user.click(within(list).getAllByRole('button')[0]!);
+    const results = await screen.findByTestId('test-results');
+    await user.click(within(within(results).getAllByRole('listitem')[0]!).getByRole('button'));
     await screen.findByRole('heading', { level: 1, name: 'Başarısız test ayrıntısı' });
     await user.click(screen.getByTestId('test-fix-button'));
     const fixContext = await screen.findByRole('dialog', { name: CONTEXT_DIALOG_TITLE });

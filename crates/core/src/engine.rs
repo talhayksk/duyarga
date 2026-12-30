@@ -3,12 +3,15 @@
 //! name and wraps results in the contract envelope.
 
 use crate::active_cmd::ActiveRuntime;
+use crate::d_cmd::DRuntime;
+use crate::d_push::DPushController;
 use crate::git_cmd::{DeviceFlowSession, ForgeRuntime};
 use crate::kb_cmd::{load_effective_rule_packs, KbRuntime, KB_RUNTIME_KEY};
 use crate::mapping::*;
 use crate::packages_cmd::PackageRuntime;
 use crate::settings;
 use crate::tests_cmd::TestRuntime;
+use crate::update_cmd::{self, UpdateRuntime};
 use chrono::{DateTime, Utc};
 use duyarga_active::CancellationToken;
 use duyarga_testkit::model::CancelToken as TestCancelToken;
@@ -33,8 +36,8 @@ use duyarga_knowledge::signing::{default_trusted_keys, TrustedRuleKey};
 use duyarga_knowledge::update::read_active_pointer;
 use duyarga_scan::rules::RuleEngine;
 use duyarga_store::repos::{
-    active as active_repo, ai as ai_repo, approvals, consents, decisions, findings, kb as kb_repo,
-    scans, sessions, settings as settings_repo, tests as tests_repo, workspaces,
+    active as active_repo, ai as ai_repo, approvals, consents, d as d_repo, decisions, findings,
+    kb as kb_repo, scans, sessions, settings as settings_repo, tests as tests_repo, workspaces,
 };
 use duyarga_store::rows::*;
 use duyarga_store::{Database, StoreError, StoreErrorKind};
@@ -62,6 +65,94 @@ pub fn sha256_hex(bytes: &[u8]) -> String {
     let mut hasher = Sha256::new();
     hasher.update(bytes);
     format!("{:x}", hasher.finalize())
+}
+
+/// S3-13: Unix data directory permissions are tightened to 0700 (owner only).
+#[cfg(unix)]
+fn restrict_data_dir_permissions(data_dir: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    let _ = std::fs::set_permissions(data_dir, std::fs::Permissions::from_mode(0o700));
+}
+
+#[cfg(not(unix))]
+fn restrict_data_dir_permissions(_data_dir: &Path) {}
+
+/// S3-13: the SQLite database file is tightened to 0600 on Unix (the `-wal` /
+/// `-shm` sidecars appear later and inherit the directory's 0700 protection).
+#[cfg(unix)]
+fn restrict_database_file_permissions(db_path: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    let _ = std::fs::set_permissions(db_path, std::fs::Permissions::from_mode(0o600));
+}
+
+#[cfg(not(unix))]
+fn restrict_database_file_permissions(_db_path: &Path) {}
+
+/// Test-only endpoint override slot for the `app_ipc` listener (S3-04). The
+/// production sources read no environment variable for this (QA invariant
+/// `qa_r5_edges::production_sources_touch_no_foreign_credentials_and_read_only_path`):
+/// tests call [`set_app_ipc_endpoint_for_tests`] instead. Default is `None`,
+/// which keeps the production constants (`\\.\pipe\duyarga-app-ipc` /
+/// `{data_dir}/app_ipc.sock`). Only debug builds store a value; release builds
+/// ignore the setter.
+#[cfg(debug_assertions)]
+static APP_IPC_TEST_ENDPOINT: Mutex<
+    Option<duyarga_d_client::nm_listener::ListenerEndpoint>,
+> = Mutex::new(None);
+
+/// Sets (or clears) the `app_ipc` listener endpoint used by subsequent
+/// `Engine::open` calls in tests. A no-op in release builds (the production
+/// endpoint is always used). `#[doc(hidden)]`: not part of the product API.
+#[doc(hidden)]
+pub fn set_app_ipc_endpoint_for_tests(
+    endpoint: Option<duyarga_d_client::nm_listener::ListenerEndpoint>,
+) {
+    #[cfg(debug_assertions)]
+    {
+        *APP_IPC_TEST_ENDPOINT
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = endpoint;
+    }
+    #[cfg(not(debug_assertions))]
+    {
+        let _ = endpoint;
+    }
+}
+
+fn app_ipc_test_endpoint() -> Option<duyarga_d_client::nm_listener::ListenerEndpoint> {
+    #[cfg(debug_assertions)]
+    {
+        APP_IPC_TEST_ENDPOINT
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+    #[cfg(not(debug_assertions))]
+    {
+        None
+    }
+}
+
+/// S3-04: ingests `extension-spool.ndjson` (validated lines land in
+/// `d_extension_events`) and starts the core-side `app_ipc` listener with the
+/// store-backed `DbAppIpcSink`. Errors are swallowed (returning `None`): a
+/// second engine in the same process or a stale listener must not break
+/// opening the application and D keeps working.
+fn start_app_ipc_listener(
+    db: Arc<Database>,
+    data_dir: &Path,
+) -> Option<duyarga_d_client::nm_listener::ListenerHandle> {
+    let sink: Arc<dyn duyarga_d_client::nm_listener::AppIpcSink> =
+        Arc::new(duyarga_d_client::nm_listener::DbAppIpcSink::new(db));
+    // Spool ingest runs even when binding the endpoint fails.
+    let _ = duyarga_d_client::nm_listener::ingest_spool(data_dir, &*sink);
+    let result = match app_ipc_test_endpoint() {
+        Some(endpoint) => {
+            duyarga_d_client::nm_listener::listener_handle_at(endpoint, data_dir, sink)
+        }
+        None => duyarga_d_client::nm_listener::listener_handle(data_dir, sink),
+    };
+    result.ok()
 }
 
 /// Canonical redaction for any file content placed into an AI context manifest
@@ -188,7 +279,7 @@ pub(crate) fn to_value<T: serde::Serialize>(value: T) -> Result<Value, ApiError>
     serde_json::to_value(value).map_err(|e| ApiError::internal(e.to_string()))
 }
 
-fn map_cursor_error(err: StoreError) -> ApiError {
+pub(crate) fn map_cursor_error(err: StoreError) -> ApiError {
     if err.kind == StoreErrorKind::InvalidData {
         ApiError::param("cursor", err.message)
     } else {
@@ -286,8 +377,17 @@ pub struct Engine {
     pub(crate) package_runtime: Arc<PackageRuntime>,
     /// GitHub + git CLI dependencies (#21/#22/#23: transport, git runner, secret store, client id, clock).
     pub(crate) forge_runtime: Arc<ForgeRuntime>,
+    /// Module D dependencies (service IPC control, platform ops, clock; S0).
+    pub(crate) d_runtime: Arc<DRuntime>,
+    /// Long-lived D service IPC push subscription (`evt.d.events`/`evt.d.status`).
+    pub(crate) d_push: DPushController,
+    /// Application update dependencies (#32 P0: transport, clock, in-memory token).
+    pub(crate) update_runtime: Arc<UpdateRuntime>,
     /// In-memory GitHub device-flow state between start and poll.
     pub(crate) device_flow: Mutex<Option<DeviceFlowSession>>,
+    /// `app_ipc` listener + startup spool ingest (S3-04); kept alive for the
+    /// lifetime of the engine (dropping the handle stops the accept loop).
+    pub(crate) app_ipc: Option<duyarga_d_client::nm_listener::ListenerHandle>,
 }
 
 impl Engine {
@@ -387,6 +487,7 @@ impl Engine {
 
     /// Opens the engine with every injectable runtime including GitHub/git
     /// (`ForgeRuntime`: transport, git runner, secret store, client id, clock).
+    /// Module D uses the production runtime (`IpcServiceClient` + platform ops).
     #[allow(clippy::too_many_arguments)]
     pub fn open_with_forge_runtime(
         data_dir: &Path,
@@ -398,12 +499,75 @@ impl Engine {
         package_runtime: Arc<PackageRuntime>,
         forge_runtime: Arc<ForgeRuntime>,
     ) -> Result<Engine, ApiError> {
+        let d_runtime = Arc::new(DRuntime::production(data_dir));
+        Self::open_with_d_runtime(
+            data_dir,
+            sink,
+            config,
+            ai_runtime,
+            active_runtime,
+            test_runtime,
+            package_runtime,
+            forge_runtime,
+            d_runtime,
+        )
+    }
+
+    /// Opens the engine with every injectable runtime including module D
+    /// (`DRuntime`: fake `DControl`, `DPlatformOps`, clock in tests). The
+    /// application update runtime uses the production default (no network
+    /// transport until `crates/app` injects the updater bridge).
+    #[allow(clippy::too_many_arguments)]
+    pub fn open_with_d_runtime(
+        data_dir: &Path,
+        sink: Arc<dyn EventSink>,
+        config: EngineConfig,
+        ai_runtime: AiRuntime,
+        active_runtime: Arc<ActiveRuntime>,
+        test_runtime: Arc<TestRuntime>,
+        package_runtime: Arc<PackageRuntime>,
+        forge_runtime: Arc<ForgeRuntime>,
+        d_runtime: Arc<DRuntime>,
+    ) -> Result<Engine, ApiError> {
+        Self::open_with_update_runtime(
+            data_dir,
+            sink,
+            config,
+            ai_runtime,
+            active_runtime,
+            test_runtime,
+            package_runtime,
+            forge_runtime,
+            d_runtime,
+            Arc::new(UpdateRuntime::production()),
+        )
+    }
+
+    /// Opens the engine with every injectable runtime including module D and
+    /// the application update runtime (#32 P0: transport + clock; tests inject
+    /// a scripted fake, `crates/app` injects the Tauri updater bridge).
+    #[allow(clippy::too_many_arguments)]
+    pub fn open_with_update_runtime(
+        data_dir: &Path,
+        sink: Arc<dyn EventSink>,
+        config: EngineConfig,
+        ai_runtime: AiRuntime,
+        active_runtime: Arc<ActiveRuntime>,
+        test_runtime: Arc<TestRuntime>,
+        package_runtime: Arc<PackageRuntime>,
+        forge_runtime: Arc<ForgeRuntime>,
+        d_runtime: Arc<DRuntime>,
+        update_runtime: Arc<UpdateRuntime>,
+    ) -> Result<Engine, ApiError> {
         std::fs::create_dir_all(data_dir).map_err(|e| {
             ApiError::new(
                 ErrorCode::DbError,
                 format!("cannot create data directory {}: {e}", data_dir.display()),
             )
         })?;
+        // S3-13: on Unix the data directory is owner-only (0700); Windows
+        // relies on the per-user profile ACL.
+        restrict_data_dir_permissions(data_dir);
 
         let seed_packs = parse_seed_rulepacks().map_err(map_knowledge_error)?;
         let kb_dir = data_dir.join("kb");
@@ -466,7 +630,21 @@ impl Engine {
         let rules = RuleEngine::compile(&effective_packs);
 
         let now = now_utc();
-        let db = Arc::new(Database::open(&data_dir.join("duyarga.db"), &now).map_err(map_store_error)?);
+        let db_path = data_dir.join("duyarga.db");
+        let db = Arc::new(Database::open(&db_path, &now).map_err(map_store_error)?);
+        restrict_database_file_permissions(&db_path);
+
+        // Module D startup recovery (§13.3): the D service IPC is asked only
+        // when the stored state is `enabled`; a fresh database triggers no IPC.
+        let d_ipc_answers = {
+            let conn = db.conn();
+            match d_repo::get_state(&conn).map_err(map_store_error)? {
+                Some(row) if row.state == duyarga_contract::d_event::DServiceState::Enabled => {
+                    d_runtime.control.service_status().is_ok()
+                }
+                _ => true,
+            }
+        };
 
         {
             let conn = db.conn();
@@ -559,7 +737,15 @@ impl Engine {
             // and the plan becomes `stopped_failed` (#23).
             duyarga_store::repos::auto_plan::recover_running(&conn, &now)
                 .map_err(map_store_error)?;
+            // Module D startup recovery (enabling/stopping/enabled-without-IPC
+            // and stale open periods; §13.3).
+            d_repo::recover_on_open(&conn, &now, d_ipc_answers).map_err(map_store_error)?;
         }
+
+        // Application update startup recovery (0014, §13.6 P0): `installing` ->
+        // `idle` with the running version; `downloading` -> `failed`; D is
+        // resumed with a new period when it was enabled before the update stop.
+        update_cmd::apply_open_recovery(&db, &d_runtime, &now, env!("CARGO_PKG_VERSION"))?;
 
         // Update runtime state: an "updating" state left by a crash resets; any
         // rule-pack load error is surfaced as the last error code.
@@ -581,7 +767,17 @@ impl Engine {
         }
 
         let started_at = config.started_at;
-        Ok(Engine {
+        let d_push = DPushController::new(db.clone(), sink.clone(), d_runtime.push.clone());
+        // S3-08: rotate the shared D IPC token on every application start (fresh
+        // 64 hex chars, create_new temp + atomic rename). The service, the
+        // app_ipc listener and nm-host read the file on every connection, so
+        // the new value takes effect immediately. Best effort: a read-only data
+        // directory must not block opening the application.
+        let _ = duyarga_d_agent::token::rotate_token_file(data_dir);
+        // S3-04: ingest the startup extension spool and start the core-side
+        // app_ipc listener (the handle lives as long as the engine).
+        let app_ipc = start_app_ipc_listener(db.clone(), data_dir);
+        let engine = Engine {
             db,
             kb: Mutex::new(Arc::new(kb)),
             rules: Mutex::new(Arc::new(rules)),
@@ -603,8 +799,29 @@ impl Engine {
             test_running: Arc::new(Mutex::new(HashMap::new())),
             package_runtime,
             forge_runtime,
+            d_runtime,
+            d_push,
+            update_runtime,
             device_flow: Mutex::new(None),
-        })
+            app_ipc,
+        };
+        // D startup recovery may have left D enabled (or resumed it after an
+        // update): start the push subscription loop; disabled/error never connects.
+        if crate::d_push::d_state_is_enabled(&engine.db) {
+            engine.d_push.start();
+        }
+        Ok(engine)
+    }
+
+    /// True while the D service IPC push subscription thread is alive.
+    pub fn is_d_push_active(&self) -> bool {
+        self.d_push.is_active()
+    }
+
+    /// Endpoint label of the core-side `app_ipc` listener while it is bound
+    /// (`None` when binding failed at open). Used by tests/diagnostics.
+    pub fn app_ipc_endpoint_label(&self) -> Option<String> {
+        self.app_ipc.as_ref().map(|handle| handle.endpoint_label())
     }
 
     pub fn schema_version(&self) -> u32 {
@@ -769,6 +986,19 @@ impl Engine {
             "autoPlan.retryStep" => self.cmd_auto_plan_retry_step(params),
             "autoPlan.rejectAll" => self.cmd_auto_plan_reject_all(params),
             "autoPlan.close" => self.cmd_auto_plan_close(params),
+            "d.status" => self.cmd_d_status(params),
+            "d.prepareActivate" => self.cmd_d_prepare_activate(params),
+            "d.stop" => self.cmd_d_stop(params),
+            "d.resolveStopChoice" => self.cmd_d_resolve_stop_choice(params),
+            "d.events.list" => self.cmd_d_events_list(params),
+            "d.events.get" => self.cmd_d_events_get(params),
+            "d.events.delete" => self.cmd_d_events_delete(params),
+            "d.events.deleteAll" => self.cmd_d_events_delete_all(params),
+            "d.extension.status" => self.cmd_d_extension_status(params),
+            "d.extension.setEnabled" => self.cmd_d_extension_set_enabled(params),
+            "appUpdate.check" => update_cmd::run_check(self, params),
+            "appUpdate.prepareInstall" => update_cmd::run_prepare_install(self, params),
+            "appUpdate.install" => update_cmd::run_install(self, params),
             "runtime.stopAll" => self.cmd_runtime_stop_all(),
             other => Err(ApiError::with_details(
                 ErrorCode::UnknownMethod,
@@ -825,11 +1055,17 @@ impl Engine {
     }
 
     fn cmd_app_bootstrap(&self) -> Result<AppBootstrap, ApiError> {
-        let (consent, active, ai_connection) = {
+        let (consent, active, ai_connection, d_state) = {
             let conn = self.db.conn();
             let consent = consents::latest_granted(&conn, ConsentKind::PrivacyOnboarding)
                 .map_err(map_store_error)?
                 .map(|r| r.to_contract());
+            // Bootstrap D summary follows the persisted D state (after `Engine::open`
+            // startup recovery normalized it): no row -> "disabled".
+            let d_state = d_repo::get_state(&conn)
+                .map_err(map_store_error)?
+                .map(|row| row.state.as_str().to_string())
+                .unwrap_or_else(|| "disabled".to_string());
             let active = match settings_repo::get(&conn, settings::ACTIVE_WORKSPACE_KEY)
                 .map_err(map_store_error)?
             {
@@ -839,7 +1075,7 @@ impl Engine {
                 _ => None,
             };
             let ai_connection = ai_repo::get_connection(&conn).map_err(map_store_error)?;
-            (consent, active, ai_connection)
+            (consent, active, ai_connection, d_state)
         };
         let ai = match &ai_connection {
             Some(row) => AiSummary {
@@ -859,8 +1095,17 @@ impl Engine {
             kb: self.build_kb_status()?,
             ai,
             d: DSummary {
-                state: "disabled".into(),
-                available: false,
+                state: d_state,
+                // The D service module ships for all three supported desktop
+                // platforms (Windows ETW, macOS NE, Linux eBPF). Kernel/permission
+                // limitations (e.g. Linux kernel < 5.8, no elevation) are reported
+                // by `d.status.supported` / `d.prepareActivate` at activation time;
+                // the cheap bootstrap check does not probe the OS.
+                available: cfg!(any(
+                    windows,
+                    target_os = "macos",
+                    target_os = "linux"
+                )),
                 reason_code: "device_level_disabled_by_default".into(),
             },
             privacy_text_id: PRIVACY_TEXT_ID.to_string(),
@@ -1072,8 +1317,13 @@ impl Engine {
         let p: SettingsSetParams = parse_params(params)?;
         settings::validate_setting(&p.key, &p.value)?;
         let now = now_utc();
-        let conn = self.db.conn();
-        settings_repo::set(&conn, &p.key, &p.value, &now).map_err(map_write_error)?;
+        {
+            let conn = self.db.conn();
+            settings_repo::set(&conn, &p.key, &p.value, &now).map_err(map_write_error)?;
+        }
+        if p.key == "d_retention_days" || p.key == "d_retention_max_events" {
+            self.sync_d_retention_config();
+        }
         Ok(SettingsSetResult {
             key: p.key,
             value: p.value,
@@ -1087,11 +1337,16 @@ impl Engine {
             settings::validate_setting(key, value)?;
         }
         let now = now_utc();
-        let conn = self.db.conn();
         let mut keys: Vec<String> = p.values.keys().cloned().collect();
         keys.sort();
-        for (key, value) in &p.values {
-            settings_repo::set(&conn, key, value, &now).map_err(map_write_error)?;
+        {
+            let conn = self.db.conn();
+            for (key, value) in &p.values {
+                settings_repo::set(&conn, key, value, &now).map_err(map_write_error)?;
+            }
+        }
+        if keys.iter().any(|k| k == "d_retention_days" || k == "d_retention_max_events") {
+            self.sync_d_retention_config();
         }
         Ok(SettingsSetManyResult {
             keys,

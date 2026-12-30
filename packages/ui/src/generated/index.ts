@@ -12,7 +12,8 @@ export const ACTIVE_STATEMENT_VERSION = 'duyarga-active-terms-v1';
 // Event names emitted by the core on the Tauri event channel `duyarga://event`
 // as { name, payload }; payload types are ScanProgressEvent / ScanUpdatedEvent / FindingsUpdatedEvent / KbUpdatedEvent /
 // AiUpdatedEvent / FixUpdatedEvent / ActiveProgressEvent / ActiveUpdatedEvent / TestsProgressEvent / TestsUpdatedEvent /
-// PackagesUpdatedEvent / PackagesProgressEvent / GitUpdatedEvent / CiUpdatedEvent / AutoPlanUpdatedEvent.
+// PackagesUpdatedEvent / PackagesProgressEvent / GitUpdatedEvent / CiUpdatedEvent / AutoPlanUpdatedEvent / DStatusEvent /
+// DEventsEvent / DInstallProgressEvent / DExtensionStatusEvent / AppUpdateEvent.
 export const EVENT_NAMES = {
   scanProgress: 'evt.scan.progress',
   scanUpdated: 'evt.scan.updated',
@@ -29,6 +30,11 @@ export const EVENT_NAMES = {
   gitUpdated: 'evt.git.updated',
   ciUpdated: 'evt.ci.updated',
   autoPlanUpdated: 'evt.autoPlan.updated',
+  dStatus: 'evt.d.status',
+  dEvents: 'evt.d.events',
+  dInstallProgress: 'evt.d.install_progress',
+  dExtensionStatus: 'evt.d.extension_status',
+  appUpdate: 'evt.appUpdate',
 } as const;
 
 // Tauri command + event channel names used by the desktop shell (crates/app).
@@ -70,6 +76,20 @@ export type { AngularDetection } from './AngularDetection';
 export type { ApiError } from './ApiError';
 export type { AppBootstrap } from './AppBootstrap';
 export type { AppInfo } from './AppInfo';
+export type { AppIpcAck } from './AppIpcAck';
+export type { AppIpcAuth } from './AppIpcAuth';
+export type { AppIpcConfig } from './AppIpcConfig';
+export type { AppIpcPageSubmit } from './AppIpcPageSubmit';
+export type { AppUpdateChannel } from './AppUpdateChannel';
+export type { AppUpdateCheckResult } from './AppUpdateCheckResult';
+export type { AppUpdateCheckStatus } from './AppUpdateCheckStatus';
+export type { AppUpdateEvent } from './AppUpdateEvent';
+export type { AppUpdateInstallParams } from './AppUpdateInstallParams';
+export type { AppUpdateInstallResult } from './AppUpdateInstallResult';
+export type { AppUpdatePrepareInstallParams } from './AppUpdatePrepareInstallParams';
+export type { AppUpdatePrepareInstallResult } from './AppUpdatePrepareInstallResult';
+export type { AppUpdateSignatureStatus } from './AppUpdateSignatureStatus';
+export type { AppUpdateState } from './AppUpdateState';
 export type { Approval } from './Approval';
 export type { ApprovalConfirmations } from './ApprovalConfirmations';
 export type { ApprovalDecision } from './ApprovalDecision';
@@ -110,13 +130,85 @@ export type { ConsentGrantParams } from './ConsentGrantParams';
 export type { ConsentKind } from './ConsentKind';
 export type { ConsentRevokeParams } from './ConsentRevokeParams';
 export type { ConsentsListResult } from './ConsentsListResult';
+export type { DApp } from './DApp';
+export type { DBrowser } from './DBrowser';
+export type { DBytesQuality } from './DBytesQuality';
+export type { DCaptureBackend } from './DCaptureBackend';
+export type { DContentVisibility } from './DContentVisibility';
+export type { DDeleteAllResult } from './DDeleteAllResult';
+export type { DDeleteEventsResult } from './DDeleteEventsResult';
+export type { DDest } from './DDest';
+export type { DDirection } from './DDirection';
 export type { DecisionRecord } from './DecisionRecord';
 export type { DependencyInfo } from './DependencyInfo';
 export type { DetectionNote } from './DetectionNote';
+export type { DEvent } from './DEvent';
+export type { DEventItem } from './DEventItem';
+export type { DEventsDeleteParams } from './DEventsDeleteParams';
+export type { DEventsEvent } from './DEventsEvent';
+export type { DEventsFilter } from './DEventsFilter';
+export type { DEventsGetParams } from './DEventsGetParams';
+export type { DEventsListParams } from './DEventsListParams';
+export type { DEventsListResult } from './DEventsListResult';
 export type { DeviceFlowPoll } from './DeviceFlowPoll';
 export type { DeviceFlowStart } from './DeviceFlowStart';
 export type { DeviceFlowState } from './DeviceFlowState';
+export type { DExtensionEvent } from './DExtensionEvent';
+export type { DExtensionFile } from './DExtensionFile';
+export type { DExtensionInstallState } from './DExtensionInstallState';
+export type { DExtensionKind } from './DExtensionKind';
+export type { DExtensionMatch } from './DExtensionMatch';
+export type { DExtensionSetEnabledParams } from './DExtensionSetEnabledParams';
+export type { DExtensionStatus } from './DExtensionStatus';
+export type { DExtensionStatusEvent } from './DExtensionStatusEvent';
+export type { DExtensionStatusResult } from './DExtensionStatusResult';
+export type { DFieldType } from './DFieldType';
+export type { DHostSource } from './DHostSource';
+export type { DInstallProgressEvent } from './DInstallProgressEvent';
+export type { DInstallStep } from './DInstallStep';
+export type { DInstallStepStatus } from './DInstallStepStatus';
+export type { DIpcAuth } from './DIpcAuth';
+export type { DIpcAuthOk } from './DIpcAuthOk';
+export type { DIpcEmptyParams } from './DIpcEmptyParams';
+export type { DIpcError } from './DIpcError';
+export type { DIpcEvents } from './DIpcEvents';
+export type { DIpcMethod } from './DIpcMethod';
+export type { DIpcPingResult } from './DIpcPingResult';
+export type { DIpcReq } from './DIpcReq';
+export type { DIpcRes } from './DIpcRes';
+export type { DIpcSetConfigParams } from './DIpcSetConfigParams';
+export type { DIpcSetConfigResult } from './DIpcSetConfigResult';
+export type { DIpcStartPeriodParams } from './DIpcStartPeriodParams';
+export type { DIpcStartPeriodResult } from './DIpcStartPeriodResult';
+export type { DIpcStatusPush } from './DIpcStatusPush';
+export type { DIpcStatusResult } from './DIpcStatusResult';
+export type { DIpcStopResult } from './DIpcStopResult';
+export type { DMonitoringPeriod } from './DMonitoringPeriod';
+export type { DMsgAck } from './DMsgAck';
+export type { DMsgAuth } from './DMsgAuth';
+export type { DMsgAuthOk } from './DMsgAuthOk';
+export type { DMsgConfig } from './DMsgConfig';
+export type { DMsgEvents } from './DMsgEvents';
+export type { DMsgHello } from './DMsgHello';
+export type { DMsgPageSubmit } from './DMsgPageSubmit';
+export type { DMsgReq } from './DMsgReq';
+export type { DMsgRes } from './DMsgRes';
+export type { DMsgStatus } from './DMsgStatus';
+export type { DNoParams } from './DNoParams';
 export type { DotnetDetection } from './DotnetDetection';
+export type { DPlatform } from './DPlatform';
+export type { DPrepareActivateParams } from './DPrepareActivateParams';
+export type { DPrepareActivateResult } from './DPrepareActivateResult';
+export type { DProtocol } from './DProtocol';
+export type { DRecordsAction } from './DRecordsAction';
+export type { DResolveStopChoiceParams } from './DResolveStopChoiceParams';
+export type { DResolveStopChoiceResult } from './DResolveStopChoiceResult';
+export type { DServiceState } from './DServiceState';
+export type { DStatus } from './DStatus';
+export type { DStatusEvent } from './DStatusEvent';
+export type { DStopChoiceAction } from './DStopChoiceAction';
+export type { DStopReason } from './DStopReason';
+export type { DStopResult } from './DStopResult';
 export type { DSummary } from './DSummary';
 export type { ErrorCode } from './ErrorCode';
 export type { FileCounts } from './FileCounts';
@@ -192,6 +284,10 @@ export type { Location } from './Location';
 export type { ModuleCard } from './ModuleCard';
 export type { ModulesAvailability } from './ModulesAvailability';
 export type { ModuleStatus } from './ModuleStatus';
+export type { NmAck } from './NmAck';
+export type { NmConfig } from './NmConfig';
+export type { NmHello } from './NmHello';
+export type { NmPageSubmit } from './NmPageSubmit';
 export type { NoParams } from './NoParams';
 export type { Origin } from './Origin';
 export type { PackageAdvisory } from './PackageAdvisory';
@@ -223,9 +319,11 @@ export type { ReportExportResult } from './ReportExportResult';
 export type { ReportField } from './ReportField';
 export type { ReportFormat } from './ReportFormat';
 export type { ReportFormatStatus } from './ReportFormatStatus';
+export type { ReportGroup } from './ReportGroup';
 export type { ReportItem } from './ReportItem';
 export type { ReportPreviewResult } from './ReportPreviewResult';
 export type { ReportSection } from './ReportSection';
+export type { ReportSeverityCounts } from './ReportSeverityCounts';
 export type { ReportsExportParams } from './ReportsExportParams';
 export type { ReportsPreviewParams } from './ReportsPreviewParams';
 export type { ReportSummary } from './ReportSummary';

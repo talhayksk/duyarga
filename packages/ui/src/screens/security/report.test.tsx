@@ -19,7 +19,7 @@ const NEWTONSOFT = 'Zafiyetli bağımlılık: Newtonsoft.Json 12.0.3';
 const LODASH = 'Zafiyetli bağımlılık: lodash 4.17.20';
 
 describe('E-17 interactive finding report (read-only)', () => {
-  it('lists status chips with counts, findings grouped by severity, and read-only cards without decision buttons', async () => {
+  it('lists status chips with counts, findings grouped by vulnerability family, and read-only cards without decision buttons', async () => {
     await renderReport();
     await screen.findByRole('button', { name: CRITICAL });
 
@@ -36,11 +36,20 @@ describe('E-17 interactive finding report (read-only)', () => {
       expect(chip).toHaveAttribute('aria-pressed', String(pressed));
     }
 
-    // Grouped by severity, highest first.
+    // #34: grouped by vulnerability family, highest severity -> count -> title (tr-TR).
     const groupHeadings = screen
       .getAllByRole('heading', { level: 2 })
       .map((h) => h.textContent);
-    expect(groupHeadings).toEqual(['Kritik (1)', 'Yüksek (2)', 'Orta (2)', 'Düşük (1)']);
+    expect(groupHeadings).toEqual([
+      'Güvenli olmayan deserialization (CWE-502) 1 bulguKritik',
+      'Bağımlılık açığı — Newtonsoft.Json 12.0.3 (NuGet) 1 bulguYüksek',
+      'Gömülü sırlar (CWE-798) 1 bulguYüksek',
+      'Aşırı bağlama (overposting) (CWE-915) 1 bulguOrta',
+      'XSS (CWE-79) 1 bulguOrta',
+      'Bağımlılık açığı — lodash 4.17.20 (npm) 1 bulguDüşük',
+    ]);
+    // Single-finding families have no expand/collapse toggle.
+    expect(screen.queryByRole('button', { name: /bulgu, en yüksek/ })).not.toBeInTheDocument();
 
     const articles = screen.getAllByRole('article');
     expect(articles.map((a) => a.getAttribute('aria-labelledby'))).toHaveLength(6);

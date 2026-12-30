@@ -186,8 +186,8 @@ describe('E-30 Testler — running and cancelling', () => {
     expect(summary).toHaveTextContent('Geçti 1 · Kaldı 1 · Atlandı 0');
     expect(within(summary).getByText(TESTS_SUMMARY_NOTE)).toBeInTheDocument();
 
-    const list = await screen.findByRole('list', { name: 'Test sonuçları' });
-    const rows = within(list).getAllByRole('listitem');
+    const results = await screen.findByTestId('test-results');
+    const rows = within(results).getAllByRole('listitem');
     expect(rows).toHaveLength(2);
     expect(rows[0]).toHaveTextContent('Import_Json_Dosyasi_Siparis_Uretir');
     expect(rows[0]).toHaveTextContent('kaldı');
@@ -219,36 +219,43 @@ describe('E-30 Testler — completed results (E-30 dolu)', () => {
     expect(summary).toHaveTextContent('Geçti 3 · Kaldı 1 · Atlandı 1');
     expect(within(summary).getByText(TESTS_SUMMARY_NOTE)).toBeInTheDocument();
 
-    const list = await screen.findByRole('list', { name: 'Test sonuçları' });
-    const rows = within(list).getAllByRole('listitem');
+    const results = await screen.findByTestId('test-results');
+    const rows = within(results).getAllByRole('listitem');
     expect(rows).toHaveLength(5);
-    // Failed first with message summary + location (no AI needed).
+    // #34: failed tests grouped by test class first, with message summary + location (no AI needed).
     expect(rows[0]).toHaveTextContent('Import_Json_Dosyasi_Siparis_Uretir');
     expect(rows[0]).toHaveTextContent('kaldı');
     expect(rows[0]).toHaveTextContent('128 ms');
     expect(rows[0]).toHaveTextContent('Assert.Equal() Failure: Values differ');
     expect(rows[0]).toHaveTextContent('tests/Siparis.Api.Tests/OrderImportServiceTests.cs:48');
-    // Then the skipped test; skipped has its own label and is not counted as passed.
-    expect(rows[1]).toHaveTextContent('WindowsSelfTest');
-    expect(rows[1]).toHaveTextContent('atlandı');
-    expect(rows[2]).toHaveTextContent('geçti');
-    expect(within(list).getAllByText('geçti')).toHaveLength(3);
-    expect(within(list).getAllByText('kaldı')).toHaveLength(1);
-    expect(within(list).getAllByText('atlandı')).toHaveLength(1);
+    expect(
+      within(results).getByRole('button', { name: /OrderImportServiceTests\.cs — 1 kaldı/ }),
+    ).toHaveAttribute('aria-expanded', 'true');
+    // Passed and skipped are single groups ("Geçti (N)" / "Atlandı (N)"); skipped keeps its own label.
+    expect(within(results).getByRole('button', { name: /^Geçti \(3\)/ })).toBeInTheDocument();
+    expect(within(results).getByRole('button', { name: /^Atlandı \(1\)/ })).toBeInTheDocument();
+    expect(rows[1]).toHaveTextContent('geçti');
+    // Skipped has its own label and is not counted as passed.
+    expect(rows[4]).toHaveTextContent('WindowsSelfTest');
+    expect(rows[4]).toHaveTextContent('atlandı');
+    expect(within(results).getAllByText('geçti')).toHaveLength(3);
+    expect(within(results).getAllByText('kaldı')).toHaveLength(1);
+    expect(within(results).getAllByText('atlandı')).toHaveLength(1);
 
     const filterGroup = screen.getByRole('group', { name: TESTS_FILTER_LABEL });
     await user.click(within(filterGroup).getByRole('button', { name: 'Kaldı' }));
-    expect(within(screen.getByRole('list', { name: 'Test sonuçları' })).getAllByRole('listitem')).toHaveLength(1);
+    expect(within(screen.getByTestId('test-results')).getAllByRole('listitem')).toHaveLength(1);
     await user.click(within(filterGroup).getByRole('button', { name: 'Atlanan' }));
     const skippedOnly = within(screen.getByRole('list', { name: 'Test sonuçları' })).getAllByRole('listitem');
     expect(skippedOnly).toHaveLength(1);
     expect(skippedOnly[0]).toHaveTextContent('WindowsSelfTest');
     await user.click(within(filterGroup).getByRole('button', { name: 'Tümü' }));
-    expect(within(screen.getByRole('list', { name: 'Test sonuçları' })).getAllByRole('listitem')).toHaveLength(5);
+    const allResults = await screen.findByTestId('test-results');
+    expect(within(allResults).getAllByRole('listitem')).toHaveLength(5);
 
     // Clicking a row opens E-33.
     await user.click(
-      within(screen.getByRole('list', { name: 'Test sonuçları' })).getAllByRole('button')[0]!,
+      within(within(allResults).getAllByRole('listitem')[0]!).getByRole('button'),
     );
     expect(await screen.findByRole('heading', { level: 1, name: TEST_DETAIL_TITLE })).toBeInTheDocument();
     expect(
@@ -273,13 +280,14 @@ describe('E-30 Testler — completed results (E-30 dolu)', () => {
 
     const summary = await screen.findByTestId('test-summary');
     expect(summary).toHaveTextContent('Geçti 2 · Kaldı 1 · Atlandı 1');
-    const list = await screen.findByRole('list', { name: 'Test sonuçları' });
-    const rows = within(list).getAllByRole('listitem');
+    const results = await screen.findByTestId('test-results');
+    const rows = within(results).getAllByRole('listitem');
     expect(rows).toHaveLength(4);
     expect(rows[0]).toHaveTextContent('liste yüklenirken yükleme göstergesi görünür');
     expect(rows[0]).toHaveTextContent('kaldı');
-    expect(rows[1]).toHaveTextContent('sipariş formu doğrular');
-    expect(rows[1]).toHaveTextContent('atlandı');
+    expect(rows[1]).toHaveTextContent('geçti');
+    expect(rows[3]).toHaveTextContent('sipariş formu doğrular');
+    expect(rows[3]).toHaveTextContent('atlandı');
 
     await user.click(within(rows[0]!).getByRole('button'));
     await screen.findByRole('heading', { level: 1, name: TEST_DETAIL_TITLE });
@@ -344,8 +352,8 @@ describe('E-30 Testler — completed results (E-30 dolu)', () => {
     await waitFor(() =>
       expect(screen.getByTestId('test-summary')).toHaveTextContent('Geçti 3 · Kaldı 1 · Atlandı 1'),
     );
-    const list = await screen.findByRole('list', { name: 'Test sonuçları' });
-    expect(within(list).getAllByRole('listitem')).toHaveLength(5);
+    const results = await screen.findByTestId('test-results');
+    expect(within(results).getAllByRole('listitem')).toHaveLength(5);
   });
 
   it('runs and lists existing tests without any AI call (AI-less)', async () => {
@@ -431,8 +439,8 @@ describe('E-30 Testler — non-completed run states and errors', () => {
       'Test çalıştırması yarıda kesildi (koşucu kapandı). Tamamlanan testler: 2.',
     );
     expect(await screen.findByTestId('test-summary')).toHaveTextContent('Geçti 1 · Kaldı 1 · Atlandı 0');
-    const list = await screen.findByRole('list', { name: 'Test sonuçları' });
-    expect(within(list).getAllByRole('listitem')).toHaveLength(2);
+    const results = await screen.findByTestId('test-results');
+    expect(within(results).getAllByRole('listitem')).toHaveLength(2);
     expect(screen.getByTestId('tests-run-button')).toBeEnabled();
   });
 

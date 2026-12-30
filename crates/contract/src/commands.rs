@@ -8,6 +8,7 @@
 //! fields as `unknown` / `Record<string, unknown>`, and fields that the core
 //! omits when absent (`skip_serializing_if` / `serde(default)`) as optional.
 
+use crate::d_cmd::DStatus;
 use crate::finding::{DependencyInfo, FixGuidance, Location};
 use crate::vocab::{
     ActiveCheckClass, ActiveRunStatus, AiCallDecision, AiConnectionKind, AiProvider,
@@ -554,6 +555,9 @@ pub struct RuntimeStopAllResult {
     /// Test runs that were cancelled by this call (#13/#15).
     #[serde(default)]
     pub cancelled_test_run_ids: Vec<String>,
+    /// True when module D was enabled and the D stop flow ran (D6).
+    #[serde(default)]
+    pub d_stopped: bool,
 }
 
 // ---------------------------------------------------------------------------
@@ -1228,6 +1232,10 @@ pub struct ApprovalsDecideResult {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub step_id: Option<String>,
+    /// Module D status after a `d_activate` approval was decided (S0/§13.2).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub d_status: Option<DStatus>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
@@ -1295,6 +1303,46 @@ pub struct ReportTable {
     pub rows: Vec<Vec<String>>,
 }
 
+/// Severity histogram of one report group (all six keys always present).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct ReportSeverityCounts {
+    pub critical: u32,
+    pub high: u32,
+    pub medium: u32,
+    pub low: u32,
+    pub info: u32,
+    pub unknown: u32,
+}
+
+/// One finding family group of a report section (§14.1). Empty groups are
+/// never produced (`count >= 1`); group order: highest severity → count desc →
+/// title (tr-TR) → key. `items`/`tables` carry only the group's own content.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct ReportGroup {
+    /// Stable ASCII slug (`cwe-79`, `dep-nuget-newtonsoft-json-12-0-3`,
+    /// `active-security-headers-config`, `rule-duy-net-001`, `origin-code`).
+    pub key: String,
+    /// Family title from the fixed family table (never user data, except the
+    /// masked package name/version of a dependency family).
+    pub title: String,
+    /// Number of findings in the group (`>= 1`).
+    pub count: u32,
+    /// Highest severity in the group; omitted when no finding has a severity.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub highest_severity: Option<Severity>,
+    pub severity_counts: ReportSeverityCounts,
+    /// Finding groups: always contains the five fixed finding-status keys
+    /// (zeros included). `None` for groups without finding statuses.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub status_counts: Option<BTreeMap<String, u32>>,
+    pub items: Vec<ReportItem>,
+    pub tables: Vec<ReportTable>,
+}
+
 /// One report section; only sections with data in the session are present.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[ts(export)]
@@ -1305,6 +1353,10 @@ pub struct ReportSection {
     pub title: String,
     pub items: Vec<ReportItem>,
     pub tables: Vec<ReportTable>,
+    /// Family groups of this section (primary content when non-empty; always
+    /// serialized, `[]` for ungrouped sections).
+    #[serde(default)]
+    pub groups: Vec<ReportGroup>,
 }
 
 /// Headline counts and section presence of the report.
@@ -3046,4 +3098,142 @@ pub struct AutoPlanPrepareStepResult {
     pub payload_hash: String,
     #[ts(type = "unknown")]
     pub payload: Value,
+}
+
+// ---------------------------------------------------------------------------
+// appUpdate.* (#32, architecture §5.2, §13.6 P0)
+// ---------------------------------------------------------------------------
+
+macro_rules! app_update_string_enum {
+    ($(#[$meta:meta])* $name:ident { $($variant:ident => $wire:literal),+ $(,)? }) => {
+        $(#[$meta])*
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
+        #[ts(export)]
+        pub enum $name {
+            $(#[serde(rename = $wire)] $variant),+
+        }
+
+        impl $name {
+            pub fn as_str(self) -> &'static str {
+                match self {
+                    $(Self::$variant => $wire),+
+                }
+            }
+
+            pub const ALL: &'static [$name] = &[$(Self::$variant),+];
+        }
+
+        impl std::fmt::Display for $name {
+            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str(self.as_str())
+            }
+        }
+
+        impl std::str::FromStr for $name {
+            type Err = String;
+
+            fn from_str(s: &str) -> Result<Self, Self::Err> {
+                match s {
+                    $($wire => Ok(Self::$variant),)+
+                    other => Err(format!(
+                        "unknown {} value: {}",
+                        stringify!($name),
+                        other
+                    )),
+                }
+            }
+        }
+    };
+}
+
+app_update_string_enum!(
+    /// Update channel (`app_update_state.channel`): `stable` | `beta`.
+    AppUpdateChannel {
+        Stable => "stable",
+        Beta => "beta",
+    }
+);
+
+app_update_string_enum!(
+    /// Result of the last channel check (`app_update_state.last_check_status`).
+    AppUpdateCheckStatus {
+        Idle => "idle",
+        UpToDate => "up_to_date",
+        Available => "available",
+        Offline => "offline",
+        Error => "error",
+    }
+);
+
+app_update_string_enum!(
+    /// Install state machine (`app_update_state.state`).
+    AppUpdateState {
+        Idle => "idle",
+        Downloading => "downloading",
+        Ready => "ready",
+        Installing => "installing",
+        Failed => "failed",
+    }
+);
+
+app_update_string_enum!(
+    /// Signature verification status (`app_update_state.signature_status`).
+    AppUpdateSignatureStatus {
+        Pending => "pending",
+        Verified => "verified",
+        Rejected => "rejected",
+    }
+);
+
+/// Result of `appUpdate.check` (manual or hourly; read-only GET `latest.json`).
+/// A failed check is returned as a result with `status` `offline`/`error` and
+/// `error_code`, not as an error envelope.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct AppUpdateCheckResult {
+    pub current_version: String,
+    pub channel: AppUpdateChannel,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub latest_version: Option<String>,
+    pub status: AppUpdateCheckStatus,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub error_code: Option<String>,
+}
+
+/// Params of `appUpdate.prepareInstall`; `version` must be the latest version
+/// reported by the last `available` check. Never downloads anything.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+#[serde(deny_unknown_fields)]
+pub struct AppUpdatePrepareInstallParams {
+    pub version: String,
+}
+
+/// Result of `appUpdate.prepareInstall`: the single-use confirmation token the
+/// UI passes to `appUpdate.install` after the user confirms the install.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct AppUpdatePrepareInstallResult {
+    pub confirm_token: String,
+}
+
+/// Params of `appUpdate.install`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+#[serde(deny_unknown_fields)]
+pub struct AppUpdateInstallParams {
+    pub confirm_token: String,
+}
+
+/// Result of `appUpdate.install`: on success `state` is `installing` and
+/// `installed_version` is the version that will run after the restart.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct AppUpdateInstallResult {
+    pub state: AppUpdateState,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub installed_version: Option<String>,
 }

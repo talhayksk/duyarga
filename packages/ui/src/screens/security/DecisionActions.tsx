@@ -99,7 +99,9 @@ export function DecisionActions({
         <p className={styles.small}>{RISK_ACCEPT_EXPLANATION}</p>
       ) : null}
 
-      <ul id={hintsId} className={styles.decisionHintList} aria-label="Karar seçenekleri açıklamaları">
+      {/* #38 UX-09: the four-line explanation stays as the buttons' accessible
+          description (aria-describedby) instead of repeating on every card. */}
+      <ul id={hintsId} className="sr-only" aria-label="Karar seçenekleri açıklamaları">
         <li id={`decision-hint-solve-${id}`}>
           <strong>{DECISION_LABELS.solve}:</strong> {DECISION_HINTS.solve}
         </li>

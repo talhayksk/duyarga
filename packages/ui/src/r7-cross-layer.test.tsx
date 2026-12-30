@@ -92,12 +92,15 @@ describe('round 7 request shapes match the cross-layer fixture (#13/#15)', () =>
     await user.click(screen.getByTestId('tests-run-button'));
     await screen.findByTestId('test-running-line');
     mock.advanceTestRunAll();
-    const summary = await screen.findByTestId('test-summary');
-    expect(summary).toHaveTextContent('Geçti 3 · Kaldı 1 · Atlandı 1');
-    expect(within(summary).getByText(TESTS_SUMMARY_NOTE)).toBeInTheDocument();
-    await user.click(
-      within(await screen.findByRole('list', { name: 'Test sonuçları' })).getAllByRole('button')[0]!,
+    // Summary race hardened (#34): wait for the completed run's totals, then open
+    // the first failed row inside the grouped results container.
+    await waitFor(() =>
+      expect(screen.getByTestId('test-summary')).toHaveTextContent('Geçti 3 · Kaldı 1 · Atlandı 1'),
     );
+    const summary = screen.getByTestId('test-summary');
+    expect(within(summary).getByText(TESTS_SUMMARY_NOTE)).toBeInTheDocument();
+    const grouped = await screen.findByTestId('test-results');
+    await user.click(within(within(grouped).getAllByRole('listitem')[0]!).getByRole('button'));
     await screen.findByRole('heading', { level: 1, name: 'Başarısız test ayrıntısı' });
     await user.click(screen.getByTestId('test-detail-back'));
     await screen.findByRole('heading', { level: 1, name: 'Testler' });

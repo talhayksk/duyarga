@@ -6,6 +6,7 @@ pub mod ai;
 pub mod approvals;
 pub mod auto_plan;
 pub mod consents;
+pub mod d;
 pub mod decisions;
 pub mod findings;
 pub mod fixes;
@@ -19,6 +20,7 @@ pub mod sessions;
 pub mod settings;
 pub mod snapshots;
 pub mod tests;
+pub mod update;
 pub mod workspaces;
 
 /// URL-safe base64 without padding (opaque pagination cursors).

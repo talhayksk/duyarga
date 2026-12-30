@@ -80,7 +80,7 @@ describe('#14/#16 E-12 report "Test sonuçları" section', () => {
     const sectionHeading = await screen.findByRole('heading', { level: 2, name: 'Test sonuçları' });
     const section = sectionHeading.closest('section')!;
     const toc = screen.getByRole('navigation', { name: 'İçindekiler' });
-    expect(within(toc).getByRole('button', { name: 'Test sonuçları' })).toBeInTheDocument();
+    expect(within(toc).getByRole('button', { name: /^Test sonuçları/ })).toBeInTheDocument();
 
     // Generated test files + auto-run totals.
     const generatedHeading = within(section).getByRole('heading', {

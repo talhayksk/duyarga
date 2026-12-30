@@ -111,19 +111,20 @@ describe('round 9 request shapes match the cross-layer fixture (#17)', () => {
     fireEvent.change(within(form).getByLabelText('Başlangıç adresi (URL)'), {
       target: { value: 'http://localhost:4200' },
     });
-    fireEvent.change(within(form).getByLabelText('Akış adı 1'), {
+    // #38 UX-22: flow fields live inside per-flow fieldsets; labels are not numbered.
+    fireEvent.change(within(form).getAllByLabelText('Akış adı')[0]!, {
       target: { value: 'Giriş yapıp sipariş listesini açar' },
     });
-    fireEvent.change(within(form).getByLabelText('Adımların serbest metni 1'), {
+    fireEvent.change(within(form).getAllByLabelText('Adımlar (serbest metin)')[0]!, {
       target: {
         value: 'Kullanıcı giriş yapar, Siparişler menüsüne gider, liste yüklenir',
       },
     });
     await user.click(within(form).getByRole('button', { name: TEST_GEN_E2E_ADD_FLOW }));
-    fireEvent.change(within(form).getByLabelText('Akış adı 2'), {
+    fireEvent.change(within(form).getAllByLabelText('Akış adı')[1]!, {
       target: { value: 'Sipariş formu doğrular' },
     });
-    fireEvent.change(within(form).getByLabelText('Adımların serbest metni 2'), {
+    fireEvent.change(within(form).getAllByLabelText('Adımlar (serbest metin)')[1]!, {
       target: { value: 'Form açılır, zorunlu alanlar doğrulanır' },
     });
     await user.click(within(form).getByRole('button', { name: TEST_GEN_SUBMIT }));
@@ -140,8 +141,8 @@ describe('round 9 request shapes match the cross-layer fixture (#17)', () => {
     expect(summary).toHaveTextContent('Geçti 1 · Kaldı 1 · Atlandı 0');
 
     // Open the failed generated e2e result -> E-33 loads its failure screenshot.
-    const list = await screen.findByRole('list', { name: 'Test sonuçları' });
-    await user.click(within(list).getAllByRole('button')[0]!);
+    const results = await screen.findByTestId('test-results');
+    await user.click(within(within(results).getAllByRole('listitem')[0]!).getByRole('button'));
     await screen.findByRole('heading', { name: 'Sipariş formu doğrular' });
     const image = await screen.findByTestId('test-screenshot-image');
     expect(image).toHaveAttribute(

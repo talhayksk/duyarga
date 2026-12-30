@@ -28,6 +28,7 @@
   text-transform: uppercase;
   letter-spacing: 0.05em;
   color: var(--color-text-secondary);
+  overflow-wrap: anywhere;
 }
 
 .lead {
@@ -739,9 +740,34 @@
 
 .filterBar {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
   gap: var(--space-3);
   align-items: end;
+}
+
+.filterBar[hidden] {
+  display: none;
+}
+
+.filterBarCompact {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.filterToggle {
+  min-height: var(--target-min);
+  padding: 0 var(--space-3);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--color-white);
+  color: var(--color-ink);
+  font: inherit;
+  font-weight: var(--weight-medium);
+  cursor: pointer;
+  align-self: flex-start;
+}
+
+.filterToggle:hover {
+  background: var(--color-mist);
 }
 
 .filterActions {
@@ -2192,6 +2218,36 @@
   overflow-wrap: anywhere;
 }
 
+/* P3 (E-11): uninstall local-data choice (keep is the default). */
+.choiceFieldset {
+  border: var(--border-hairline) solid var(--color-border);
+  border-radius: var(--radius-md);
+  padding: var(--space-3) var(--space-4);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.choiceFieldset legend {
+  padding: 0 var(--space-1);
+  font-weight: var(--weight-medium);
+}
+
+.radioRow {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-height: var(--target-min);
+  cursor: pointer;
+}
+
+.radioRow input {
+  width: 20px;
+  height: 20px;
+  accent-color: var(--color-ink);
+}
+
 .testHistoryRow {
   display: flex;
   flex-wrap: wrap;
@@ -2429,10 +2485,21 @@
   border-radius: var(--radius-md);
   background: var(--color-paper);
   padding: var(--space-2) var(--space-3);
+  margin: 0;
+  min-inline-size: 0;
   display: flex;
   flex-direction: column;
   gap: var(--space-2);
   min-width: 0;
+}
+
+.testGenLegend {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  padding: 0 var(--space-1);
+  font-weight: var(--weight-semibold);
 }
 
 .testGenRowFields {
@@ -3324,5 +3391,266 @@
   }
   100% {
     transform: translateX(260%);
+  }
+}
+
+.findingHeader {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.findingHeader .findingBadges {
+  flex: 1 1 auto;
+}
+
+.kbDetails {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  margin: var(--space-3) 0;
+}
+
+.kbDetails dt {
+  font-weight: var(--weight-semibold);
+}
+
+.kbDetails dd {
+  margin: 0;
+}
+
+.testDetailBlock + .testDetailBlock {
+  border-top: var(--border-hairline) solid var(--color-border);
+  padding-top: var(--space-3);
+}
+
+/* ------------------------------------------------------------------ */
+/* #34 finding group sections (E-17/E-18/E-25/E-30)                    */
+/* ------------------------------------------------------------------ */
+
+.groups {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-5);
+  min-width: 0;
+}
+
+.groupSection {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.groupHeader {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.groupHeading {
+  margin: 0;
+  font-size: var(--text-xl);
+  font-weight: var(--weight-semibold);
+  min-width: 0;
+}
+
+.groupHeadingStatic {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.groupToggle {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  min-height: var(--target-min);
+  padding: var(--space-1) var(--space-2);
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--color-ink);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.groupToggle:hover {
+  border-color: var(--color-border);
+}
+
+.groupChevron {
+  flex: none;
+  font-family: var(--font-mono);
+}
+
+.groupTitleText {
+  font-weight: var(--weight-semibold);
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+
+.groupCount {
+  font-family: var(--font-mono);
+  font-size: var(--text-sm);
+  white-space: nowrap;
+}
+
+.groupMeta {
+  margin: 0;
+  font-size: var(--text-sm);
+  color: var(--color-steel);
+  overflow-wrap: anywhere;
+}
+
+.groupSelect {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-height: var(--target-min);
+  font-size: var(--text-sm);
+  color: var(--color-steel);
+}
+
+.groupToolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.groupToolbarActions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+.filterSummary {
+  margin: 0;
+  font-size: var(--text-sm);
+  font-weight: var(--weight-medium);
+}
+
+.familyContext {
+  margin: 0;
+  font-size: var(--text-sm);
+  font-weight: var(--weight-medium);
+  overflow-wrap: anywhere;
+}
+
+.filterGroupLabel {
+  font-size: var(--text-sm);
+  font-weight: var(--weight-medium);
+}
+
+.segmented {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 0;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  overflow: hidden;
+}
+
+.segment {
+  min-height: var(--target-min);
+  padding: 0 var(--space-3);
+  border: 0;
+  background: var(--color-white);
+  color: var(--color-ink);
+  font: inherit;
+  font-size: var(--text-sm);
+  cursor: pointer;
+}
+
+.segment + .segment {
+  border-left: 1px solid var(--color-border);
+}
+
+.segment:hover {
+  background: var(--color-mist);
+}
+
+.segmentActive,
+.segmentActive:hover {
+  background: var(--color-ink);
+  color: var(--color-paper);
+  font-weight: var(--weight-semibold);
+}
+
+/* E-12 grouped report preview (#34/#39) */
+.reportGroup {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding-top: var(--space-3);
+  border-top: 1px solid var(--color-border);
+  min-width: 0;
+}
+
+.reportTableTitle {
+  margin: var(--space-3) 0 var(--space-1);
+  font-size: var(--text-base);
+  font-weight: var(--weight-semibold);
+  overflow-wrap: anywhere;
+}
+
+.reportTableBlock {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.reportTableWrap {
+  overflow-x: auto;
+  min-width: 0;
+}
+
+.reportTocCounts {
+  font-weight: 400;
+  color: var(--color-steel);
+  font-family: var(--font-mono);
+  font-size: var(--text-sm);
+}
+
+.reportTocSubList {
+  list-style: none;
+  margin: var(--space-1) 0 0 var(--space-3);
+  padding: 0 0 0 var(--space-2);
+  border-left: 1px solid var(--color-border);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  min-width: 0;
+}
+
+@media (max-width: 480px) {
+  .filterBarCompact {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .groupToggle {
+    width: 100%;
+  }
+
+  .groupTitleText {
+    flex: 1 1 calc(100% - 32px);
+    overflow-wrap: anywhere;
+  }
+
+  .groupSelect {
+    width: 100%;
   }
 }

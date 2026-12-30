@@ -684,6 +684,7 @@ fn round_four_report_format_and_dtos_round_trip() {
                 columns: vec!["A".into()],
                 rows: vec![vec!["1".into()]],
             }],
+            groups: vec![],
         }],
         summary: ReportSummary {
             findings_total: 0,
@@ -1253,6 +1254,7 @@ fn round_six_active_testing_contract() {
         pr_url: None,
         plan_id: None,
         step_id: None,
+        d_status: None,
     };
     assert!(serde_json::to_value(&decided).unwrap().get("active_run_id").is_none());
     let decided = ApprovalsDecideResult {
@@ -1268,6 +1270,7 @@ fn round_six_active_testing_contract() {
         pr_url: None,
         plan_id: None,
         step_id: None,
+        d_status: None,
     };
     let back: ApprovalsDecideResult =
         serde_json::from_value(serde_json::to_value(&decided).unwrap()).unwrap();
@@ -1278,6 +1281,7 @@ fn round_six_active_testing_contract() {
         cancelled_scan_ids: vec!["scan-1".into()],
         stopped_active_run_ids: vec!["run-1".into()],
         cancelled_test_run_ids: vec![],
+        d_stopped: false,
     };
     let wire = serde_json::to_value(&stop_all).unwrap();
     assert_eq!(wire["stopped_active_run_ids"], json!(["run-1"]));
@@ -1485,6 +1489,7 @@ fn round_seven_tests_contract() {
         cancelled_scan_ids: vec![],
         stopped_active_run_ids: vec![],
         cancelled_test_run_ids: vec!["run-1".into()],
+        d_stopped: false,
     };
     assert_eq!(serde_json::to_value(&stop_all).unwrap()["cancelled_test_run_ids"], json!(["run-1"]));
     let legacy: RuntimeStopAllResult =
@@ -1822,6 +1827,7 @@ fn round_eight_generated_tests_and_test_fix_contract() {
         pr_url: None,
         plan_id: None,
         step_id: None,
+        d_status: None,
     };
     let wire = serde_json::to_value(&decided).unwrap();
     assert_eq!(wire["generated_test_id"], "gt-1");
@@ -2356,6 +2362,7 @@ fn round_ten_packages_contract() {
         pr_url: None,
         plan_id: None,
         step_id: None,
+        d_status: None,
     };
     let wire = serde_json::to_value(&decided).unwrap();
     assert_eq!(wire["update_id"], "upd-1");
@@ -2715,6 +2722,7 @@ fn round_eleven_git_ci_autoplan_contract() {
         pr_url: None,
         plan_id: None,
         step_id: None,
+        d_status: None,
     };
     let wire = serde_json::to_value(&decided).unwrap();
     assert_eq!(wire["git_action_id"], "ga-1");

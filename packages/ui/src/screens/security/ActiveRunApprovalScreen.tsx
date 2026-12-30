@@ -363,8 +363,8 @@ export function ActiveRunApprovalScreen({ shell }: { shell: ShellData }) {
 
   return (
     <div className={styles.page}>
-      <ScreenTitle>{ACTIVE_PREPARE_TITLE}</ScreenTitle>
       <p className={styles.eyebrow}>{ACTIVE_PREPARE_EYEBROW}</p>
+      <ScreenTitle>{ACTIVE_PREPARE_TITLE}</ScreenTitle>
 
       {authNotice ? (
         <p role="status" className={styles.noticeStatus}>

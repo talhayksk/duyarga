@@ -1,0 +1,29 @@
+{
+  "manifest_version": 3,
+  "name": "Duyarga — Gönderim Türü",
+  "version": "0.1.0",
+  "description": "Duyarga D modülü köprüsü: web form gönderimlerinde yalnız alan türlerini ve dosya meta verisini (ad, MIME) yerel uygulamaya bildirir. Alan değerleri ve dosya içeriği okunmaz.",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAzVqRyofs67clUt6AC9ItLXCu5z3mSAxpY8aGyCwzxt/Uh3r3ahuPYteSg8OZO3eRpGqLThd6h6XNCmNWmGk1szeRlhyA7/AITRQve/E7HBPi5W8c9P0DZ9qmtn1Q2x1LTDLgfr59WOzT/Bq5Ku5GHXqp7W8sPDUpNb1AL9wPi7LVDLy0uOEtzx5DB6mYYqbHMHgyb6HbRAutggPv4zXXSV7AFRngY/NoINjWpqaY82aDMDxze0xoEyHVNgUaGeqFWBTYbZdnhDsWHzEeMFhVindMmPgWUvSXEPldPqaVErkLdN1cVLw4PbxFV31T0s1Dy3qJrx/iX+P6nrb8NUsr5wIDAQAB",
+  "permissions": [
+    "nativeMessaging",
+    "storage"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "action": {
+    "default_title": "Duyarga — Gönderim türü",
+    "default_popup": "popup.html"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "<all_urls>"
+      ],
+      "js": [
+        "content.js"
+      ],
+      "run_at": "document_start"
+    }
+  ]
+}

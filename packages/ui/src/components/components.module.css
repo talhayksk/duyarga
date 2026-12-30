@@ -398,6 +398,10 @@
   overflow-wrap: anywhere;
 }
 
+.screenTitleSecondary {
+  font-size: var(--text-xl);
+}
+
 .brandLockup {
   display: block;
   flex: none;
@@ -638,4 +642,50 @@
 
 .muted {
   color: var(--color-text-secondary);
+}
+
+/* E-10 application update banner (Panel + Settings → Gizlilik). */
+.updateBanner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  padding: var(--space-3) var(--space-4);
+  border: var(--border-hairline) solid var(--color-border);
+  border-left: var(--border-accent) solid var(--color-amber-700);
+  border-radius: var(--radius-md);
+  background: var(--color-surface);
+}
+
+.updateBannerStack {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  min-width: 0;
+  flex: 1 1 320px;
+}
+
+.updateBannerText {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.updateBannerNote {
+  margin: 0;
+  color: var(--color-text-secondary);
+  font-size: var(--text-sm);
+  overflow-wrap: anywhere;
+}
+
+.updateBannerActions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+.updateConfirmBody {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
 }

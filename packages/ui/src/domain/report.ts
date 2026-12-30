@@ -4,9 +4,10 @@
  * the core (`ReportContent.suggested_file_name`, e.g.
  * `duyarga-kanit-raporu-2026-12-21-1405-siparisyontetimi`).
  */
-import type { ReportFormat } from '../ipc/contract';
+import type { ReportFormat, Severity } from '../ipc/contract';
 import type { ScanSummary, Workspace } from '../ipc/contract';
 import { formatDateTime } from './format';
+import { FINDING_STATUS_LABELS, FINDING_STATUS_ORDER, SEVERITY_LABELS, SEVERITY_ORDER } from './labels';
 
 export const REPORT_SCREEN_TITLE = 'Kanıt raporu';
 export const REPORT_SELECT_LABEL = 'Oturum';
@@ -220,4 +221,55 @@ export function pickReportSession(
     return latestCompleted.session_id;
   }
   return options[0]?.sessionId ?? null;
+}
+
+/* ------------------------------------------------------------------ */
+/* #34 / #39: grouped report preview helpers                           */
+/* ------------------------------------------------------------------ */
+
+export interface ReportGroupSummaryInput {
+  highestSeverity?: Severity | null;
+  severityCounts: Record<Severity, number>;
+  statusCounts?: Record<string, number | undefined> | null;
+}
+
+/**
+ * E-12 group summary line (architecture §14.1 — parity with BE
+ * `report::families::group_summary`, verified against
+ * `fixtures/finding-families.json`).
+ *
+ * "En yüksek: Yüksek • Kritik 0 · Yüksek 2 · Orta 1 · Düşük 0 · Bilgi 0 · Bilinmiyor 0 • Durum: 2 açık, 1 doğrulandı"
+ * The "En yüksek: … • " prefix is omitted when highestSeverity is null.
+ */
+export function formatGroupSummary(group: ReportGroupSummaryInput): string {
+  const parts: string[] = [];
+  if (group.highestSeverity) parts.push(`En yüksek: ${SEVERITY_LABELS[group.highestSeverity]}`);
+  parts.push(
+    SEVERITY_ORDER.map(
+      (severity) => `${SEVERITY_LABELS[severity]} ${group.severityCounts[severity] ?? 0}`,
+    ).join(' · '),
+  );
+  const statusParts = FINDING_STATUS_ORDER.filter(
+    (status) => (group.statusCounts?.[status] ?? 0) > 0,
+  ).map((status) => `${group.statusCounts?.[status]} ${FINDING_STATUS_LABELS[status]}`);
+  if (statusParts.length > 0) parts.push(`Durum: ${statusParts.join(', ')}`);
+  return parts.join(' • ');
+}
+
+/** E-12 group heading: "<Aile> — N bulgu". */
+export function reportGroupHeading(title: string, count: number): string {
+  return `${title} — ${count} bulgu`;
+}
+
+/** TOC counters: "· N kayıt · N tablo · N grup" (non-zero parts only). */
+export function reportTocCounts(section: {
+  items: readonly unknown[];
+  tables: readonly unknown[];
+  groups: readonly unknown[];
+}): string {
+  const parts: string[] = [];
+  if (section.items.length > 0) parts.push(`${section.items.length} kayıt`);
+  if (section.tables.length > 0) parts.push(`${section.tables.length} tablo`);
+  if (section.groups.length > 0) parts.push(`${section.groups.length} grup`);
+  return parts.map((part) => `· ${part}`).join(' ');
 }

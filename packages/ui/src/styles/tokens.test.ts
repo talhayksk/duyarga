@@ -27,6 +27,7 @@ const globalCss = read('src/styles/global.css');
 const fontsCss = read('src/styles/fonts.css');
 const componentsCss = read('src/components/components.module.css');
 const screensCss = read('src/screens/screens.module.css');
+const dScreensCss = read('src/screens/d/d.module.css');
 const indexHtml = read('index.html');
 
 const uiCssFiles: Array<[string, string]> = [
@@ -34,6 +35,7 @@ const uiCssFiles: Array<[string, string]> = [
   ['fonts.css', fontsCss],
   ['components.module.css', componentsCss],
   ['screens.module.css', screensCss],
+  ['d.module.css', dScreensCss],
 ];
 
 function parseTokens(css: string): Map<string, string> {

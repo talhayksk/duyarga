@@ -40,6 +40,28 @@ const MAX_SPEC_FILES = 500;
 const MAX_SPEC_DEPTH = 5;
 const MAX_SPEC_SOURCE_BYTES = 1024 * 1024;
 export const MAX_SCREENSHOT_BYTES = 5 * 1024 * 1024;
+/** Bundled Playwright browser cache relative to the runner root (#29 packaging). */
+export const BUNDLED_BROWSERS_DIR = join('vendor', 'ms-playwright');
+
+/**
+ * Returns `<root>/vendor/ms-playwright` when `PLAYWRIGHT_BROWSERS_PATH` is not
+ * set in `env` and that directory exists; otherwise `null`. An explicit env
+ * value (including `"0"`) is never overridden and an absent directory is never
+ * touched. `root` defaults to the runner directory and is injectable for tests.
+ */
+export function resolveBundledBrowsersPath(env = process.env, root = runnerRoot) {
+  const current = env?.PLAYWRIGHT_BROWSERS_PATH;
+  if (current !== undefined && current !== null && String(current).trim() !== '') {
+    return null;
+  }
+  const candidate = resolve(root, BUNDLED_BROWSERS_DIR);
+  try {
+    if (statSync(candidate).isDirectory()) return candidate;
+  } catch {
+    // vendor directory absent
+  }
+  return null;
+}
 const MAX_MESSAGE_CHARS = 8000;
 const MAX_STACK_CHARS = 4000;
 const MAX_OUTPUT_CHARS = 2000;

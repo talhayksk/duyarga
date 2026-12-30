@@ -1,10 +1,12 @@
 /**
- * Settings area layout (UX §2.2 "X — Ayarlar"): eyebrow + section tabs
+ * Settings area layout (UX §2.2 "X - Ayarlar"): h1 "Ayarlar" → section tabs
  * (Gizlilik · Bilgi tabanı · AI enabled; Genel ve veriler visibly disabled
- * until a later ticket) + the active screen via <Outlet />.
+ * until a later ticket) → the active screen as an h2 via <Outlet />.
+ * #38 UX-15: heading order is h1 → tabs → screen h2; no eyebrow above the tabs.
  */
 import { NavLink, Outlet } from 'react-router-dom';
 import { cx } from '../../components/cx';
+import { ScreenTitle } from '../../components/ScreenTitle';
 import styles from '../screens.module.css';
 
 const SETTINGS_TABS = [
@@ -17,7 +19,7 @@ const SETTINGS_TABS = [
 export function SettingsLayout() {
   return (
     <div className={styles.page}>
-      <p className={styles.eyebrow}>Ayarlar</p>
+      <ScreenTitle focus={false}>Ayarlar</ScreenTitle>
       <nav aria-label="Ayarlar bölümleri">
         <ul className={styles.settingsTabs}>
           {SETTINGS_TABS.map((tab) =>

@@ -1,0 +1,16 @@
+[package]
+name = "duyarga-d-capture-linux"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+duyarga-contract = { path = "../contract" }
+duyarga-d-agent = { path = "../d_agent" }
+chrono = { workspace = true }
+
+# eBPF loader / kprobes / ring buffer (Linux only, architecture §6.6).
+# On Windows the target-specific dependency is not built; the crate compiles
+# its platform-independent capture logic and returns `BackendUnavailable`.
+[target.'cfg(target_os = "linux")'.dependencies]
+aya = { version = "0.16", default-features = false }

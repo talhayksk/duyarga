@@ -240,7 +240,7 @@ describe('E-05 dashboard variants and real module status (UX-07 / UX-08)', () =>
     ).toBeInTheDocument();
   });
 
-  it('module cards are links to their screens; D (İzleme) stays honestly "Kapalı / yakında"', async () => {
+  it('module cards are links to their screens; D (İzleme) links to /monitoring and is "Kapalı" by default', async () => {
     const mock = createMock();
     await seedReady(mock);
     renderApp(mock, '/');
@@ -263,10 +263,17 @@ describe('E-05 dashboard variants and real module status (UX-07 / UX-08)', () =>
       'href',
       '#/settings/kb',
     );
+    expect(within(modules).getByRole('link', { name: /İzleme/ })).toHaveAttribute(
+      'href',
+      '#/monitoring',
+    );
     const items = within(modules).getAllByRole('listitem');
-    expect(within(items[3]!).queryByRole('link')).not.toBeInTheDocument();
+    // S5b: D (İzleme) is wired — the card links to /monitoring and reads d.status.
+    expect(within(items[3]!).getByRole('link')).toHaveAttribute('href', '#/monitoring');
+    expect(within(items[3]!).getByText('İzleme')).toBeInTheDocument();
     expect(within(items[3]!).getByText('Kapalı')).toBeInTheDocument();
-    expect(within(items[3]!).getByText('yakında')).toBeInTheDocument();
+    expect(within(items[3]!).getByText("Ayarlar'dan etkinleştirilir")).toBeInTheDocument();
+    expect(within(items[3]!).queryByText('yakında')).not.toBeInTheDocument();
   });
 
   it('B (Testler) card shows the last tests.history run summary instead of a static placeholder', async () => {

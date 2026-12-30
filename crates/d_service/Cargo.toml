@@ -1,0 +1,32 @@
+[package]
+name = "duyarga-d-service"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "duyarga-d-service"
+path = "src/main.rs"
+
+[dependencies]
+duyarga-contract = { path = "../contract" }
+duyarga-d-agent = { path = "../d_agent" }
+duyarga-d-client = { path = "../d_client" }
+chrono = { workspace = true }
+serde_json = { workspace = true }
+uuid = { workspace = true }
+
+[target.'cfg(windows)'.dependencies]
+duyarga-d-capture-win = { path = "../d_capture_win" }
+# Safe Windows service hosting (ServiceEntryPoint / ServiceControlHandler):
+# keeps `#![forbid(unsafe_code)]` in main.rs intact (architecture §13.8).
+windows-service = "0.8"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+duyarga-d-capture-linux = { path = "../d_capture_linux" }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+duyarga-d-capture-macos = { path = "../d_capture_macos" }
+
+[dev-dependencies]
+rusqlite = { workspace = true }

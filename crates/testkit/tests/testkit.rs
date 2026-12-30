@@ -20,8 +20,8 @@ use duyarga_testkit::model::{
 };
 use duyarga_testkit::sidecar::{
     map_e2e_result, map_error_reason, map_run_result, notification_line, parse_e2e_discovery, parse_hello, parse_line,
-    request_line, resolve_runner_path, strip_verbatim_path, Incoming, RunnerEvent, SidecarHello, SidecarStatus,
-    SIDECAR_PROTOCOL,
+    request_line, resolve_runner_path, resolve_runner_path_in, strip_verbatim_path, Incoming, RunnerEvent,
+    SidecarHello, SidecarStatus, SIDECAR_PROTOCOL,
 };
 use duyarga_testkit::trx::{
     decode_xml_entities, extract_location_from_stack, format_build_errors, map_trx_outcome, parse_build_errors,
@@ -1012,6 +1012,89 @@ fn runner_path_resolution_prefers_env_then_dev_layout_then_packaged() {
             resolved_dev.display()
         );
     }
+}
+
+#[test]
+fn runner_path_resolution_finds_the_macos_app_bundle_resources_candidate() {
+    let bundle = temp_dir("runner-macos");
+    let exe_dir = bundle.join("Contents").join("MacOS");
+    std::fs::create_dir_all(&exe_dir).unwrap();
+    let resource_runner = bundle
+        .join("Contents")
+        .join("Resources")
+        .join("runner")
+        .join("runner.js");
+    write_file(&resource_runner, "// macos resource");
+    let unused_lib = temp_dir("runner-macos-lib");
+
+    let resolved = resolve_runner_path_in(&exe_dir, None, &unused_lib).unwrap();
+    assert_eq!(resolved, node_loadable(resource_runner.canonicalize().unwrap()));
+    assert!(resolved.is_file());
+    assert!(resolved.ends_with("Resources/runner/runner.js") || resolved.ends_with(r"Resources\runner\runner.js"));
+    if cfg!(windows) {
+        assert!(
+            !resolved.to_string_lossy().starts_with(r"\\?\"),
+            "verbatim prefix must be stripped: {}",
+            resolved.display()
+        );
+    }
+}
+
+#[test]
+fn runner_path_resolution_finds_the_linux_resource_dir_and_usr_bin_sibling_candidates() {
+    // Candidate 5: absolute Linux FHS resource dir `<lib_root>/Duyarga/runner/runner.js`.
+    let root = temp_dir("runner-linux-lib");
+    let exe_dir = root.join("opt").join("duyarga").join("bin");
+    std::fs::create_dir_all(&exe_dir).unwrap();
+    let lib_root = root.join("usr").join("lib");
+    let resource_runner = lib_root.join("Duyarga").join("runner").join("runner.js");
+    write_file(&resource_runner, "// linux lib");
+    let resolved = resolve_runner_path_in(&exe_dir, None, &lib_root).unwrap();
+    assert_eq!(resolved, node_loadable(resource_runner.canonicalize().unwrap()));
+    assert!(resolved.is_file());
+
+    // Candidate 6: `<exe_dir>/../lib/Duyarga/runner/runner.js` (exe in .../usr/bin).
+    // The absolute lib root points elsewhere here, so only the sibling candidate can match.
+    let root = temp_dir("runner-linux-sibling");
+    let exe_dir = root.join("usr").join("bin");
+    std::fs::create_dir_all(&exe_dir).unwrap();
+    let sibling_runner = root.join("usr").join("lib").join("Duyarga").join("runner").join("runner.js");
+    write_file(&sibling_runner, "// usr bin sibling");
+    let unrelated_lib_root = temp_dir("runner-linux-empty-lib");
+    let resolved = resolve_runner_path_in(&exe_dir, None, &unrelated_lib_root).unwrap();
+    assert_eq!(resolved, node_loadable(sibling_runner.canonicalize().unwrap()));
+    assert!(resolved.is_file());
+}
+
+#[test]
+fn runner_path_resolution_keeps_env_and_packaged_precedence_over_the_resource_candidates() {
+    let bundle = temp_dir("runner-precedence");
+    let exe_dir = bundle.join("Contents").join("MacOS");
+    std::fs::create_dir_all(&exe_dir).unwrap();
+    let resource_runner = bundle.join("Contents").join("Resources").join("runner").join("runner.js");
+    write_file(&resource_runner, "// resource");
+    let packaged_runner = exe_dir.join("runner").join("runner.js");
+    write_file(&packaged_runner, "// packaged");
+    let lib_root = temp_dir("runner-precedence-lib");
+    let lib_runner = lib_root.join("Duyarga").join("runner").join("runner.js");
+    write_file(&lib_runner, "// linux lib");
+
+    // Packaged next-to-exe (3) wins over the macOS resource (4) and the Linux dir (5).
+    let resolved = resolve_runner_path_in(&exe_dir, None, &lib_root).unwrap();
+    assert_eq!(resolved, node_loadable(packaged_runner.canonicalize().unwrap()));
+
+    // DUYARGA_RUNNER_PATH still wins over every candidate.
+    let override_path = temp_dir("runner-precedence-env").join("runner.js");
+    write_file(&override_path, "// env override");
+    let resolved = resolve_runner_path_in(&exe_dir, Some(&override_path), &lib_root).unwrap();
+    assert_eq!(resolved, override_path);
+
+    // The production wrapper uses `/usr/lib`; a temp lib root is never consulted.
+    let plain = temp_dir("runner-precedence-plain");
+    std::fs::create_dir_all(plain.join("bin")).unwrap();
+    let none = resolve_runner_path_in(&plain.join("bin"), None, &temp_dir("runner-precedence-nolib"))
+        .unwrap_err();
+    assert_eq!(none.kind, TestkitErrorKind::RunnerMissing);
 }
 
 /// Expected form of a canonicalised path on the current platform: Windows

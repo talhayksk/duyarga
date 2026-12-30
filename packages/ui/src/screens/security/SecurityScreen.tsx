@@ -126,9 +126,7 @@ export function SecurityScreen({ shell }: { shell: ShellData }) {
                 Bilgi tabanı
               </h2>
               <KbCardContent model={kbCard} />
-              <p className={styles.muted}>
-                Pasif tarama hiçbir ağ isteği göndermez; AI anahtarı olmadan çalışır.
-              </p>
+              <p className={styles.muted}>Bilgi tabanı yalnız indirme yönlüdür.</p>
               <div className={styles.consentActions}>
                 <Button variant="link" small onClick={() => navigate('/settings/kb')}>
                   Bilgi tabanını yönet

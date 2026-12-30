@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  Duyarga host application entitlements (Developer ID, hardened runtime).
+
+  The host app is NOT sandboxed (it spawns node/dotnet and launches user
+  project tools). The Network Extension system extension has its OWN
+  entitlements file and is signed separately BEFORE the host app:
+      platform/macos/duyarga-ne/duyarga-ne.entitlements
+  That file is not copied here on purpose (single source of truth).
+
+  Required:
+    - com.apple.developer.system-extension.install: the host app submits
+      OSSystemExtensionRequest.activationRequest for app.duyarga.desktop.ne
+      (Platform/macOS S3 README-build.md section 9).
+    - com.apple.security.application-groups: shared container
+      group.app.duyarga.desktop (duyarga-ne.sock between the NE and the
+      launchd daemon / Rust capture backend).
+  Declared intent (no effect outside the App Sandbox today, valid with it):
+    - com.apple.security.network.client: updater / KB feed HTTPS and the
+      loopback service channel.
+-->
+<plist version="1.0">
+<dict>
+	<key>com.apple.developer.system-extension.install</key>
+	<true/>
+	<key>com.apple.security.application-groups</key>
+	<array>
+		<string>group.app.duyarga.desktop</string>
+	</array>
+	<key>com.apple.security.network.client</key>
+	<true/>
+</dict>
+</plist>

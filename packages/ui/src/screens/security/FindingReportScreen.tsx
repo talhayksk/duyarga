@@ -51,12 +51,21 @@ import {
   capitalizeFirst,
 } from '../../domain/labels';
 import {
+  DEFAULT_FINDING_SORT,
+  FINDING_SORT_OPTIONS,
+  GROUPS_COLLAPSE_ALL,
+  GROUPS_EXPAND_ALL,
+  GROUPS_HINT,
+  autoOpenGroupKeys,
   fileFilterOptions,
+  filterActiveSummary,
   filterFindings,
-  groupFindingsBySeverity,
+  findingGroupFamily,
+  groupFindingsByFamily,
+  groupSortOf,
   sortFindings,
   type FindingQueryFilter,
-  type FindingSort,
+  type FindingSortOption,
 } from '../../domain/findings';
 import { formatDateTime } from '../../domain/format';
 import {
@@ -78,6 +87,7 @@ import { ModalDialog } from '../../components/ModalDialog';
 import { ScreenTitle } from '../../components/ScreenTitle';
 import { cx } from '../../components/cx';
 import { FindingCard } from './FindingCard';
+import { FindingGroupSection } from './FindingGroupSection';
 import { FindingDetailDrawer } from './FindingDetailDrawer';
 import { RiskAcceptDialog } from './RiskAcceptDialog';
 import { AiContextDialog } from './AiContextDialog';
@@ -88,6 +98,29 @@ import { OwnDiffEditor } from './OwnDiffEditor';
 import { useFixFlow } from './useFixFlow';
 import styles from '../screens.module.css';
 import comp from '../../components/components.module.css';
+
+/**
+ * #38 UX-30: below 1200 px the filter bar collapses behind a
+ * `[Filtreler (N)]` toggle (aria-expanded/aria-controls). jsdom has no
+ * matchMedia, so tests stay on the expanded desktop layout unless they stub it.
+ */
+function useNarrowFilterBar(): boolean {
+  const query = '(max-width: 1199px)';
+  const [narrow, setNarrow] = useState<boolean>(() =>
+    typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+      ? window.matchMedia(query).matches
+      : false,
+  );
+  useEffect(() => {
+    if (typeof window.matchMedia !== 'function') return;
+    const mql = window.matchMedia(query);
+    const onChange = () => setNarrow(mql.matches);
+    onChange();
+    mql.addEventListener?.('change', onChange);
+    return () => mql.removeEventListener?.('change', onChange);
+  }, []);
+  return narrow;
+}
 
 export function FindingReportScreen({ shell }: { shell: ShellData }) {
   const { client } = useIpc();
@@ -113,7 +146,11 @@ export function FindingReportScreen({ shell }: { shell: ShellData }) {
   const [origin, setOrigin] = useState<FindingOrigin | ''>('');
   const [file, setFile] = useState('');
   const [statuses, setStatuses] = useState<FindingStatus[]>([]);
-  const [sort, setSort] = useState<FindingSort>('severity_rank:desc');
+  const [sort, setSort] = useState<FindingSortOption>(DEFAULT_FINDING_SORT);
+  const [filtersOpen, setFiltersOpen] = useState(false);
+  const narrowFilters = useNarrowFilterBar();
+  const [expandedOverride, setExpandedOverride] = useState<Set<string> | null>(null);
+  const [focusGroupKey, setFocusGroupKey] = useState<string | null>(null);
   const [selectedFindingId, setSelectedFindingId] = useState<string | null>(null);
 
   const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
@@ -162,6 +199,12 @@ export function FindingReportScreen({ shell }: { shell: ShellData }) {
     origin !== '' ||
     file !== '' ||
     search.trim() !== '';
+  const activeFilterCount =
+    (severity !== '' ? 1 : 0) +
+    (origin !== '' ? 1 : 0) +
+    (file !== '' ? 1 : 0) +
+    (search.trim() !== '' ? 1 : 0) +
+    statuses.length;
 
   const findingsQuery = useSessionFindings(sessionId);
   const countsQuery = useFindingsCounts(sessionId);
@@ -170,11 +213,35 @@ export function FindingReportScreen({ shell }: { shell: ShellData }) {
   const items = useMemo(() => findingsQuery.data?.items ?? [], [findingsQuery.data]);
   const fileOptions = useMemo(() => fileFilterOptions(items), [items]);
   const filtered = useMemo(() => filterFindings(items, filter), [items, filter]);
-  // Default order is the BE server order (severity desc + tie-breaks); only alternate sorts re-sort client-side.
+  const groupSort = groupSortOf(sort);
+  const groups = useMemo(
+    () => (groupSort ? groupFindingsByFamily(filtered, groupSort) : []),
+    [filtered, groupSort],
+  );
+  const defaultExpanded = useMemo(
+    () => new Set(autoOpenGroupKeys(groups, filterActive)),
+    [groups, filterActive],
+  );
+  const expandedKeys = expandedOverride ?? defaultExpanded;
+  // Non-grouped options keep the old flat list (BE order / file A–Z / severity asc).
   const ordered = useMemo(
-    () => (sort === 'severity_rank:desc' ? filtered : sortFindings(filtered, sort)),
+    () =>
+      sort === 'file:asc' || sort === 'severity_rank:asc' ? sortFindings(filtered, sort) : filtered,
     [filtered, sort],
   );
+
+  const filterSignature = `${statuses.join(',')}|${severity}|${origin}|${file}|${search.trim()}`;
+  useEffect(() => {
+    setExpandedOverride(null);
+    setFocusGroupKey(null);
+  }, [filterSignature]);
+
+  useEffect(() => {
+    if (focusGroupKey === null) return;
+    const el = document.getElementById(`finding-group-heading-${focusGroupKey}`);
+    el?.focus();
+    setFocusGroupKey(null);
+  }, [focusGroupKey]);
 
   if (!target) {
     return <Navigate to="/security" replace />;
@@ -296,7 +363,42 @@ export function FindingReportScreen({ shell }: { shell: ShellData }) {
     setOrigin('');
     setFile('');
     setStatuses([]);
-    setSort('severity_rank:desc');
+    setSort(DEFAULT_FINDING_SORT);
+  }
+
+  function toggleGroupExpanded(key: string) {
+    setExpandedOverride(() => {
+      const next = new Set(expandedKeys);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
+  }
+
+  function toggleGroupSelection(ids: string[], checked: boolean) {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      for (const id of ids) {
+        if (checked) next.add(id);
+        else next.delete(id);
+      }
+      return next;
+    });
+  }
+
+  function showFamilyGroup(findingId: string) {
+    const finding = items.find((item) => item.finding_id === findingId);
+    if (!finding) return;
+    const key = findingGroupFamily(finding).key;
+    setSelectedFindingId(null);
+    if (groupSortOf(sort) === null) {
+      setSort('groups:severity');
+      const nextGroups = groupFindingsByFamily(filtered, 'severity');
+      setExpandedOverride(new Set([...autoOpenGroupKeys(nextGroups, filterActive), key]));
+    } else {
+      setExpandedOverride(new Set([...expandedKeys, key]));
+    }
+    setFocusGroupKey(key);
   }
 
   function retryLoad() {
@@ -317,6 +419,17 @@ export function FindingReportScreen({ shell }: { shell: ShellData }) {
     flowState.step === 'apply' || flowState.step === 'rescan' || flowState.step === 'result'
       ? flowState.step
       : null;
+
+  const selectedFinding = selectedFindingId
+    ? (items.find((finding) => finding.finding_id === selectedFindingId) ?? null)
+    : null;
+  const selectedFamilyKey = selectedFinding ? findingGroupFamily(selectedFinding).key : null;
+  const selectedFamilyMembers =
+    selectedFamilyKey === null
+      ? []
+      : filtered.filter((finding) => findingGroupFamily(finding).key === selectedFamilyKey);
+  const selectedFamilyGroup =
+    selectedFamilyMembers.length > 0 ? (groupFindingsByFamily(selectedFamilyMembers)[0] ?? null) : null;
 
   const renderCard = (finding: (typeof ordered)[number]) => (
     <FindingCard finding={finding} onOpen={setSelectedFindingId} decision={cardDecision(finding.finding_id)} />
@@ -400,7 +513,27 @@ export function FindingReportScreen({ shell }: { shell: ShellData }) {
         </section>
       ) : null}
 
-      <section className={styles.filterBar} aria-label="Filtreler">
+      {narrowFilters ? (
+        <button
+          type="button"
+          className={styles.filterToggle}
+          aria-expanded={filtersOpen}
+          aria-controls="finding-filters"
+          onClick={() => setFiltersOpen((open) => !open)}
+        >
+          Filtreler ({activeFilterCount})
+        </button>
+      ) : null}
+
+      <section
+        id="finding-filters"
+        className={cx(
+          styles.filterBar,
+          narrowFilters && filtersOpen ? styles.filterBarCompact : null,
+        )}
+        aria-label="Filtreler"
+        hidden={narrowFilters && !filtersOpen}
+      >
         <div className={comp.field}>
           <label htmlFor="finding-search" className={comp.fieldLabel}>
             Bulgu ara
@@ -480,11 +613,13 @@ export function FindingReportScreen({ shell }: { shell: ShellData }) {
             id="filter-sort"
             className={comp.select}
             value={sort}
-            onChange={(event) => setSort(event.target.value as FindingSort)}
+            onChange={(event) => setSort(event.target.value as FindingSortOption)}
           >
-            <option value="severity_rank:desc">Önem (yüksekten düşüğe)</option>
-            <option value="severity_rank:asc">Önem (düşükten yükseğe)</option>
-            <option value="file:asc">Dosya (A–Z)</option>
+            {FINDING_SORT_OPTIONS.map((option) => (
+              <option key={option.value} value={option.value}>
+                {option.label}
+              </option>
+            ))}
           </select>
         </div>
 
@@ -511,7 +646,7 @@ export function FindingReportScreen({ shell }: { shell: ShellData }) {
             {zeroView ? formatZeroFindings(zeroView) : 'Bulgu bulunamadı.'}
           </p>
         </EmptyState>
-      ) : ordered.length === 0 ? (
+      ) : filtered.length === 0 ? (
         <EmptyState
           actions={
             <Button variant="primary" onClick={clearFilters}>
@@ -521,38 +656,94 @@ export function FindingReportScreen({ shell }: { shell: ShellData }) {
         >
           <p className={styles.lead}>Filtreye uyan bulgu yok.</p>
         </EmptyState>
-      ) : sort === 'file:asc' ? (
-        <section aria-labelledby="group-file">
-          <h2 id="group-file" className={styles.groupTitle}>
-            Dosyaya göre sıralı ({ordered.length})
-          </h2>
-          <ul className={styles.findingList}>
-            {ordered.map((finding) => (
-              <li key={finding.finding_id}>{renderCard(finding)}</li>
-            ))}
-          </ul>
-        </section>
       ) : (
-        <div className={styles.groups}>
-          {groupFindingsBySeverity(ordered).map((group) => (
-            <section key={group.severity} aria-labelledby={`group-${group.severity}`}>
-              <h2 id={`group-${group.severity}`} className={styles.groupTitle}>
-                {group.label} ({group.items.length})
+        <>
+          {filterActive ? (
+            <p className={styles.filterSummary} data-testid="filter-summary">
+              {filterActiveSummary(filtered.length, items.length)}
+            </p>
+          ) : null}
+          {groupSort ? (
+            <>
+              {groups.filter((group) => group.count > 1).length >= 2 ? (
+                <div className={styles.groupToolbar}>
+                  <div className={styles.groupToolbarActions}>
+                    <Button
+                      variant="secondary"
+                      small
+                      onClick={() => setExpandedOverride(new Set(groups.map((group) => group.key)))}
+                    >
+                      {GROUPS_EXPAND_ALL}
+                    </Button>
+                    <Button variant="secondary" small onClick={() => setExpandedOverride(new Set())}>
+                      {GROUPS_COLLAPSE_ALL}
+                    </Button>
+                  </div>
+                  <p className={styles.small}>{GROUPS_HINT}</p>
+                </div>
+              ) : null}
+              <div className={styles.groups}>
+                {groups.map((group) => {
+                  const groupIds = group.items.map((finding) => finding.finding_id);
+                  const selectedCount = groupIds.filter((id) => selectedIds.has(id)).length;
+                  const collapsible = group.count > 1;
+                  const expanded = collapsible ? expandedKeys.has(group.key) : true;
+                  return (
+                    <FindingGroupSection
+                      key={group.key}
+                      idPrefix="finding-group"
+                      group={group}
+                      expanded={expanded}
+                      onToggle={collapsible ? () => toggleGroupExpanded(group.key) : undefined}
+                      selectable={
+                        collapsible
+                          ? {
+                              selectedCount,
+                              onToggle: (checked) => toggleGroupSelection(groupIds, checked),
+                            }
+                          : undefined
+                      }
+                    >
+                      <ul className={styles.findingList}>
+                        {group.items.map((finding) => (
+                          <li key={finding.finding_id}>{renderCard(finding)}</li>
+                        ))}
+                      </ul>
+                    </FindingGroupSection>
+                  );
+                })}
+              </div>
+            </>
+          ) : (
+            <section aria-labelledby="group-flat">
+              <h2 id="group-flat" className={styles.groupTitle}>
+                {sort === 'file:asc'
+                  ? `Dosyaya göre sıralı (${ordered.length})`
+                  : `Önem (düşükten yükseğe) (${ordered.length})`}
               </h2>
               <ul className={styles.findingList}>
-                {group.items.map((finding) => (
+                {ordered.map((finding) => (
                   <li key={finding.finding_id}>{renderCard(finding)}</li>
                 ))}
               </ul>
             </section>
-          ))}
-        </div>
+          )}
+        </>
       )}
 
       {selectedFindingId ? (
         <FindingDetailDrawer
           findingId={selectedFindingId}
           onClose={() => setSelectedFindingId(null)}
+          family={
+            selectedFamilyGroup
+              ? {
+                  count: selectedFamilyGroup.count,
+                  highestSeverity: selectedFamilyGroup.highestSeverity,
+                }
+              : null
+          }
+          onShowGroup={showFamilyGroup}
           decision={{
             aiConnected,
             pending: pendingIds.has(selectedFindingId),

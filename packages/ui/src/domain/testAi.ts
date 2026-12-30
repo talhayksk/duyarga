@@ -88,7 +88,7 @@ export const TEST_GEN_E2E_FLOWS_HINT =
   'Her akış için bir Playwright e2e testi üretilir. Örn. "Giriş yapıp sipariş listesini açar — kullanıcı giriş yapar, Siparişler menüsüne gider, liste yüklenir".';
 export const TEST_GEN_E2E_FLOW_NAME_LABEL = 'Akış adı';
 export const TEST_GEN_E2E_FLOW_NAME_PLACEHOLDER = 'Giriş yapıp sipariş listesini açar';
-export const TEST_GEN_E2E_FLOW_DESC_LABEL = 'Adımların serbest metni';
+export const TEST_GEN_E2E_FLOW_DESC_LABEL = 'Adımlar (serbest metin)';
 export const TEST_GEN_E2E_FLOW_DESC_PLACEHOLDER =
   'Kullanıcı giriş yapar, Siparişler menüsüne gider, liste yüklenir';
 export const TEST_GEN_E2E_ADD_FLOW = 'Akış ekle';

@@ -328,8 +328,12 @@ export function connectingStatusText(target: string): string {
 }
 
 /** "Bağlandı: CLI: opencode (kendi oturumu)" / "Bağlandı: Yerel model — Ollama" */
+/**
+ * #38 UX-20: the top role=status announcement is only a short confirmation;
+ * the connected card stays the single source of the full connection status.
+ */
 export function connectedAnnouncement(label: string): string {
-  return `Bağlandı: ${label}`;
+  return `Bağlantı kuruldu: ${label}`;
 }
 
 /** Single-sentence scan summary announced once (UX Ek-8). */

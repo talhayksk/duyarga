@@ -1,24 +1,73 @@
 # Duyarga
 
-Duyarga is a local-first software assurance desktop app: security review, tests, Git/CI and egress monitoring in one app. Version 0.1.0 ships the first increment: onboarding (privacy consent, workspace selection, project detection) and a passive security scan for .NET/C# and Angular/TypeScript projects, with a summary and a read-only finding report.
+Duyarga is a local-first software assurance desktop app for small and mid-sized software teams: one application with four modules — security review (A), tests (B), Git/CI (C) and egress monitoring (D). Everything runs on the user's machine; there is no Duyarga cloud and no telemetry sender.
 
-> **Status: early work in progress (0.1.0).** Only tickets #01 and #02 of the plan are implemented. There is no test module, no Git/CI module, no egress monitoring, no browser extension, no packaging or updater, no AI integration, no active testing, no package updates and no evidence report export yet. See [Roadmap](#roadmap).
+> **Status: early work in progress (0.1.0).** As of **2026-12-30** all four modules exist in code and are covered by automated tests (see [Tests and numbers](#tests-and-numbers)), but the release is not yet tagged or published. Signed Windows builds, real macOS/Linux packages, a real GitHub smoke run and the final QA/docs pass for the latest increments are still open; see [Known limits and unverified items](#known-limits-and-unverified-items).
+
+## Principles
+
+- **Local-first, no provider cloud.** Data lives in a SQLite database under the OS app-data directory; there is no backend server and no component listens on a network port. Telemetry is off by default and no sender exists.
+- **Nothing changes without approval.** File edits, package upgrades, Git actions, active tests, service installation and app updates are prepared first, shown to the user, and executed only after an explicit approval bound to a payload hash (`payload_hash`).
+- **"Verified" requires evidence.** A finding becomes `verified` only after a re-scan or re-run proves it; skipped tests never count as passed.
+- **AI is optional and bounded.** BYOK keys live in the OS credential store; local CLI agents and loopback endpoints are also supported. Every AI call shows exactly what will be sent and requires a separate context approval; secrets are redacted before manifest hash/persistence/transport (`redact_ai_context`).
+- **Module D is off by default.** Device-level egress monitoring needs two separate consents, installs a platform service only when the user enables it, and can always be stopped in one action. Traffic is never decrypted, intercepted or blocked.
+- **Fixed vocabularies.** Finding statuses are always `open`, `untouched_user_decision`, `risk_accepted`, `fixed_unverified`, `verified` (Turkish labels in the UI: Açık, Dokunulmadı (kullanıcı kararı), Risk kabul edildi, Düzeltildi (doğrulanmadı), Doğrulandı).
+
+## Features
+
+### A — Security review
+
+- **Onboarding and workspace** — privacy consent (`privacy.v1`), folder selection, read-only project detection (.NET/C#, Angular/TypeScript, both, or unsupported).
+- **Passive scan** (offline, read-only): 11 code rules (6 .NET/C#: `DUY-NET-001`..`006`; 5 Angular/TypeScript: `DUY-NG-001`..`005`) and 8 secret rules with masking (`DUY-SEC-*`), dependency matching against an embedded knowledge-base seed (2 OSV advisories for NuGet/npm, 1 EPSS score, no KEV data — unknown values are shown as unknown, never as 0/false).
+- **Finding decisions** — per-finding or bulk: leave / "Kendi önerimi uygula" / risk accepted, with decision history; files change only through an approved fix.
+- **AI-assisted fixes** — BYOK (OpenAI, Anthropic, Gemini, Azure OpenAI, OpenAI-compatible), local CLI agents (opencode, claude, codex, gemini) or local OpenAI-compatible endpoints (ollama, LM Studio, llama.cpp, vLLM on `127.0.0.1`); context approval, diff approval, guarded apply, re-scan verification, byte-identical revert. "Kendi önerimi uygula" also works without AI (own diff editor, files up to 256 KiB).
+- **Evidence report** — one report per session, rendered in-app and exported as HTML or Markdown; finding families are grouped with summary counts (PDF is intentionally unsupported and shown as such).
+- **Authorized active testing** — written authorization record, explicit run approval, four non-destructive check classes (security headers, TLS basics, auth-required probe, input reflection probe; 14 rules), scope/redirect confinement, request budget (1..=1000, default 200), rate limit (1..=20 rps, default 5), evidence per request, one-click stop.
+- **Package inventory and updates** — inventory of NuGet/npm packages with advisories, KEV/EPSS or "unknown", suggested target version (one-way registry GET or offline KB fallback); approved updates with snapshot, build and tests (`verified` only when build succeeds and there are no failed or skipped tests), one-step revert; optional AI fix of an unverified update with its own revert.
+- **Knowledge-base and rule-pack updates** — one-way HTTPS downloads (OSV bulk, CISA KEV, FIRST EPSS API), Ed25519-signed rule channel (development key and placeholder channel URL in this build), atomic snapshot swap, history and automatic update settings.
+
+### B — Tests
+
+- **Run existing tests without AI** — .NET (`dotnet test` with TRX parsing) and Angular unit tests (Node 22 sidecar using the project's Angular CLI / Vitest JSON reporter); results screen with passed/failed/skipped, filters, history and per-test detail (message, location, stack, remaining steps, output, screenshot).
+- **Angular e2e with Playwright** — run existing Playwright tests and generate new ones; Playwright and headless Chromium can be vendored into the packaged `runner/` directory.
+- **AI test generation** — .NET API/unit tests and Angular e2e tests: context approval, file diff approval with guard rules, automatic run after approval.
+- **AI fix of a failed .NET test** — root cause, guarded diff, approval, rerun of only that test, `verified` only when it passes, byte-identical revert.
+
+### C — Git and CI
+
+- **GitHub connection** — device flow (requires `DUYARGA_GITHUB_CLIENT_ID`; otherwise `GITHUB_APP_NOT_CONFIGURED`) or Personal Access Token; tokens stay in the OS credential store.
+- **Git actions** — status, editable commit message, new branch, commit, push and pull request, each behind its own approval; default/protected branches are blocked, force-push/delete/tag operations are impossible by construction, only `github.com` remotes are supported in v1.0.
+- **CI status** — pull-request CI status with failing step name/link and the last known state preserved on errors.
+- **Auto-select plan** — optional, deterministic five-step plan (branch → commit → push → PR → CI watch); every step is edited, approved or rejected separately; a failure stops the plan; nothing runs on a schedule.
+
+### D — Egress monitoring
+
+- **Platform capture** — Windows user-mode ETW (`Microsoft-Windows-Kernel-Network` + `DNS-Client`, no kernel driver), macOS Network Extension content filter (Swift system extension, allow-all, flow records only), Linux eBPF kprobes via `aya` (kernel >= 5.8 with BTF). All three feed one platform-independent service core: 50,000-event queue, loopback/self-process/zero-byte filters, DNS mapping, flow aggregation, batched SQLite writes (200 events / 500 ms), retention 30 days / 1,000,000 events by default.
+- **Explicit enablement** — two consents (`d_activation` + `d_institution_statement`), service installation only on approval, stop in one action, then keep or delete the recorded events.
+- **Event explorer data** — destinations, byte counts, process identity, signer (Windows), DNS/hostname when available; never payloads.
+- **Browser extension** — Chrome/Edge (MV3) and Firefox (MV2) companion reports form submissions: site host, field **types** and file name/MIME metadata only — never field values or file contents. The native-messaging host `duyarga-nm-host` validates and spools submissions while the app is closed.
+
+### Application updates
+
+- `appUpdate.check` / `prepareInstall` / `install` in the core, a Tauri updater bridge (minisign signature verification, `latest.json`), and an unsigned NSIS installer produced by `scripts/package-windows.ps1`. A disabled D service is stopped before download; records are kept. The update UI (E-10/E-11) is not wired yet.
 
 ## Requirements
 
 | Component | Version | Notes |
 | --- | --- | --- |
-| OS | Windows 10/11 x64 | Built and tested on Windows 11 x64 only. macOS/Linux builds are not verified yet. |
-| WebView2 runtime | Evergreen | Shipped with current Windows 10/11; required by the Tauri 2 shell. |
+| OS | Windows 10/11 x64 | **Only Windows 11 x64 is verified.** macOS 14+ and Linux (Ubuntu 22.04/24.04, Debian 12+, RHEL/Rocky 9+; kernel >= 5.8 with BTF for D) are documented targets; their packages, entitlements and capture backends have not been built or run yet. |
+| WebView2 runtime | Evergreen | Required by the Tauri 2 shell on Windows. |
 | Rust | 1.99 (stable) | Verified with `rustc 1.99.1` on `stable-x86_64-pc-windows-msvc`. |
-| MSVC C++ Build Tools + Windows SDK | VS 2019 Build Tools or newer | Needed for bundled SQLite and tree-sitter C sources; see [Toolchain note](#toolchain-note). |
-| Node.js + npm | Node 22, npm 11 | Verified with Node v22.24.0 and npm 11.4.2. Only needed to build the UI. |
+| MSVC C++ Build Tools + Windows SDK | VS 2019 Build Tools or newer | Needed for bundled SQLite, tree-sitter C sources and raw-dylib links; see [Toolchain note](#toolchain-note). |
+| Node.js + npm | Node 22, npm 11 | Required to build the UI, for the test runner sidecar and for the browser extension. Node is not bundled in v1.0. |
+| .NET SDK / Angular CLI | project-provided | Needed only to run the user's own project tests (B) and package builds/updates; Duyarga never installs SDKs or runtimes. |
+| Git CLI | project-provided | Needed for module C (also Windows Git for Windows). |
 
-No AI key and no internet connection are needed at runtime.
+No AI key and no internet connection are needed for scanning, running existing tests or reviewing findings. Network access is only used by explicit, user-initiated actions (knowledge-base/rule updates, AI calls, package registry lookups, GitHub, active tests) and by the app updater.
 
-## Build & run
+## Build and run
 
-From the repository root (PowerShell 7 / Windows PowerShell). On Windows the Rust commands go through `scripts\cargo-msvc.cmd`, which loads the Visual Studio C++ Build Tools environment for you (see [Toolchain note](#toolchain-note)); in a VS Developer PowerShell you can run the same cargo commands with `cargo +stable-x86_64-pc-windows-msvc`:
+From the repository root (PowerShell 7 / Windows PowerShell). On Windows the Rust commands go through `scripts\cargo-msvc.cmd`, which loads the Visual Studio C++ Build Tools environment for you (see [Toolchain note](#toolchain-note)); in a VS Developer PowerShell you can run the same cargo commands with `cargo +stable-x86_64-pc-windows-msvc`.
 
 ```powershell
 cd packages/ui
@@ -31,6 +80,14 @@ target\debug\duyarga.exe
 
 The shell embeds the built UI from `packages/ui/dist`, so run `npm run build` again after UI changes and before rebuilding `duyarga-app`. Close a running `duyarga.exe` before rebuilding (Windows locks the binary).
 
+Helper executables for module D (the app looks for them next to `duyarga.exe`; the packaged installer ships them in `%LOCALAPPDATA%\Duyarga`):
+
+```powershell
+scripts\cargo-msvc.cmd build -p duyarga-nm-host -p duyarga-d-service
+```
+
+In development the test runner is resolved from `DUYARGA_RUNNER_PATH`, then `<exe_dir>\..\..\packages\runner\runner.js`, then `<exe_dir>\runner\runner.js`; the packaged installer places it next to `duyarga.exe`.
+
 ### Browser-only mock preview
 
 To click through the UI without Rust or the desktop shell (in-memory mock backend, sample data):
@@ -42,32 +99,32 @@ npm run dev
 
 Then open the URL printed by Vite (default `http://localhost:5173`). The mock answers with sample data for these folder paths:
 
-- `C:\Projeler\SiparisYonetimi` — .NET/C# + Angular/TypeScript sample with findings in all three classes
+- `C:\Projeler\SiparisYonetimi` — .NET/C# + Angular/TypeScript sample with findings in all classes
 - `C:\Projeler\KutuphaneApi` — clean .NET/C# sample (no findings)
 - `C:\Projeler\PythonAraci` — unsupported project (only Python files)
 
 The mock is in memory; the folders do not need to exist on disk, and mock state resets on page reload.
 
-## Test
+## Tests and numbers
 
-All commands below were run on 2026-12-22 in this repository; counts are the actual results.
+**As of 2026-12-30.** The counts below are the results reported by the build/QA runs on this machine; they were not re-run for this documentation pass, and numbers may move while parallel work is in progress. Authoritative per-round results live in `.team/07-build*.md`, `.team/08-qa-r*.md` and the logs under `.team/`.
 
-```powershell
-# Rust (the script loads the MSVC build environment; see Toolchain note)
-scripts\cargo-msvc.cmd test --workspace  # Rust: 189 tests passed, 0 failed, 0 ignored
-scripts\cargo-msvc.cmd test -p duyarga-app  # shell: 7 tests (IPC 5 + event bridge 2)
-cd packages/ui
-npm test                          # UI: 19 test files, 140 tests passed
-npm run typecheck                 # tsc --noEmit, clean
-npm run build                     # tsc --noEmit && vite build (545.78 kB JS / 167.30 kB gzip)
-cd ../..
-scripts\cargo-msvc.cmd run -p kbgen   # rewrites kb/seed/kb.db and kb/seed/manifest.json
-```
+| Suite | Command | Last reported result |
+| --- | --- | --- |
+| Rust workspace | `scripts\cargo-msvc.cmd test --workspace --no-fail-fast` | 935 passed at D S0 (2026-12-29), before the service/capture crates and app-update work; component runs since then are in the build reports (about 1,000+ tests in total; a single final workspace run is expected in QA round 14) |
+| Contract / generated types | `scripts\cargo-msvc.cmd test -p duyarga-contract` | 403 passed (P0); regenerates `packages/ui/src/generated/` — 365 files (364 types + `index.ts`) |
+| Shell (`duyarga-app`) | `scripts\cargo-msvc.cmd test -p duyarga-app` | 7 tests (5 IPC + 2 QA shell) |
+| Module D crates | `scripts\cargo-msvc.cmd test -p duyarga-d-service -p duyarga-nm-host -p duyarga-d-client` | 35 / 36 / 83 passed (2026-12-30) |
+| UI | `cd packages/ui; npm test` | 107 files, 882 tests passed (2026-12-29, Design D2; D screens are not included yet) |
+| Test runner sidecar | `npm --prefix packages/runner test` | 15/15 passed |
+| Browser extension | `npm --prefix packages/extension test` | 55/55 passed |
+| Dependency audit | `scripts\cargo-msvc.cmd audit` | Exit 0: 0 vulnerabilities, 5 allowed warnings (chrono, zbus_names, zvariant, zvariant_derive unmaintained; field-offset yanked) |
 
 Notes:
 
-- `scripts\cargo-msvc.cmd test -p duyarga-contract` regenerates the TypeScript wire types into `packages/ui/src/generated/` (71 type files + `index.ts`). Output is deterministic; do not edit that directory by hand.
-- `scripts\cargo-msvc.cmd run -p kbgen` is deterministic. It reports `kb/seed/kb.db (49152 bytes …) — advisories=2 kev=0 epss=1` and updates the checksum in `kb/seed/manifest.json`.
+- `scripts\cargo-msvc.cmd test -p duyarga-contract` regenerates the TypeScript wire types into `packages/ui/src/generated/`. Output is deterministic; do not edit generated type files by hand (the `index.ts` barrel is maintained manually).
+- `scripts\cargo-msvc.cmd run -p kbgen` is deterministic and rewrites `kb/seed/kb.db` and `kb/seed/manifest.json` (seed: 2 advisories, 0 KEV, 1 EPSS; rule packs `dotnet_csharp` 2026.12.2 and `angular_ts` 2026.12.2).
+- `npm --prefix packages/extension test` works from the repository root; on Node 22.24 a bare directory argument to `node --test` fails, so use the package script or the glob form shown in `packages/extension/README.md`.
 - `scripts\cargo-msvc.cmd test --workspace` includes `duyarga-app`, so the first run compiles the Tauri shell and takes longer.
 
 ### Toolchain note
@@ -82,60 +139,121 @@ On Windows the build needs the MSVC toolchain and the Visual Studio C++ Build To
 
 macOS and Linux builds are not verified yet.
 
+## Packaging
+
+### Windows (NSIS, per-user)
+
+```powershell
+.\scripts\package-windows.ps1                       # UI build + tests + runner/Playwright vendor + NSIS
+.\scripts\package-windows.ps1 -WithPlaywright:$false # smaller installer without vendored Chromium
+.\scripts\package-windows.ps1 -SkipUiBuild -SkipTests -OutDir dist-release
+```
+
+Parameters: `-WithPlaywright` (bool, default `$true`), `-SkipUiBuild`, `-SkipTests`, `-OutDir` (default `dist-release`), `-TauriCliVersion` (default `2.13.1`), `-PlaywrightVersion` (default `1.66.1`). Note: use PowerShell syntax (`-WithPlaywright:$false` inside PowerShell); invoking the script with `powershell.exe -File ... -WithPlaywright:$false` passes a string and fails.
+
+What the script does: checks that the four version files agree (`Cargo.toml`, `tauri.conf.json`, `packages/ui/package.json`, `packages/runner/package.json`), builds the UI, loads the MSVC environment via `vswhere`, runs `cargo test --workspace`, stages `packages/runner` (+ Playwright and Chromium headless shell when requested) into `crates/app/bundle/runner/`, builds with `npx -y @tauri-apps/cli@2.13.1 build --bundles nsis`, verifies that `runner\runner.js` is referenced by the generated `installer.nsi`, and writes the installer plus `SHA256SUMS.txt` to `dist-release/`.
+
+The installer is **per-user** (`installMode: currentUser`, no UAC) and installs to `%LOCALAPPDATA%\Duyarga`. In this build the NSIS template's own uninstall page offers "Uygulama verilerini sil" (unchecked by default; silent uninstall and `/UPDATE` never delete data). `installer-hooks.nsh` stops running `duyarga.exe` processes, warns when `runner\runner.js` is missing, and calls `duyarga-d-service.exe uninstall` on uninstall if present (never blocking the uninstall).
+
+Verified on 2026-12-29: two **unsigned** builds succeeded — 7.70 MiB without Playwright and 112.27 MiB with the vendored Chromium headless shell (plus a `SHA256SUMS.txt`). `Get-AuthenticodeSignature` on the unsigned installer returns `NotSigned`.
+
+### macOS and Linux (files only, not built)
+
+`crates/app/tauri.macos.conf.json` and `crates/app/tauri.linux.conf.json` plus `crates/app/bundle/macos/` and `crates/app/bundle/linux/` hold scripts and package metadata:
+
+- macOS: `.app`/`.dmg` (optional `.pkg`), Developer ID signing, notarization, Network Extension embedding (`platform/macos/duyarga-ne/`), `uninstall-macos.sh` with keep-data default.
+- Linux: `.deb`/`.rpm`, GPG signing steps, systemd unit written only when D is enabled, `DUYARGA_PURGE_DATA=1` opt-in purge, eBPF object expected at `/usr/lib/duyarga/duyarga-ebpf.o` (not produced yet).
+
+Both scripts passed `bash -n` and their JSON/plist files parse; none of the packages has been produced or installed. See `crates/app/bundle/macos/README.md`, `crates/app/bundle/linux/README.md` and `crates/app/bundle/UPDATE.md`.
+
+### App update channel
+
+The Tauri updater plugin is wired (`crates/app/src/updater_bridge.rs`) with `latest.json` from GitHub releases and a minisign public key placeholder (`APP_UPDATE_PUBKEY`). No key has been generated and no `latest.json` has been published, so the update path has not been exercised end to end. The publisher procedure is in `crates/app/bundle/UPDATE.md`.
+
 ## Project structure
 
 ```
 crates/
-  contract/   wire types, error codes, fixed vocabularies, ts-rs export (single type owner)
-  store/      SQLite schema, migrations, backups and repositories (all SQL lives here)
-  knowledge/  rule-pack validator, read-only kb.db reader, embedded seed packs
-  scan/       project detection, tree-sitter C#/TS rules, secret rules, dependency matching
-  core/       command handlers, privacy consent gate, scan pipeline, event emission
-  app/        Tauri 2 shell: `ipc` command and events on `duyarga://event`
-  kbgen/      generator for the seed knowledge base
-packages/ui/  React 19 + TypeScript + Vite UI (src/generated/ is produced by ts-rs)
-kb/seed/      embedded seed kb.db, manifest, rule packs, source snapshots
-fixtures/     sample .NET / Angular / unsupported / clean projects, contract fixture
-brand/        brand kit (logo, icons, colour, guide)
-scripts/      cargo-msvc.cmd helper
-docs/         usage guide, IPC contract, architecture notes
+  contract/    wire types, command/event/error catalogues, ts-rs export (single type owner)
+  store/       SQLite schema, migrations 0001-0014, backups, repositories (all SQL lives here)
+  wsops/       guarded file writes, snapshots, apply/revert
+  knowledge/   rule-pack validation, kb.db reader, one-way feed fetching, rule channel
+  scan/        project detection, tree-sitter C#/TS rules, secret rules, dependency matching
+  ai/          5 BYOK providers, CLI agents, local loopback endpoints, SecretStore, redaction
+  fix/         patch parsing, guards, canonical payloads
+  report/      one report model -> preview, HTML, Markdown; finding-family grouping
+  active/      scoped HTTP client, rate/budget, 14 active-test rules
+  testkit/     dotnet test + TRX parsing, Angular/Playwright sidecar client
+  packages/    package inventory, registry lookup, approved updates, post-update fix
+  forge/       GitHub API client (device flow/PAT) and hardened git CLI wrapper
+  core/        command handlers, approval backplane, consent gates, orchestration
+  kbgen/       generator for the seed knowledge base
+  app/         Tauri 2 shell: `ipc` command, events, updater bridge, bundle files
+  d_agent/     platform-independent D service core (queue, filters, DNS map, writer, IPC)
+  d_client/    core-side D client, installers per OS, app_ipc listener, native-messaging install
+  d_service/   duyarga-d-service: run loop, Windows service/SCM, Linux systemd, macOS launchd
+  d_capture_win/ d_capture_linux/ d_capture_macos/   platform capture backends
+  nm-host/     duyarga-nm-host: browser native-messaging bridge (stdio + app_ipc)
+packages/
+  ui/          React 19 + TypeScript + Vite UI (src/generated/ is produced by ts-rs)
+  runner/      Node 22 test sidecar (Angular unit via Angular CLI/Vitest, e2e via Playwright)
+  extension/   browser extension for Chrome/Edge/Firefox (MV3/MV2)
+platform/macos/duyarga-ne/   Swift Network Extension sources + Info.plist/entitlements
+kb/seed/       embedded seed kb.db, manifest, rule packs, source snapshots
+fixtures/      sample projects, rule fixtures, contract fixtures, finding-family table
+brand/         brand kit (logo, icons, colour, guide)
+scripts/       cargo-msvc.cmd, package-windows.ps1
+.github/workflows/   ci.yml.example (proposal, inactive) and release.yml (tags, dry-run default)
+docs/          usage guide, IPC contract, architecture notes
+.team/         team pipeline artifacts and reports
 ```
 
 ## How it works
 
-- **Local-first, one process.** The Rust core and the React UI run in one Tauri 2 desktop process. No component listens on a network port, and this increment contains no HTTP client in the core crate graph (asserted by tests). The UI talks to the core only through the `ipc` Tauri command described in [docs/ipc-contract.md](docs/ipc-contract.md).
-- **Local data.** Everything is stored under `%APPDATA%\app.duyarga.desktop`: `duyarga.db` (SQLite, WAL, foreign keys, secure delete, forward migrations with a pre-migration backup) and the materialised seed knowledge base `kb\seed\2026.12.21\kb.db`. Secrets for later features are planned for the OS credential store; no secret is stored in this increment.
-- **Consent gate.** Nothing is processed until the privacy onboarding consent is recorded. Workspace, scan and finding commands fail with `CONSENT_REQUIRED` before that. Telemetry is off by default. See [docs/usage.md](docs/usage.md).
-- **Passive scanning.** A scan only reads the selected workspace: 7 tree-sitter/pattern code rules for C# and TypeScript (Tickets #03/#04 will add more), 8 secret rules with masking, and dependency matching against the seed knowledge base (2 OSV advisories for NuGet/npm, 1 EPSS score, no KEV data). Project code is never executed. Raw secret values are never stored or returned.
-- **Fixed vocabulary.** Every finding starts as `open`; the five statuses are `open`, `untouched_user_decision`, `risk_accepted`, `fixed_unverified`, `verified` (the UI shows Turkish labels). Severities: `critical`, `high`, `medium`, `low`, `info`, `unknown`. Origins: `code`, `secret`, `dependency` (`active` is reserved for active testing).
-- **Versions on every scan.** `contract_version` is `1`. Scans record the knowledge-base snapshot (`2026.12.21`) and rule-pack versions (`dotnet_csharp` 2026.12.1, `angular_ts` 2026.12.1) in the summary.
+- **One desktop process + small sidecars.** The Rust core and the React UI run in one Tauri 2 process and talk only through the `ipc` Tauri command and the `duyarga://event` event. The test runner is a short-lived Node sidecar over stdio JSON-RPC; module D adds a per-user service process, a capture backend per OS and the native-messaging host. None of them listens on a TCP/UDP port; local IPC uses Windows named pipes (`\\.\pipe\duyarga-d-ipc`, `\\.\pipe\duyarga-app-ipc`) or Unix domain sockets plus NDJSON.
+- **Local data.** Everything is stored under the OS app-data directory (`%APPDATA%\app.duyarga.desktop` on Windows). Secrets (AI keys, GitHub tokens) live only in the OS credential store. See [docs/architecture.md](docs/architecture.md) and [docs/usage.md](docs/usage.md).
+- **Approvals and consents.** Workspace, scan and finding commands wait for the privacy consent; every mutating action is a `prepare` → `approvals.decide` pair bound to a canonical payload hash and re-validated at decision time; D additionally needs two consents before the service is installed.
+- **Network, narrowly and visibly.** Outbound calls exist only in dedicated modules: knowledge feeds (OSV/KEV/EPSS, allowlisted hosts), package registry metadata (`api.nuget.org`, `registry.npmjs.org`), GitHub API, the AI provider/loopback/CLI path, active testing against user-authorized targets, and the Tauri updater. Scanning, secret detection and running the user's existing tests need no network.
+- **Human language.** The interface and fixed vocabulary are Turkish; code, comments and these documents are English.
+
+## Known limits and unverified items
+
+Not yet verified (⚠) — the code exists and unit/integration tests pass with injected boundaries, but these paths need hardware, accounts or privileged environments:
+
+- **Signed Windows build / Authenticode**, a real minisign key (`APP_UPDATE_PUBKEY` is a placeholder), a published `latest.json`, and an end-to-end app update (download → verify → install → restart).
+- **Clean-machine install / upgrade / uninstall** of the NSIS installer, including the uninstall data checkbox and the `duyarga-d-service uninstall` hook.
+- **Real GitHub API and Git push** (device flow needs `DUYARGA_GITHUB_CLIENT_ID`; PAT smoke test not run), including `GIT_ASKPASS` behavior on Git for Windows.
+- **Live ETW capture and Windows service in SCM mode** (`sc create`/`sc start`, elevation prompt, `DUYARGA` pipe ACL across accounts), and a real `duyarga-d-service run --foreground` smoke.
+- **macOS Network Extension** (Swift build, entitlements, signing, notarization, `systemextensionsctl` activation, app-group socket) and macOS packages.
+- **Linux eBPF** (loading via `aya`, BTF, the BPF C object is not compiled or packaged, systemd unit install) and Linux packages.
+- **Real browsers**: loading the unpacked extension in Chrome/Edge/Firefox, `connectNative` to a registered host, real native-messaging host registration in the Windows registry (tests use a fake registry writer), a real `duyarga-nm-host` stdio run against the core.
+- **Real AI providers, OS keyring and real `dotnet` / `ng` / Playwright runs** in the packaged installer (tests use injected transports, fake runners and memory secret stores; some QA runs covered real `dotnet test` and stub Angular/Playwright CLIs).
+- **Screen readers, Windows forced-colors, 480 px layout**, and macOS/Linux builds in general.
+
+Known product limits:
+
+- Only Windows 11 x64 has been built and exercised. Linux/macOS build files are written but untested.
+- D's dedicated UI screens and Settings → Monitoring are not wired yet (`İzleme` in the navigation is disabled); the service, IPC, extension and core flows exist behind the `d.*` commands. The update UI (E-10/E-11) is likewise pending.
+- The rule channel URL is a placeholder (`rules.duyarga.invalid`) and the embedded signing key is a development key; a real network run returns `RULE_PACK_NETWORK` until a channel is configured.
+- The browser extension emits `form_submit` only (no `xhr_submit`, no iframes, no `HTMLFormElement.submit()`); the plugin does not bundle Node 22.
+- Egress monitoring sees destinations and byte counts, not content; extension metadata (field types, file names/MIME) is the only content-adjacent signal.
+- PDF export is not supported; HTML and Markdown are.
+- The UI is Turkish only.
 
 ## Documentation
 
-- [docs/usage.md](docs/usage.md) — first run, running a scan, reading the summary and finding report, settings, data location, current limitations
-- [docs/ipc-contract.md](docs/ipc-contract.md) — UI ↔ core envelope, implemented commands, error codes, events, generated TypeScript types
-- [docs/architecture.md](docs/architecture.md) — the main architecture decisions and their consequences
-
-## Roadmap
-
-Planned increments after 0.1.0 (tickets from the product backlog; none of these is built yet):
-
-| Tickets | Scope |
-| --- | --- |
-| #03–#05 | more .NET/C# and Angular/TypeScript CWE rules; knowledge-base and signed rule-pack updates |
-| #06–#10 | finding decisions and history, BYOK AI key with per-call context approval, approved AI fixes with rescan verification and revert, user-written fix proposals, evidence report export |
-| #11–#12 | authorized active testing (scope, written authorization, approval, budget/rate, evidence) |
-| #13–#17 | tests module: run existing .NET/Angular tests, AI test generation, failure explanation and approved fixes |
-| #18–#20 | package inventory, approved package updates with rollback, post-update AI fix |
-| #21–#23 | GitHub connection, approved commit/push/PR, CI status, "auto select" next-step plan |
-| #24–#28 | egress monitoring agents (Windows/macOS/Linux), live alerts and event explorer, browser extension (Chrome/Edge/Firefox) |
-| #29–#32 | installers, clean uninstall, approved app updates (Windows/macOS/Linux) |
+- [docs/usage.md](docs/usage.md) — onboarding, every module's workflow, settings, data locations, troubleshooting, shortcuts, current limits
+- [docs/ipc-contract.md](docs/ipc-contract.md) — UI ↔ core envelope, 105 commands, 118 error codes, 20 events, approvals, report grouping, local protocols (D IPC, app IPC, native messaging), data model, generated TypeScript
+- [docs/architecture.md](docs/architecture.md) — decisions and consequences, crate map, data flows, security boundaries, packaging, limits
+- [packages/extension/README.md](packages/extension/README.md) — browser extension protocol, permissions and privacy guarantees
+- [crates/app/bundle/UPDATE.md](crates/app/bundle/UPDATE.md) — release and update channel procedure
+- [CHANGELOG.md](CHANGELOG.md) — released changes (0.1.0 is not tagged or published yet)
 
 ## Contributing
 
-Issues and pull requests are welcome. This is an early-stage project: please run the tests listed under [Test](#test) before opening a pull request. A code of conduct has not been defined yet.
+Issues and pull requests are welcome. This is an early-stage project: please run the tests listed under [Tests and numbers](#tests-and-numbers) before opening a pull request. A code of conduct has not been defined yet.
 
-Continuous integration is not enabled yet. A proposed GitHub Actions workflow for `windows-latest` lives in `.github/workflows/ci.yml.example`; GitHub ignores it because of the `.example` suffix. It builds and tests the UI and the Rust workspace without secrets; it does not package, sign or publish. See [`CHANGELOG.md`](CHANGELOG.md) for released changes (0.1.0 is not tagged or published yet).
+Continuous integration is not enabled yet. A proposed GitHub Actions workflow lives in `.github/workflows/ci.yml.example` (inactive because of the `.example` suffix). `.github/workflows/release.yml` builds the Windows installer on `v*` tags and drafts a release only when `dry_run` is `false`; it has not been run on GitHub. Do not commit secrets or real test keys.
 
 ## License
 

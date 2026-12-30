@@ -96,8 +96,8 @@ describe('E-30 / E-33 accessibility (#13/#15)', () => {
     const summary = await screen.findByTestId('test-summary');
     expect(within(summary).getByText('Geçti 3 · Kaldı 1 · Atlandı 1')).toHaveAttribute('role', 'status');
     expect(within(summary).getByText('Atlanan testler geçti sayılmaz')).toBeInTheDocument();
-    const list = screen.getByRole('list', { name: 'Test sonuçları' });
-    const rows = within(list).getAllByRole('listitem');
+    const results = screen.getByTestId('test-results');
+    const rows = within(results).getAllByRole('listitem');
     expect(rows).toHaveLength(5);
     for (const row of rows) {
       expect(within(row).getByRole('button')).toBeInTheDocument();

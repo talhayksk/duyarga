@@ -153,15 +153,52 @@ describe('#10 E-12 preview sections and session selector', () => {
       expect(screen.queryByText(title), title).not.toBeInTheDocument();
     }
 
-    // Table of contents lists the rendered sections; each entry focuses its section.
+    // Table of contents: single-line entries with counters (#39) and nested group links (#34).
     const toc = screen.getByRole('navigation', { name: REPORT_TOC_LABEL });
-    expect(within(toc).getAllByRole('button').map((b) => b.textContent)).toEqual([
-      'Özet',
-      'Bilgi tabanı ve kural sürümleri',
-      'Bulgular ve kararlar',
-    ]);
-    await user.click(within(toc).getByRole('button', { name: 'Bulgular ve kararlar' }));
+    const tocButtons = within(toc).getAllByRole('button').map((b) => b.textContent);
+    expect(tocButtons).toEqual(
+      expect.arrayContaining([
+        'Özet · 1 kayıt',
+        'Bilgi tabanı ve kural sürümleri · 1 kayıt',
+        'Bulgular ve kararlar · 2 tablo · 6 grup',
+      ]),
+    );
+    expect(tocButtons.some((text) => text?.includes('XSS (CWE-79) · 1 bulgu'))).toBe(true);
+    await user.click(within(toc).getByRole('button', { name: /^Bulgular ve kararlar/ }));
     expect(document.getElementById('report-section-findings_decisions')).toHaveFocus();
+
+    // #39: table titles are visible headings above the table and name the table (no repeated caption).
+    expect(screen.getByRole('heading', { level: 3, name: 'Bulgu aileleri özeti' })).toBeInTheDocument();
+    expect(screen.getByRole('table', { name: 'Bulgu aileleri özeti' })).toBeInTheDocument();
+    expect(screen.queryByRole('table', { name: 'Bulgular ve kararlar' })).not.toBeInTheDocument();
+    // #34: family groups with heading, count and summary line.
+    expect(
+      await screen.findByRole('heading', { level: 3, name: 'XSS (CWE-79) — 1 bulgu' }),
+    ).toBeInTheDocument();
+    expect(screen.getByRole('table', { name: 'Bulgular — XSS (CWE-79)' })).toBeInTheDocument();
+    const xssGroup = screen
+      .getByRole('heading', { level: 3, name: 'XSS (CWE-79) — 1 bulgu' })
+      .closest('section')!;
+    expect(
+      within(xssGroup).getByText(
+        'En yüksek: Orta • Kritik 0 · Yüksek 0 · Orta 1 · Düşük 0 · Bilgi 0 · Bilinmiyor 0 • Durum: 1 açık',
+      ),
+    ).toBeInTheDocument();
+    // A nested TOC group link focuses the group heading.
+    const xssTocLink = within(toc)
+      .getAllByRole('button')
+      .find((button) => button.textContent?.startsWith('XSS (CWE-79)'));
+    expect(xssTocLink).toBeDefined();
+    await user.click(xssTocLink!);
+    expect(document.getElementById('report-group-title-findings_decisions-cwe-79')).toHaveFocus();
+
+    // Composition rule: section-level tables render before the groups.
+    const section = document.getElementById('report-section-findings_decisions')!;
+    const summaryTable = within(section).getByRole('table', { name: 'Bulgu aileleri özeti' });
+    const xssHeading = within(section).getByRole('heading', { level: 3, name: 'XSS (CWE-79) — 1 bulgu' });
+    expect(
+      summaryTable.compareDocumentPosition(xssHeading) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
 
     // Trust note + masked secret only (no raw secret value in the DOM).
     expect(screen.getByText(REPORT_TRUST_NOTE)).toBeInTheDocument();
@@ -209,13 +246,15 @@ describe('#10 E-12 preview sections and session selector', () => {
     expect(rescansSection.textContent).toContain('doğrulandı');
 
     const toc = screen.getByRole('navigation', { name: REPORT_TOC_LABEL });
-    expect(within(toc).getAllByRole('button').map((b) => b.textContent)).toEqual([
+    for (const label of [
       'Özet',
       'Bilgi tabanı ve kural sürümleri',
       'Bulgular ve kararlar',
       'Onaylar ve değişiklikler',
       'Yeniden tarama doğrulamaları',
-    ]);
+    ]) {
+      expect(within(toc).getByRole('button', { name: new RegExp(`^${label}`) })).toBeInTheDocument();
+    }
   });
 
   it('lists multiple sessions (newest completed preselected) and hides sections that the selected session lacks', async () => {

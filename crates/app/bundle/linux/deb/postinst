@@ -1,0 +1,24 @@
+#!/bin/sh
+# Duyarga Debian postinst (dpkg maintainer script).
+#
+# Module D is OPT-IN (default OFF). This script deliberately does NOT install,
+# enable or start duyarga-d-service.service and does NOT write any browser
+# native-messaging manifest. The Rust D install flow does that (elevated via
+# pkexec/sudo) only when the user enables module D in the app:
+#   - unit:  /etc/systemd/system/duyarga-d-service.service
+#            (rendered by crates/d_client/src/install/linux.rs, User=root)
+#   - manifest: ~/.config/.../NativeMessagingHosts/com.duyarga.bridge.json
+#            (crates/d_client/src/nm_install.rs)
+# The package only ships the binaries (/usr/bin/duyarga-d-service,
+# /usr/bin/duyarga-nm-host), the app and the runner.
+set -e
+
+if [ "$1" = "configure" ]; then
+  # Refresh systemd's view in case a previously enabled D unit exists (an app
+  # upgrade never changes the unit; the Rust installer owns it).
+  if command -v systemctl >/dev/null 2>&1; then
+    systemctl daemon-reload >/dev/null 2>&1 || true
+  fi
+fi
+
+exit 0

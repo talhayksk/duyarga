@@ -1,7 +1,9 @@
-//! Deterministic Markdown renderer for the evidence report (#10): same content
-//! model as the HTML renderer, no raw HTML.
+//! Deterministic Markdown renderer for the evidence report (#10, §14.1): same
+//! content model as the HTML renderer, no raw HTML. Section render order:
+//! items → tables → groups.
 
-use duyarga_contract::commands::{ReportContent, ReportTable};
+use crate::families::group_summary;
+use duyarga_contract::commands::{ReportContent, ReportGroup, ReportItem, ReportTable};
 
 const DISCLAIMER: &str = "Bu rapor cihazınızda oluşturuldu; hiçbir yere otomatik gönderilmez. Sırlar maskelenmiştir; AI anahtarı raporda bulunmaz.";
 
@@ -83,6 +85,47 @@ fn render_table(table: &ReportTable) -> String {
     out
 }
 
+fn render_item(item: &ReportItem, heading_level: usize) -> String {
+    let mut out = String::new();
+    out.push_str(&format!(
+        "{} {}\n\n",
+        "#".repeat(heading_level),
+        escape_inline(&item.title)
+    ));
+    for field in &item.fields {
+        out.push_str(&format!(
+            "- **{}:** {}\n",
+            escape_inline(&field.label),
+            escape_inline(&field.value)
+        ));
+    }
+    if !item.fields.is_empty() {
+        out.push('\n');
+    }
+    if let Some(body) = &item.body {
+        let fence = code_fence(body);
+        out.push_str(&format!("{fence}text\n{}\n{fence}\n\n", body.trim_end()));
+    }
+    out
+}
+
+fn render_group(group: &ReportGroup) -> String {
+    let mut out = String::new();
+    out.push_str(&format!(
+        "### {} — {} bulgu\n\n",
+        escape_inline(&group.title),
+        group.count
+    ));
+    out.push_str(&format!("_{}_\n\n", escape_inline(&group_summary(group))));
+    for item in &group.items {
+        out.push_str(&render_item(item, 4));
+    }
+    for table in &group.tables {
+        out.push_str(&render_table(table));
+    }
+    out
+}
+
 /// Renders the complete Markdown document (deterministic).
 pub fn render_markdown(content: &ReportContent) -> String {
     let mut out = String::new();
@@ -95,24 +138,13 @@ pub fn render_markdown(content: &ReportContent) -> String {
     for section in &content.sections {
         out.push_str(&format!("## {}\n\n", escape_inline(&section.title)));
         for item in &section.items {
-            out.push_str(&format!("### {}\n\n", escape_inline(&item.title)));
-            for field in &item.fields {
-                out.push_str(&format!(
-                    "- **{}:** {}\n",
-                    escape_inline(&field.label),
-                    escape_inline(&field.value)
-                ));
-            }
-            if !item.fields.is_empty() {
-                out.push('\n');
-            }
-            if let Some(body) = &item.body {
-                let fence = code_fence(body);
-                out.push_str(&format!("{fence}text\n{}\n{fence}\n\n", body.trim_end()));
-            }
+            out.push_str(&render_item(item, 3));
         }
         for table in &section.tables {
             out.push_str(&render_table(table));
+        }
+        for group in &section.groups {
+            out.push_str(&render_group(group));
         }
     }
     out.push_str("---\n\n");
