@@ -13,28 +13,36 @@
       and verifies packages/ui/dist/index.html exists.
    3. Tests: unless -SkipTests, runs `cargo test --workspace` with the MSVC
       toolchain inside the vcvars64 environment.
-   4. Runner stage: fills crates/app/bundle/runner (gitignored except .keep)
+   4. Helper binaries: `cargo build --release -p duyarga-d-service
+      -p duyarga-nm-host` and stages target\release\duyarga-d-service.exe and
+      duyarga-nm-host.exe into crates/app/bundle/bin (gitignored except .keep).
+      They are bundled next to duyarga.exe through bundle.resources: the core
+      resolves both as siblings of its own executable (D service installer
+      copies the service exe to %ProgramFiles%\Duyarga; the extension native
+      messaging manifest points at <exe dir>\duyarga-nm-host.exe).
+   5. Runner stage: fills crates/app/bundle/runner (gitignored except .keep)
       with packages/runner/{runner.js,package.json,src/**} (test/ excluded).
       With -WithPlaywright (default) also installs @playwright/test from the
       locked dependency tree (crates/app/bundle/runner-vendor.lock.json, via
       `npm ci`) and the Chromium headless shell into runner/vendor/. Every
-      staged runner file gets a SHA-256 entry in runner\VENDOR-SHA256SUMS.txt
+      staged runner file gets a SHA-256 entry in runner\SHA256SUMS.txt
       (bundled into the installer and copied to -OutDir).
-   5. Preflight (security S3-06): a publishable build (no -DryRun) requires
+   6. Preflight (security S3-06): a publishable build (no -DryRun) requires
       WINDOWS_CERTIFICATE + WINDOWS_CERTIFICATE_PASSWORD (Authenticode),
       TAURI_SIGNING_PRIVATE_KEY (updater .sig) and a real (non-placeholder)
       plugins.updater.pubkey in tauri.conf.json; otherwise the script stops
       before building. -DryRun relaxes these checks for local, unsigned test
       builds (never publishable).
-   6. Tauri build: `npx -y @tauri-apps/cli@<version> build --bundles nsis` from
+   7. Tauri build: `npx -y @tauri-apps/cli@<version> build --bundles nsis` from
       crates/app, inside the x64 MSVC environment. Updater artifacts (.sig) are
       produced only when TAURI_SIGNING_PRIVATE_KEY is set; otherwise
       createUpdaterArtifacts is disabled for this local build. Authenticode
       signing is enabled only when WINDOWS_CERTIFICATE (base64 PFX) and
       WINDOWS_CERTIFICATE_PASSWORD are set.
-   7. Outputs: copies the NSIS installer, .sig (if present) and the runner
-      vendor manifest to -OutDir with SHA256SUMS.txt and checks that the
-      generated NSIS script bundles runner\runner.js next to duyarga.exe.
+   8. Outputs: copies the NSIS installer, .sig (if present), the two helper
+      executables and the runner manifest to -OutDir with SHA256SUMS.txt and
+      checks that the generated NSIS script bundles runner\runner.js and both
+      helper executables into the install root.
 
   Secrets are read from the environment only; no secret is ever written to disk
   except the temporary PFX used for Authenticode import (deleted in finally).
@@ -226,6 +234,17 @@ try {
   Import-VcVars64 $vcvars
   $env:RUSTUP_TOOLCHAIN = $targetToolchain
 
+  # Release output directory shared by the helper binary build and the Tauri
+  # release build (CARGO_TARGET_DIR wins when set; must be absolute).
+  $targetDir = if ($env:CARGO_TARGET_DIR) {
+    $env:CARGO_TARGET_DIR
+  } else {
+    Join-Path $repoRoot "target"
+  }
+  if (-not [System.IO.Path]::IsPathRooted($targetDir)) {
+    throw "CARGO_TARGET_DIR must be an absolute path when set (got '$targetDir')"
+  }
+
   # -------------------------------------------------------------------- 3. tests
   if (-not $SkipTests) {
     Step "Running cargo test --workspace (MSVC toolchain)"
@@ -233,6 +252,30 @@ try {
     Invoke-Checked "cargo test --workspace"
   } else {
     Step "cargo test --workspace skipped (-SkipTests)"
+  }
+
+  # ------------------------------------------- 3b. helper binaries (D + nm-host)
+  # The core expects these two executables next to duyarga.exe:
+  #   <exe dir>\duyarga-d-service.exe  (D service installer copies it to
+  #                                     %ProgramFiles%\Duyarga and registers it)
+  #   <exe dir>\duyarga-nm-host.exe    (browser extension native messaging host)
+  # They are bundled through bundle.resources in crates/app/tauri.conf.json
+  # (./bundle/bin/<exe> -> <exe>), staged here from the release build.
+  Step "Building the D service and native-messaging host binaries (cargo build --release -p duyarga-d-service -p duyarga-nm-host)"
+  & cargo.exe build --release -p duyarga-d-service -p duyarga-nm-host
+  Invoke-Checked "cargo build --release -p duyarga-d-service -p duyarga-nm-host"
+  $binStage = Join-Path $repoRoot "crates\app\bundle\bin"
+  New-Item -ItemType Directory -Force -Path $binStage | Out-Null
+  Get-ChildItem -LiteralPath $binStage -Force | Where-Object { $_.Name -ne ".keep" } | Remove-Item -Recurse -Force
+  $helperBins = @("duyarga-d-service.exe", "duyarga-nm-host.exe")
+  foreach ($binName in $helperBins) {
+    $builtBin = Join-Path $targetDir "release\$binName"
+    if (-not (Test-Path -LiteralPath $builtBin)) {
+      throw "helper binary not found after the release build: $builtBin"
+    }
+    Copy-Item -LiteralPath $builtBin -Destination (Join-Path $binStage $binName) -Force
+    $binHash = (Get-FileHash -LiteralPath $builtBin -Algorithm SHA256).Hash.ToLowerInvariant()
+    Write-Host ("Staged {0}: {1} bytes, sha256 {2}" -f $binName, (Get-Item -LiteralPath $builtBin).Length, $binHash)
   }
 
   # ------------------------------------------------------------- 4. runner stage
@@ -259,9 +302,14 @@ try {
     if (-not (Test-Path -LiteralPath $vendorLock)) {
       throw "runner vendor lock file not found: $vendorLock (regenerate it with `npm install --package-lock-only` for @playwright/test@$PlaywrightVersion and copy package-lock.json there)"
     }
-    $lock = Get-Content -Raw -LiteralPath $vendorLock | ConvertFrom-Json
-    $lockedEntry = $lock.packages.'node_modules/@playwright/test'
-    $lockedVersion = if ($lockedEntry) { $lockedEntry.version } else { $null }
+    # An npm lockfile v3 stores the root project under the empty key "" in
+    # "packages"; ConvertFrom-Json rejects an empty-named property (Windows
+    # PowerShell 5.1 always, PowerShell 7 without -AsHashtable). Read the one
+    # field we need with node, which this step already requires.
+    $lockedVersion = [string](& node.exe -e "const fs=require('fs');const l=JSON.parse(fs.readFileSync(process.argv[1],'utf8'));const e=l.packages&&l.packages['node_modules/@playwright/test'];process.stdout.write((e&&e.version)||'')" $vendorLock)
+    Invoke-Checked "reading the locked @playwright/test version from $vendorLock with node"
+    $lockedVersion = $lockedVersion.Trim()
+    if ([string]::IsNullOrWhiteSpace($lockedVersion)) { $lockedVersion = $null }
     if ($lockedVersion -ne $PlaywrightVersion) {
       throw "Playwright version mismatch: -PlaywrightVersion is $PlaywrightVersion but $vendorLock locks @playwright/test '$lockedVersion'; regenerate the lock file instead of overriding the version"
     }
@@ -295,14 +343,7 @@ try {
   Write-Host "Runner stage manifest: $manifestCount files hashed (bundled into the installer and copied to the output directory)"
 
   # --------------------------------------------------------- 5. Tauri NSIS build
-  $targetDir = if ($env:CARGO_TARGET_DIR) {
-    $env:CARGO_TARGET_DIR
-  } else {
-    Join-Path $repoRoot "target"
-  }
-  if (-not [System.IO.Path]::IsPathRooted($targetDir)) {
-    throw "CARGO_TARGET_DIR must be an absolute path when set (got '$targetDir')"
-  }
+  # ($targetDir was resolved above, before the helper binary build.)
 
   # $signingKey / $certBase64 / $certPassword were read in the preflight step.
   $override = @{ bundle = @{} }
@@ -401,6 +442,17 @@ try {
     if ($WithPlaywright -and (Test-Path $vendorIndex)) {
       Write-Host "Playwright vendor (npm + Chromium headless shell) is part of the bundle"
     }
+    # The D service and native-messaging host must be installed next to
+    # duyarga.exe ($INSTDIR\duyarga-d-service.exe, $INSTDIR\duyarga-nm-host.exe):
+    # the core resolves both as siblings of its own executable.
+    foreach ($binName in $helperBins) {
+      $stagedBin = Join-Path $binStage $binName
+      $onamePattern = '/oname=' + [regex]::Escape($binName) + '"'
+      if ($nsiText -notmatch [regex]::Escape($stagedBin) -or $nsiText -notmatch $onamePattern) {
+        throw "the generated NSIS script ($($nsisScript.FullName)) does not stage $binName into `$INSTDIR; bundle.resources './bundle/bin/$binName' -> '$binName' is not bundled"
+      }
+      Write-Host "NSIS script stages $binName into `$INSTDIR (`$oname=$binName)"
+    }
   }
 
   $outPath = if ([System.IO.Path]::IsPathRooted($OutDir)) { $OutDir } else { Join-Path $repoRoot $OutDir }
@@ -418,6 +470,15 @@ try {
     $manifestOut = Join-Path $outPath "runner-SHA256SUMS.txt"
     Copy-Item -LiteralPath $runnerManifest -Destination $manifestOut -Force
     $artifacts += $manifestOut
+  }
+  # The two helper executables are bundled inside the installer AND published
+  # as separate files so their hashes are in SHA256SUMS.txt and can be checked
+  # against the installed copies (%LOCALAPPDATA%\Duyarga\<name>.exe).
+  foreach ($binName in $helperBins) {
+    $stagedBin = Join-Path $binStage $binName
+    $binOut = Join-Path $outPath $binName
+    Copy-Item -LiteralPath $stagedBin -Destination $binOut -Force
+    $artifacts += $binOut
   }
   $lines = foreach ($artifact in $artifacts) {
     $hash = (Get-FileHash -LiteralPath $artifact -Algorithm SHA256).Hash.ToLowerInvariant()
@@ -445,6 +506,14 @@ try {
   $runnerFiles = if (Test-Path $runnerStage) { Get-ChildItem -LiteralPath $runnerStage -Recurse -File | Measure-Object -Property Length -Sum } else { $null }
   if ($runnerFiles) {
     Write-Host ("Runner stage: {0} files, {1} MB" -f $runnerFiles.Count, [math]::Round($runnerFiles.Sum / 1MB, 1))
+  }
+  foreach ($binName in $helperBins) {
+    $stagedBin = Join-Path $binStage $binName
+    if (Test-Path -LiteralPath $stagedBin) {
+      $binItem = Get-Item -LiteralPath $stagedBin
+      $binHash = (Get-FileHash -LiteralPath $stagedBin -Algorithm SHA256).Hash.ToLowerInvariant()
+      Write-Host ("Helper binary: {0} ({1} bytes, sha256 {2})" -f $binName, $binItem.Length, $binHash)
+    }
   }
   Write-Host "Next: install per-user (no admin) with `"$outPath\$($installer.Name)`" on a clean Windows VM and verify"
   Write-Host "  %LOCALAPPDATA%\Duyarga\duyarga.exe + runner\runner.js (see crates/app/bundle/UPDATE.md, .team/15-packaging-plan.md 4.7)."

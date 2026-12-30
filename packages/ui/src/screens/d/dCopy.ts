@@ -499,19 +499,19 @@ export function dExtensionInstallSteps(browser: DBrowser): readonly string[] {
     case 'chrome':
       return [
         'Chrome tarayıcısında chrome://extensions sayfasını açın ve "Geliştirici modu"nu etkinleştirin.',
-        'Duyarga eklenti klasörünü (dist/chrome) "Paketlenmemiş öğe yükle" ile seçin.',
+        'Duyarga eklenti klasörünü ("Paketlenmemiş öğe yükle") seçin: packages/extension/dist/chrome (klasör yoksa önce: npm --prefix packages/extension run build).',
         'Eklenti yerleşince bu ekranda [Yeniden denetle] düğmesine basın.',
       ];
     case 'edge':
       return [
         'Edge tarayıcısında edge://extensions sayfasını açın ve "Geliştirici modu"nu etkinleştirin.',
-        'Duyarga eklenti klasörünü (dist/chrome) "Paketlenmemiş öğe yükle" ile seçin.',
+        'Duyarga eklenti klasörünü ("Paketlenmemiş öğe yükle") seçin: packages/extension/dist/chrome (klasör yoksa önce: npm --prefix packages/extension run build).',
         'Eklenti yerleşince bu ekranda [Yeniden denetle] düğmesine basın.',
       ];
     case 'firefox':
       return [
         'Firefox tarayıcısında about:debugging#/runtime/this-firefox sayfasını açın.',
-        '"Geçici eklenti yükle" ile Duyarga eklentisinin manifest.json dosyasını (dist/firefox) seçin.',
+        '"Geçici eklenti yükle..." ile Duyarga eklentisinin manifest.json dosyasını seçin: packages/extension/dist/firefox/manifest.json (klasör yoksa önce: npm --prefix packages/extension run build).',
         'Eklenti yerleşince bu ekranda [Yeniden denetle] düğmesine basın.',
       ];
   }

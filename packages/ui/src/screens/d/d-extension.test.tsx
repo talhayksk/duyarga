@@ -121,6 +121,9 @@ describe('E-48 DExtensionPanel', () => {
     for (const step of dExtensionInstallSteps('chrome')) {
       expect(within(chromeRow).getByText(step)).toBeInTheDocument();
     }
+    // The guide names the repository output folder and how to build it.
+    expect(chromeRow).toHaveTextContent('packages/extension/dist/chrome');
+    expect(chromeRow).toHaveTextContent('npm --prefix packages/extension run build');
     expect(within(chromeRow).getByText(D_EXT_INSTALL_GUIDE_COMMON)).toBeInTheDocument();
     // Opening the guide sends no install/enable command.
     expect(fake.callsOf('d.extension.setEnabled')).toHaveLength(0);
@@ -298,5 +301,41 @@ describe('E-48 DExtensionPanel', () => {
     expect(firefoxRow).toHaveTextContent(D_EXT_DESC.installed_disabled);
     // A refetch happened after the event.
     expect(fake.callsOf('d.extension.status').length).toBeGreaterThanOrEqual(2);
+  });
+});
+
+describe('dExtensionInstallSteps copy', () => {
+  it('names the repository output path and build command for each browser', () => {
+    const chrome = dExtensionInstallSteps('chrome');
+    expect(chrome).toEqual([
+      'Chrome tarayıcısında chrome://extensions sayfasını açın ve "Geliştirici modu"nu etkinleştirin.',
+      'Duyarga eklenti klasörünü ("Paketlenmemiş öğe yükle") seçin: packages/extension/dist/chrome (klasör yoksa önce: npm --prefix packages/extension run build).',
+      'Eklenti yerleşince bu ekranda [Yeniden denetle] düğmesine basın.',
+    ]);
+
+    const edge = dExtensionInstallSteps('edge');
+    expect(edge[0]).toBe(
+      'Edge tarayıcısında edge://extensions sayfasını açın ve "Geliştirici modu"nu etkinleştirin.',
+    );
+    expect(edge[1]).toContain('packages/extension/dist/chrome');
+    expect(edge[1]).toContain('npm --prefix packages/extension run build');
+    expect(edge[2]).toBe('Eklenti yerleşince bu ekranda [Yeniden denetle] düğmesine basın.');
+
+    const firefox = dExtensionInstallSteps('firefox');
+    expect(firefox).toEqual([
+      'Firefox tarayıcısında about:debugging#/runtime/this-firefox sayfasını açın.',
+      '"Geçici eklenti yükle..." ile Duyarga eklentisinin manifest.json dosyasını seçin: packages/extension/dist/firefox/manifest.json (klasör yoksa önce: npm --prefix packages/extension run build).',
+      'Eklenti yerleşince bu ekranda [Yeniden denetle] düğmesine basın.',
+    ]);
+    expect(firefox[1]).toContain('packages/extension/dist/firefox/manifest.json');
+    expect(firefox[1]).toContain('run build');
+
+    // No stale ambiguous path wording remains.
+    for (const steps of [chrome, edge, firefox]) {
+      for (const step of steps) {
+        expect(step).not.toContain('(dist/chrome)');
+        expect(step).not.toContain('(dist/firefox)');
+      }
+    }
   });
 });

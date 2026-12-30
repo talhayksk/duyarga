@@ -2,7 +2,7 @@
 
 Duyarga is a local-first software assurance desktop app for small and mid-sized software teams: one application with four modules — security review (A), tests (B), Git/CI (C) and egress monitoring (D). Everything runs on the user's machine; there is no Duyarga cloud and no telemetry sender.
 
-> **Status: early work in progress (0.1.0).** As of **2026-12-30** all four modules exist in code and are covered by automated tests (see [Tests and numbers](#tests-and-numbers)), but the release is not yet tagged or published. Signed Windows builds, real macOS/Linux packages, a real GitHub smoke run and the final QA/docs pass for the latest increments are still open; see [Known limits and unverified items](#known-limits-and-unverified-items).
+> **Status: early work in progress (0.1.0).** As of **2026-12-30** all four modules — including the D monitoring screens and the update/uninstall UI — exist in code and passed QA round 14 (`.team/08-qa-r13.md`, 0 new product bugs; see [Tests and numbers](#tests-and-numbers)), but the release is not yet tagged or published. Signed Windows builds, a real minisign key and `latest.json`, real macOS/Linux packages, a clean-machine install/uninstall, a real GitHub smoke run and an end-to-end signed update are still open; see [Known limits and unverified items](#known-limits-and-unverified-items).
 
 ## Principles
 
@@ -43,13 +43,17 @@ Duyarga is a local-first software assurance desktop app for small and mid-sized 
 ### D — Egress monitoring
 
 - **Platform capture** — Windows user-mode ETW (`Microsoft-Windows-Kernel-Network` + `DNS-Client`, no kernel driver), macOS Network Extension content filter (Swift system extension, allow-all, flow records only), Linux eBPF kprobes via `aya` (kernel >= 5.8 with BTF). All three feed one platform-independent service core: 50,000-event queue, loopback/self-process/zero-byte filters, DNS mapping, flow aggregation, batched SQLite writes (200 events / 500 ms), retention 30 days / 1,000,000 events by default.
-- **Explicit enablement** — two consents (`d_activation` + `d_institution_statement`), service installation only on approval, stop in one action, then keep or delete the recorded events.
+- **Explicit enablement** — two consents (`d_activation` + `d_institution_statement`), service installation only on approval, stop in one action, then keep or delete the recorded events. On Windows the installed service runs from a protected admin-only copy at `%ProgramFiles%\Duyarga\duyarga-d-service.exe` (ACL verified at install, absolute `%SystemRoot%\System32` tools); local IPC is a named pipe (or Unix socket) with a token rotated on every app open and service start, a per-connection server-image check before the token is sent, and hard connection/time/byte limits.
 - **Event explorer data** — destinations, byte counts, process identity, signer (Windows), DNS/hostname when available; never payloads.
 - **Browser extension** — Chrome/Edge (MV3) and Firefox (MV2) companion reports form submissions: site host, field **types** and file name/MIME metadata only — never field values or file contents. The native-messaging host `duyarga-nm-host` validates and spools submissions while the app is closed.
+- **Dedicated screens (E-41–E-48)** — "İzleme" in the navigation (`/monitoring`): closed notice with what is seen / not seen, activation flow (two consents, approval, four install steps), live alert card and event explorer (filters, detail drawer, selection/delete, retention line), stop dialog with keep/delete, browser-extension panel. The Panel card shows the real `d.status` summary (Kapalı / Etkin - N olay / Hata); while monitoring is on, the top bar shows "İzleme etkin - N olay" with [Durdur].
 
 ### Application updates
 
-- `appUpdate.check` / `prepareInstall` / `install` in the core, a Tauri updater bridge (minisign signature verification, `latest.json`), and an unsigned NSIS installer produced by `scripts/package-windows.ps1`. A disabled D service is stopped before download; records are kept. The update UI (E-10/E-11) is not wired yet.
+- `appUpdate.check` / `prepareInstall` / `install` in the core, a Tauri updater bridge (minisign signature verification with `requireSignedVersion: true`, real SemVer comparison that rejects downgrades, `latest.json`) and an unsigned NSIS installer produced by `scripts/package-windows.ps1`.
+- **Update banner (E-10)** — the Panel shows "Duyarga X hazır (kararlı kanal). Şu anki sürüm: Y." with [İndir ve kur] / [Daha sonra]. [İndir ve kur] only prepares a single-use confirmation token (`prepareInstall`) and opens the approval dialog "Güncelleme kurulsun mu?"; only [Onayla ve kur] calls `install`. Before installing, the package is downloaded and its signature verified; if D is enabled it is stopped next (`stop_reason = upgrade`, records kept) and only then the package is installed. A network or signature failure leaves D enabled with its period open. Progress ("İndiriliyor…", "Kuruluyor… Uygulama yeniden başlatılacak.") cannot be cancelled once started.
+- **Settings → Gizlilik → "Uygulama güncellemeleri"** — shows "Sürüm 0.1.0 • kanal: kararlı", the last check state ("Henüz denetlenmedi." / up to date / offline / available / error) and the manual [Güncellemeyi denetle] button (no automatic check on this screen; the Panel checks once per session after a scan). With the placeholder `APP_UPDATE_PUBKEY` the check fails closed without a network request.
+- **Uninstall data choice (E-11)** — Settings → Gizlilik → "Kaldırma": "Sakla (varsayılan)" or "Sil" (with a "Geri alınamaz" warning); after [Kaldır] the card states which option to use in the system uninstaller. The app does not uninstall itself (no `app.uninstall` command); the OS uninstaller (NSIS / pkg / deb-rpm scripts) performs the removal.
 
 ## Requirements
 
@@ -107,23 +111,25 @@ The mock is in memory; the folders do not need to exist on disk, and mock state 
 
 ## Tests and numbers
 
-**As of 2026-12-30.** The counts below are the results reported by the build/QA runs on this machine; they were not re-run for this documentation pass, and numbers may move while parallel work is in progress. Authoritative per-round results live in `.team/07-build*.md`, `.team/08-qa-r*.md` and the logs under `.team/`.
+**As of 2026-12-30 (QA round 14, `.team/08-qa-r13.md`).** The counts below are the results reported by the build/QA runs on this machine (QA round 14 re-ran the full suites on 2026-12-30); they were not re-run for this documentation pass. Authoritative per-round results live in `.team/07-build*.md`, `.team/08-qa-r*.md` and the logs under `.team/`.
 
-| Suite | Command | Last reported result |
+| Suite | Command | Last reported result (QA round 14) |
 | --- | --- | --- |
-| Rust workspace | `scripts\cargo-msvc.cmd test --workspace --no-fail-fast` | 935 passed at D S0 (2026-12-29), before the service/capture crates and app-update work; component runs since then are in the build reports (about 1,000+ tests in total; a single final workspace run is expected in QA round 14) |
-| Contract / generated types | `scripts\cargo-msvc.cmd test -p duyarga-contract` | 403 passed (P0); regenerates `packages/ui/src/generated/` — 365 files (364 types + `index.ts`) |
-| Shell (`duyarga-app`) | `scripts\cargo-msvc.cmd test -p duyarga-app` | 7 tests (5 IPC + 2 QA shell) |
-| Module D crates | `scripts\cargo-msvc.cmd test -p duyarga-d-service -p duyarga-nm-host -p duyarga-d-client` | 35 / 36 / 83 passed (2026-12-30) |
-| UI | `cd packages/ui; npm test` | 107 files, 882 tests passed (2026-12-29, Design D2; D screens are not included yet) |
-| Test runner sidecar | `npm --prefix packages/runner test` | 15/15 passed |
-| Browser extension | `npm --prefix packages/extension test` | 55/55 passed |
+| Rust workspace | `scripts\cargo-msvc.cmd test --workspace --no-fail-fast` | **1269 passed / 4 failed / 0 ignored** — all 4 failures are `duyarga-contract::export_bindings_*` with `os error 1224` (the user's editor language server keeps the generated files memory-mapped; environment flake, not a code failure). The contract re-run with a temporary `TS_RS_EXPORT_DIR` passed **403/403** and the 364 generated type files are byte-identical → **1273/1273 clean total**. |
+| Contract / generated types | `scripts\cargo-msvc.cmd test -p duyarga-contract` | 403 passed (364 + 5 + 32 + 2); regenerates `packages/ui/src/generated/` — 365 files (364 types + `index.ts`) |
+| Shell (`duyarga-app`) | `scripts\cargo-msvc.cmd test -p duyarga-app` | 11 tests (lib 4 + IPC 5 + QA shell 2) |
+| Module D crates | `scripts\cargo-msvc.cmd test -p duyarga-d-agent -p duyarga-d-client -p duyarga-d-service -p duyarga-nm-host` | d_agent 56, d_client 65 + 16 + 8 = 89, d_service 37, nm-host 36; `d_capture_win` 12, `d_capture_linux` 46 (platform-independent logic), `d_capture_macos` 34 |
+| UI | `cd packages/ui; npm test` (QA used `npx vitest run --maxWorkers=3`) | **120 files, 1000 tests passed**, 0 skipped; typecheck clean; build JS **1,242.00 kB** (gzip 348.42), CSS **87.02 kB** (gzip 13.47), 10 woff2 |
+| Test runner sidecar | `npm --prefix packages/runner test` | **17/17** passed |
+| Browser extension | `npm --prefix packages/extension test` | **55/55** passed |
 | Dependency audit | `scripts\cargo-msvc.cmd audit` | Exit 0: 0 vulnerabilities, 5 allowed warnings (chrono, zbus_names, zvariant, zvariant_derive unmaintained; field-offset yanked) |
+| Shell binary | `scripts\cargo-msvc.cmd build -p duyarga-app` | `target/debug/duyarga.exe` **55,919,616 bytes** (2026-12-30 11:09) |
 
 Notes:
 
-- `scripts\cargo-msvc.cmd test -p duyarga-contract` regenerates the TypeScript wire types into `packages/ui/src/generated/`. Output is deterministic; do not edit generated type files by hand (the `index.ts` barrel is maintained manually).
-- `scripts\cargo-msvc.cmd run -p kbgen` is deterministic and rewrites `kb/seed/kb.db` and `kb/seed/manifest.json` (seed: 2 advisories, 0 KEV, 1 EPSS; rule packs `dotnet_csharp` 2026.12.2 and `angular_ts` 2026.12.2).
+- `scripts\cargo-msvc.cmd test -p duyarga-contract` regenerates the TypeScript wire types into `packages/ui/src/generated/`. Output is deterministic; do not edit generated type files by hand (the `index.ts` barrel is maintained manually). If `export_bindings_*` fails with `os error 1224`, close the editor that has `packages/ui/src/generated/` open or run the crate with a different `TS_RS_EXPORT_DIR`.
+- The full UI suite on this machine should be run with `--maxWorkers=3`: the default 6 workers hit memory pressure and one worker aborted once (parallel Rust builds running); no test fails with 3 workers.
+- `scripts\cargo-msvc.cmd run -p kbgen` is deterministic and rewrites `kb/seed/kb.db` and `kb/seed/manifest.json` (seed: 2 advisories, 0 KEV, 1 EPSS; rule packs `dotnet_csharp` 2026.12.2 (14 rules) and `angular_ts` 2026.12.2 (5 rules)).
 - `npm --prefix packages/extension test` works from the repository root; on Node 22.24 a bare directory argument to `node --test` fails, so use the package script or the glob form shown in `packages/extension/README.md`.
 - `scripts\cargo-msvc.cmd test --workspace` includes `duyarga-app`, so the first run compiles the Tauri shell and takes longer.
 
@@ -149,13 +155,15 @@ macOS and Linux builds are not verified yet.
 .\scripts\package-windows.ps1 -SkipUiBuild -SkipTests -OutDir dist-release
 ```
 
-Parameters: `-WithPlaywright` (bool, default `$true`), `-SkipUiBuild`, `-SkipTests`, `-OutDir` (default `dist-release`), `-TauriCliVersion` (default `2.13.1`), `-PlaywrightVersion` (default `1.66.1`). Note: use PowerShell syntax (`-WithPlaywright:$false` inside PowerShell); invoking the script with `powershell.exe -File ... -WithPlaywright:$false` passes a string and fails.
+Parameters: `-WithPlaywright` (bool, default `$true`), `-SkipUiBuild`, `-SkipTests`, `-DryRun`, `-OutDir` (default `dist-release`), `-TauriCliVersion` (default `2.13.1`), `-PlaywrightVersion` (default `1.66.1`). Note: use PowerShell syntax (`-WithPlaywright:$false` inside PowerShell); invoking the script with `powershell.exe -File ... -WithPlaywright:$false` passes a string and fails.
 
-What the script does: checks that the four version files agree (`Cargo.toml`, `tauri.conf.json`, `packages/ui/package.json`, `packages/runner/package.json`), builds the UI, loads the MSVC environment via `vswhere`, runs `cargo test --workspace`, stages `packages/runner` (+ Playwright and Chromium headless shell when requested) into `crates/app/bundle/runner/`, builds with `npx -y @tauri-apps/cli@2.13.1 build --bundles nsis`, verifies that `runner\runner.js` is referenced by the generated `installer.nsi`, and writes the installer plus `SHA256SUMS.txt` to `dist-release/`.
+What the script does: checks that the four version files agree (`Cargo.toml`, `tauri.conf.json`, `packages/ui/package.json`, `packages/runner/package.json`), runs the preflight (unless `-DryRun`: `WINDOWS_CERTIFICATE` + password, `TAURI_SIGNING_PRIVATE_KEY` and a real non-placeholder `plugins.updater.pubkey` are required; `-DryRun` downgrades these to warnings and the output is **not publishable**), builds the UI, loads the MSVC environment via `vswhere`, runs `cargo test --workspace`, stages `packages/runner` (+ Playwright from `crates/app/bundle/runner-vendor.lock.json` via `npm ci` and the Chromium headless shell when requested) into `crates/app/bundle/runner/`, writes a `SHA256SUMS.txt` manifest for the staged runner tree, builds with `npx -y @tauri-apps/cli@2.13.1 build --bundles nsis`, verifies that `runner\runner.js` is referenced by the generated `installer.nsi`, and writes the installer plus `SHA256SUMS.txt` (and `runner-SHA256SUMS.txt`) to `dist-release/`.
 
-The installer is **per-user** (`installMode: currentUser`, no UAC) and installs to `%LOCALAPPDATA%\Duyarga`. In this build the NSIS template's own uninstall page offers "Uygulama verilerini sil" (unchecked by default; silent uninstall and `/UPDATE` never delete data). `installer-hooks.nsh` stops running `duyarga.exe` processes, warns when `runner\runner.js` is missing, and calls `duyarga-d-service.exe uninstall` on uninstall if present (never blocking the uninstall).
+The installer is **per-user** (`installMode: currentUser`, no UAC) and installs to `%LOCALAPPDATA%\Duyarga`. In this build the NSIS template's own uninstall page offers "Uygulama verilerini sil" (unchecked by default; silent uninstall and `/UPDATE` never delete data). `installer-hooks.nsh` stops running `duyarga.exe` processes, warns when `runner\runner.js` is missing, and on uninstall only uses the Windows system tools `%SystemRoot%\System32\taskkill.exe` / `sc.exe` (`query`/`stop`/`delete duyarga-d-service`, with a single `runas` prompt for `sc delete` only in an interactive uninstall when needed); it never runs or elevates a binary from the user-writable install directory and never blocks the uninstall.
 
-Verified on 2026-12-29: two **unsigned** builds succeeded — 7.70 MiB without Playwright and 112.27 MiB with the vendored Chromium headless shell (plus a `SHA256SUMS.txt`). `Get-AuthenticodeSignature` on the unsigned installer returns `NotSigned`.
+When D is enabled, the Windows service is installed from a protected copy at `%ProgramFiles%\Duyarga\duyarga-d-service.exe` (created and ACL-verified — admin/SYSTEM/TrustedInstaller only — by the elevated service installer). The service's own `uninstall` removes that copy best-effort; the NSIS uninstall hook only removes the service registration with `sc.exe delete`, so the protected file can remain after an app uninstall (known gap).
+
+Verified so far: on 2026-12-29 two **unsigned** builds succeeded — 7.70 MiB without Playwright and 112.27 MiB with the vendored Chromium headless shell (+ `SHA256SUMS.txt`, `Get-AuthenticodeSignature` → `NotSigned`). Those builds predate the security round 3 script/hook changes and the S5b/P3 UI; the `dist-release/Duyarga_0.1.0_x64-setup.exe` present now (117,724,577 bytes, 29.12.2026 17:01, hash matches its `SHA256SUMS.txt`) is that earlier build and is **stale** relative to the current tree. A fresh NSIS build with the new hook, vendor lock and `requireSignedVersion` is done in the release round (not yet verified at the time of writing).
 
 ### macOS and Linux (files only, not built)
 
@@ -168,7 +176,7 @@ Both scripts passed `bash -n` and their JSON/plist files parse; none of the pack
 
 ### App update channel
 
-The Tauri updater plugin is wired (`crates/app/src/updater_bridge.rs`) with `latest.json` from GitHub releases and a minisign public key placeholder (`APP_UPDATE_PUBKEY`). No key has been generated and no `latest.json` has been published, so the update path has not been exercised end to end. The publisher procedure is in `crates/app/bundle/UPDATE.md`.
+The Tauri updater plugin is wired (`crates/app/src/updater_bridge.rs`) with `latest.json` from GitHub releases and a minisign public key placeholder (`APP_UPDATE_PUBKEY`). The core only offers a strictly newer SemVer version (downgrade/equal/invalid are rejected — `is_newer_release`); `plugins.updater.requireSignedVersion: true` additionally binds the `.sig` trusted-comment version to the manifest version. `latest.json` itself is unsigned and is treated as a trust boundary (an attacker could delay an update but not install a package without the matching minisign signature and the user's confirmation token). No key has been generated and no `latest.json` has been published, so the update path has not been exercised end to end; with the placeholder public key the Tauri check fails closed before any network request. The publisher procedure is in `crates/app/bundle/UPDATE.md`.
 
 ## Project structure
 
@@ -186,7 +194,7 @@ crates/
   testkit/     dotnet test + TRX parsing, Angular/Playwright sidecar client
   packages/    package inventory, registry lookup, approved updates, post-update fix
   forge/       GitHub API client (device flow/PAT) and hardened git CLI wrapper
-  core/        command handlers, approval backplane, consent gates, orchestration
+  core/        command handlers, approval backplane, consent gates, orchestration, D push subscription (`d_push.rs`)
   kbgen/       generator for the seed knowledge base
   app/         Tauri 2 shell: `ipc` command, events, updater bridge, bundle files
   d_agent/     platform-independent D service core (queue, filters, DNS map, writer, IPC)
@@ -210,7 +218,7 @@ docs/          usage guide, IPC contract, architecture notes
 
 ## How it works
 
-- **One desktop process + small sidecars.** The Rust core and the React UI run in one Tauri 2 process and talk only through the `ipc` Tauri command and the `duyarga://event` event. The test runner is a short-lived Node sidecar over stdio JSON-RPC; module D adds a per-user service process, a capture backend per OS and the native-messaging host. None of them listens on a TCP/UDP port; local IPC uses Windows named pipes (`\\.\pipe\duyarga-d-ipc`, `\\.\pipe\duyarga-app-ipc`) or Unix domain sockets plus NDJSON.
+- **One desktop process + small sidecars.** The Rust core and the React UI run in one Tauri 2 process and talk only through the `ipc` Tauri command and the `duyarga://event` event. The test runner is a short-lived Node sidecar over stdio JSON-RPC; module D adds a per-user service process, a capture backend per OS and the native-messaging host. None of them listens on a TCP/UDP port; local IPC uses Windows named pipes (`\\.\pipe\duyarga-d-ipc`, `\\.\pipe\duyarga-app-ipc`) or Unix domain sockets plus NDJSON. The D pipe token is rotated on every app open and service start, clients verify the server's executable image before sending the token, and the D IPC server enforces 8 concurrent connections, a 5 s authentication timeout and an 8 KiB pre-auth byte limit.
 - **Local data.** Everything is stored under the OS app-data directory (`%APPDATA%\app.duyarga.desktop` on Windows). Secrets (AI keys, GitHub tokens) live only in the OS credential store. See [docs/architecture.md](docs/architecture.md) and [docs/usage.md](docs/usage.md).
 - **Approvals and consents.** Workspace, scan and finding commands wait for the privacy consent; every mutating action is a `prepare` → `approvals.decide` pair bound to a canonical payload hash and re-validated at decision time; D additionally needs two consents before the service is installed.
 - **Network, narrowly and visibly.** Outbound calls exist only in dedicated modules: knowledge feeds (OSV/KEV/EPSS, allowlisted hosts), package registry metadata (`api.nuget.org`, `registry.npmjs.org`), GitHub API, the AI provider/loopback/CLI path, active testing against user-authorized targets, and the Tauri updater. Scanning, secret detection and running the user's existing tests need no network.
@@ -221,9 +229,9 @@ docs/          usage guide, IPC contract, architecture notes
 Not yet verified (⚠) — the code exists and unit/integration tests pass with injected boundaries, but these paths need hardware, accounts or privileged environments:
 
 - **Signed Windows build / Authenticode**, a real minisign key (`APP_UPDATE_PUBKEY` is a placeholder), a published `latest.json`, and an end-to-end app update (download → verify → install → restart).
-- **Clean-machine install / upgrade / uninstall** of the NSIS installer, including the uninstall data checkbox and the `duyarga-d-service uninstall` hook.
+- **Clean-machine install / upgrade / uninstall** of the NSIS installer, including the uninstall data checkbox and the `sc.exe` service removal hook; the elevated D install (UAC prompt, `%ProgramFiles%\Duyarga\duyarga-d-service.exe` copy + ACL check, `sc create`/`sc start`, server-image verification of the SYSTEM service).
 - **Real GitHub API and Git push** (device flow needs `DUYARGA_GITHUB_CLIENT_ID`; PAT smoke test not run), including `GIT_ASKPASS` behavior on Git for Windows.
-- **Live ETW capture and Windows service in SCM mode** (`sc create`/`sc start`, elevation prompt, `DUYARGA` pipe ACL across accounts), and a real `duyarga-d-service run --foreground` smoke.
+- **Live ETW capture in SCM mode** (`DuyargaD` session, Kernel-Network + DNS-Client events), a real `duyarga-d-service run --foreground` smoke, and the `DUYARGA` pipe ACL across accounts (SDDL still grants `AU`; mitigated by token, server-image check and connection limits, not yet narrowed).
 - **macOS Network Extension** (Swift build, entitlements, signing, notarization, `systemextensionsctl` activation, app-group socket) and macOS packages.
 - **Linux eBPF** (loading via `aya`, BTF, the BPF C object is not compiled or packaged, systemd unit install) and Linux packages.
 - **Real browsers**: loading the unpacked extension in Chrome/Edge/Firefox, `connectNative` to a registered host, real native-messaging host registration in the Windows registry (tests use a fake registry writer), a real `duyarga-nm-host` stdio run against the core.
@@ -233,7 +241,9 @@ Not yet verified (⚠) — the code exists and unit/integration tests pass with 
 Known product limits:
 
 - Only Windows 11 x64 has been built and exercised. Linux/macOS build files are written but untested.
-- D's dedicated UI screens and Settings → Monitoring are not wired yet (`İzleme` in the navigation is disabled); the service, IPC, extension and core flows exist behind the `d.*` commands. The update UI (E-10/E-11) is likewise pending.
+- **Open security/design items (as of 2026-12-30):** consent text/version binding for the D and extension statements is not enforced (S3-12 / S-04); CSP hardening is open (S3-14 / S-07: no `form-action`, `style-src 'unsafe-inline'`); environment hooks in production code (S3-15); D pipe SDDL `AU`; the S3-01 residual TOCTOU closes only with Authenticode signing of the source binary. (`release.yml` third-party actions were pinned to full commit SHAs on 2026-12-30, closing S3-06.) 3 of the 6 #40 design-review criteria are deferred (delta review report, package/Git `ReportGroup`, new-module list pattern).
+- **Known gaps in this build:** `AppUpdateCheckResult` has no `notes` field, so the update dialog shows version/channel/current version without a release-notes link; `duyarga-d-service uninstall` has no `--keep-data` flag (keep-by-default decisions live in the packaging scripts); E-11 does not uninstall — it captures the data choice and points to the system uninstaller; the NSIS uninstall hook removes the D service registration but not the protected `%ProgramFiles%\Duyarga\duyarga-d-service.exe` copy; the Panel's automatic update check runs once per session only after the first scan (Settings → Gizlilik always has the manual button); with the placeholder `APP_UPDATE_PUBKEY`, [Güncellemeyi denetle] fails closed without a network request and shows the generic "Güncelleme artık kullanılamıyor…" message; the `dist-release` installer is stale relative to the current tree.
+- **Deliberate placeholders still visible in the UI:** the bulk AI "Çöz" action in the E-17 toolbar ("yakında") and the "Genel ve veriler" Settings tab (visibly disabled, "yakında"; its retention/notification settings are readable and settable through `settings.get`/`settings.set`). AI-less test actions show the "AI anahtarı bağla" invite instead.
 - The rule channel URL is a placeholder (`rules.duyarga.invalid`) and the embedded signing key is a development key; a real network run returns `RULE_PACK_NETWORK` until a channel is configured.
 - The browser extension emits `form_submit` only (no `xhr_submit`, no iframes, no `HTMLFormElement.submit()`); the plugin does not bundle Node 22.
 - Egress monitoring sees destinations and byte counts, not content; extension metadata (field types, file names/MIME) is the only content-adjacent signal.
@@ -253,7 +263,7 @@ Known product limits:
 
 Issues and pull requests are welcome. This is an early-stage project: please run the tests listed under [Tests and numbers](#tests-and-numbers) before opening a pull request. A code of conduct has not been defined yet.
 
-Continuous integration is not enabled yet. A proposed GitHub Actions workflow lives in `.github/workflows/ci.yml.example` (inactive because of the `.example` suffix). `.github/workflows/release.yml` builds the Windows installer on `v*` tags and drafts a release only when `dry_run` is `false`; it has not been run on GitHub. Do not commit secrets or real test keys.
+Continuous integration is not enabled yet. A proposed GitHub Actions workflow lives in `.github/workflows/ci.yml.example` (inactive because of the `.example` suffix). `.github/workflows/release.yml` builds the Windows installer on `v*` tags and creates a release only when `dry_run` is `false`: the workflow defaults to `contents: read` (only the `release` job can write), uses the `release` environment (required reviewers are a repository setting), passes tag/version values through `env:` with a SemVer pattern check, refuses to publish with a placeholder `APP_UPDATE_PUBKEY` or without a `.sig`, verifies `SHA256SUMS.txt` with `sha256sum -c`, and a real (non-dry-run) build requires the Authenticode and updater signing secrets. The third-party actions are pinned to full commit SHAs with the version in a trailing comment (resolved 2026-12-30; re-resolve the SHA when bumping an action). It has not been run on GitHub. Do not commit secrets or real test keys.
 
 ## License
 

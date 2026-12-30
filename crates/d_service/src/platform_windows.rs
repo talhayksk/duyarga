@@ -290,10 +290,24 @@ pub fn service_bin_path(exe: &Path, data_dir: &Path) -> String {
     )
 }
 
+/// Normalises the argument vector the SCM passes to `ServiceMain`
+/// (`lpServiceArgVectors`). The SCM includes the service name as `argv[0]`
+/// (`["duyarga-d-service", "run", "--data-dir", ...]`); console-style callers
+/// pass `["run", "--data-dir", ...]`. Both forms are accepted: a leading
+/// `SERVICE_NAME` element is stripped (case-insensitive), everything else is
+/// returned unchanged.
+pub fn scm_args(args: &[String]) -> Vec<String> {
+    match args.first() {
+        Some(first) if first.eq_ignore_ascii_case(SERVICE_NAME) => args[1..].to_vec(),
+        _ => args.to_vec(),
+    }
+}
+
 /// Parses the command line the SCM passes to the service entry point
-/// (`run --data-dir <abs>`) and returns the absolute data directory.
+/// (`[<service-name>,] run --data-dir <abs>`) and returns the absolute data
+/// directory.
 pub fn service_data_dir_from_args(args: &[String]) -> Result<PathBuf, String> {
-    match crate::parse_args(args.iter().cloned()) {
+    match crate::parse_args(scm_args(args)) {
         Ok(crate::Command::Run { data_dir, .. }) => Ok(data_dir),
         Ok(other) => Err(format!(
             "the SCM service must be launched with the `run` verb, got {other:?}"
@@ -417,7 +431,13 @@ mod service_host {
     }
 
     fn run_service_main(args: &[String]) -> Result<(), String> {
-        let data_dir = super::service_data_dir_from_args(args)?;
+        // 1. Register the control handler and report StartPending FIRST. The
+        //    SCM expects `RegisterServiceCtrlHandlerEx` and a status update
+        //    quickly; any later failure (bad arguments, loop start, Running
+        //    report) must still report Stopped instead of leaving the service
+        //    in START_PENDING forever (security round 3 follow-up: live SCM
+        //    finding where argv[0] = service name failed argument parsing
+        //    before the handler was registered).
         let stop_flag = Arc::new(AtomicBool::new(false));
         let handler_stop = stop_flag.clone();
         let event_handler = move |control: ServiceControl| -> ServiceControlHandlerResult {
@@ -439,19 +459,42 @@ mod service_host {
             .set_service_status(start_pending_status())
             .map_err(|e| format!("cannot report the StartPending status: {e}"))?;
 
+        // 2. Resolve the data directory from the SCM argument vector (a leading
+        //    service name is tolerated). A bad argument vector ends the service
+        //    with Stopped(exit 1) so the SCM sees the failure immediately.
+        let data_dir = match super::service_data_dir_from_args(args) {
+            Ok(dir) => dir,
+            Err(err) => {
+                let _ = status_handle.set_service_status(stopped_status(1));
+                return Err(err);
+            }
+        };
+
+        // 3. Start the run loop thread; a spawn failure also reports Stopped(1).
         let loop_stop = stop_flag.clone();
         let loop_dir = data_dir.clone();
-        let loop_thread = thread::Builder::new()
+        let loop_thread = match thread::Builder::new()
             .name("duyarga-d-service-loop".to_string())
             .spawn(move || {
                 let mut config = crate::run_loop::RunConfig::new(&loop_dir, false);
                 config.external_stop = Some(loop_stop);
                 crate::run_loop::run_with_config(config)
-            })
-            .map_err(|e| format!("cannot start the service loop thread: {e}"))?;
-        status_handle
-            .set_service_status(running_status())
-            .map_err(|e| format!("cannot report the Running status: {e}"))?;
+            }) {
+            Ok(thread) => thread,
+            Err(e) => {
+                let _ = status_handle.set_service_status(stopped_status(1));
+                return Err(format!("cannot start the service loop thread: {e}"));
+            }
+        };
+
+        // 4. Report Running; if that fails, ask the loop to stop, report
+        //    Stopped(1) and return the error.
+        if let Err(e) = status_handle.set_service_status(running_status()) {
+            stop_flag.store(true, Ordering::SeqCst);
+            let _ = loop_thread.join();
+            let _ = status_handle.set_service_status(stopped_status(1));
+            return Err(format!("cannot report the Running status: {e}"));
+        }
 
         let result = match loop_thread.join() {
             Ok(result) => result,
@@ -532,6 +575,17 @@ pub fn run(data_dir: &Path, foreground: bool) -> Result<(), String> {
     result
 }
 
+/// `sc.exe` exit code: a service with this name is already registered.
+const SC_ALREADY_EXISTS: i32 = 1073;
+/// Delay between removing a stale registration and the single `sc create`
+/// retry of an idempotent re-install.
+pub const INSTALL_RETRY_DELAY: Duration = Duration::from_millis(500);
+
+fn is_already_exists(output: &CommandOutput) -> bool {
+    output.code == Some(SC_ALREADY_EXISTS)
+        || output.combined().contains(&SC_ALREADY_EXISTS.to_string())
+}
+
 /// Installs and starts the service; `verify` is polled while waiting for the
 /// service to answer (the caller passes an IPC `ping` check in production and
 /// a deterministic closure in tests).
@@ -543,9 +597,44 @@ pub fn install_with(
     poll: Duration,
     verify: &dyn Fn() -> bool,
 ) -> Result<(), String> {
+    install_with_retry_delay(
+        runner,
+        exe,
+        data_dir,
+        verify_timeout,
+        poll,
+        INSTALL_RETRY_DELAY,
+        verify,
+    )
+}
+
+/// [`install_with`] with an injectable delay for the idempotent re-install
+/// recovery (tests pass `Duration::ZERO`).
+#[allow(clippy::too_many_arguments)]
+pub fn install_with_retry_delay(
+    runner: &dyn CommandRunner,
+    exe: &Path,
+    data_dir: &Path,
+    verify_timeout: Duration,
+    poll: Duration,
+    retry_delay: Duration,
+    verify: &dyn Fn() -> bool,
+) -> Result<(), String> {
     let args_owned = create_args(exe, data_dir);
     let args: Vec<&str> = args_owned.iter().map(|s| s.as_str()).collect();
-    let created = sc(runner, &args)?;
+    let mut created = sc(runner, &args)?;
+    if is_already_exists(&created) {
+        // Idempotent re-install: a stale registration with the same service
+        // name (for example left by a failed earlier attempt) is stopped and
+        // deleted, then `sc create` is retried EXACTLY ONCE with the current
+        // protected binPath.
+        let _ = sc(runner, &["stop", SERVICE_NAME]);
+        let _ = sc(runner, &["delete", SERVICE_NAME]);
+        if !retry_delay.is_zero() {
+            std::thread::sleep(retry_delay);
+        }
+        created = sc(runner, &args)?;
+    }
     if created.code != Some(0) {
         if is_access_denied(&created) {
             return Err(elevation_denied("register", &created));
@@ -1049,6 +1138,135 @@ mod tests {
             stderr: String::new(),
         })]);
         assert!(status_with(&runner).unwrap().contains("unknown"));
+    }
+
+    #[test]
+    fn scm_arguments_tolerate_the_service_name_as_first_vector() {
+        let dir = std::env::temp_dir();
+        let dir_text = dir.to_string_lossy().to_string();
+        // Windows SCM ServiceMain lpServiceArgVectors starts with argv[0] = the
+        // service name; the run verb and flags follow.
+        let scm = vec![
+            SERVICE_NAME.to_string(),
+            "run".to_string(),
+            "--data-dir".to_string(),
+            dir_text.clone(),
+        ];
+        assert_eq!(
+            scm_args(&scm),
+            vec!["run".to_string(), "--data-dir".to_string(), dir_text.clone()]
+        );
+        assert_eq!(
+            service_data_dir_from_args(&scm).unwrap(),
+            PathBuf::from(&dir_text),
+            "SCM form with leading service name resolves the data dir"
+        );
+        // Case-insensitive service name match.
+        let upper = vec![
+            "DUYARGA-D-SERVICE".to_string(),
+            "run".to_string(),
+            "--data-dir".to_string(),
+            dir_text.clone(),
+        ];
+        assert_eq!(
+            service_data_dir_from_args(&upper).unwrap(),
+            PathBuf::from(&dir_text)
+        );
+        // Console-style form without the service name keeps working.
+        let plain = vec!["run".to_string(), "--data-dir".to_string(), dir_text.clone()];
+        assert_eq!(scm_args(&plain), plain);
+        assert_eq!(
+            service_data_dir_from_args(&plain).unwrap(),
+            PathBuf::from(&dir_text)
+        );
+        assert_eq!(scm_args(&[]), Vec::<String>::new());
+        assert_eq!(scm_args(&[SERVICE_NAME.to_string()]), Vec::<String>::new());
+        // A service name alone or a wrong verb is an error, not a silent hang.
+        assert!(service_data_dir_from_args(&[SERVICE_NAME.to_string()]).is_err());
+        assert!(service_data_dir_from_args(&[
+            SERVICE_NAME.to_string(),
+            "install".to_string(),
+            "--data-dir".to_string(),
+            dir_text.clone(),
+        ])
+        .is_err());
+        assert!(service_data_dir_from_args(&[
+            SERVICE_NAME.to_string(),
+            "run".to_string(),
+            "--data-dir".to_string(),
+            "relative/dir".to_string(),
+        ])
+        .is_err());
+    }
+
+    fn already_exists() -> Result<CommandOutput, String> {
+        Ok(CommandOutput {
+            code: Some(1073),
+            stdout: String::new(),
+            stderr: "The specified service already exists.".to_string(),
+        })
+    }
+
+    #[test]
+    fn install_recovers_from_an_existing_registration_once() {
+        let runner = FakeRunner::with_responses(vec![
+            already_exists(), // create -> 1073
+            ok_exit(),        // stop (best effort)
+            ok_exit(),        // delete (best effort)
+            ok_exit(),        // create retry
+            ok_exit(),        // description
+            ok_exit(),        // failure
+            ok_exit(),        // start
+            ok_running(),     // query
+        ]);
+        let verified = std::cell::Cell::new(0);
+        let result = install_with_retry_delay(
+            &runner,
+            Path::new("C:\\Program Files\\Duyarga\\duyarga-d-service.exe"),
+            Path::new("C:\\data"),
+            Duration::from_millis(200),
+            Duration::from_millis(5),
+            Duration::ZERO,
+            &|| {
+                verified.set(verified.get() + 1);
+                true
+            },
+        );
+        assert_eq!(result, Ok(()));
+        let calls = runner.calls();
+        let flat: Vec<String> = calls.iter().map(|c| c[1..].join(" ")).collect();
+        assert_eq!(calls.len(), 8, "{flat:?}");
+        assert!(flat[0].starts_with("create duyarga-d-service binPath= "), "{}", flat[0]);
+        assert_eq!(flat[1], "stop duyarga-d-service");
+        assert_eq!(flat[2], "delete duyarga-d-service");
+        assert_eq!(flat[3], flat[0], "the retry re-runs the exact create command");
+        assert_eq!(flat[6], "start duyarga-d-service");
+        assert_eq!(flat[7], "query duyarga-d-service");
+        assert_eq!(verified.get(), 1);
+    }
+
+    #[test]
+    fn install_reports_a_persistent_existing_registration_after_one_retry() {
+        let runner = FakeRunner::with_responses(vec![
+            already_exists(), // create -> 1073
+            ok_exit(),        // stop
+            ok_exit(),        // delete
+            already_exists(), // create retry still 1073
+        ]);
+        let err = install_with_retry_delay(
+            &runner,
+            Path::new("C:\\Program Files\\Duyarga\\duyarga-d-service.exe"),
+            Path::new("C:\\data"),
+            Duration::from_millis(50),
+            Duration::from_millis(5),
+            Duration::ZERO,
+            &|| true,
+        )
+        .unwrap_err();
+        assert!(err.contains("sc create failed") && err.contains("1073"), "{err}");
+        let calls = runner.calls();
+        assert_eq!(calls.len(), 4, "exactly one retry, no start attempt: {calls:?}");
+        assert!(calls.iter().all(|c| !c[1].eq("start")), "the service is never started");
     }
 
     #[test]

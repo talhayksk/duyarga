@@ -64,8 +64,9 @@ $env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD = '<password>'
 
 Outputs: `target/release/bundle/nsis/Duyarga_<version>_x64-setup.exe`
 (+ `.sig` when a signing key is set) and `dist-release/` with the installer,
-`.sig`, `runner-SHA256SUMS.txt` (SHA-256 of every staged runner/vendor file)
-and `SHA256SUMS.txt` (installer, `.sig`, runner manifest).
+`.sig`, `duyarga-d-service.exe`, `duyarga-nm-host.exe`,
+`runner-SHA256SUMS.txt` (SHA-256 of every staged runner/vendor file) and
+`SHA256SUMS.txt` (installer, `.sig`, both helper executables, runner manifest).
 
 Signing preflight (security S3-06): before the tests and the build, the script
 checks that `WINDOWS_CERTIFICATE` + `WINDOWS_CERTIFICATE_PASSWORD`,
@@ -77,13 +78,21 @@ for a manual dry run, which never publishes.
 
 Package shape (Windows): NSIS only, `installMode: "currentUser"` (per-user
 install under `%LOCALAPPDATA%\Duyarga`, **no UAC**), Turkish/English installer
-languages, LZMA compression, start menu folder `Duyarga`. The staged runner is
-bundled via `bundle.resources` (`./bundle/runner/` → `runner/`), so the
-installed layout is:
+languages, LZMA compression, start menu folder `Duyarga`. Resources bundled via
+`bundle.resources`: `./bundle/runner/` → `runner/` and the two helper
+executables `./bundle/bin/duyarga-d-service.exe` → `duyarga-d-service.exe`,
+`./bundle/bin/duyarga-nm-host.exe` → `duyarga-nm-host.exe` (the core resolves
+both next to its own executable). The helper executables are built by
+`scripts/package-windows.ps1` (`cargo build --release -p duyarga-d-service
+-p duyarga-nm-host`), staged into `crates/app/bundle/bin/` (gitignored except
+`.keep`), shipped inside the installer and also copied to `dist-release/` with
+their hashes in `SHA256SUMS.txt`. The installed layout is:
 
 ```
 %LOCALAPPDATA%\Duyarga\
   duyarga.exe
+  duyarga-d-service.exe             (D service binary, copied to %ProgramFiles%\Duyarga on D activation)
+  duyarga-nm-host.exe               (browser extension native messaging host)
   runner\runner.js, package.json, src\...
   runner\vendor\playwright\...      (only with -WithPlaywright)
   runner\vendor\ms-playwright\...   (only with -WithPlaywright)
@@ -124,6 +133,15 @@ Uninstall hooks: `bundle/windows/installer-hooks.nsh`:
   silent uninstalls and updater runs never prompt and leave the registration
   in place when it could not be deleted, never blocking the uninstall. The
   service never deletes user data,
+- the installer **does not register or start the D service**. The service is
+  installed only when the user activates module D in the app: the elevated D
+  installer copies `%LOCALAPPDATA%\Duyarga\duyarga-d-service.exe` to
+  `%ProgramFiles%\Duyarga\duyarga-d-service.exe` (admin-only ACL verified) and
+  runs `sc create`. Deactivating D (and the D `uninstall` verb) removes the
+  protected copy; if the app is uninstalled while D is still registered, the
+  NSIS hook only removes the `sc` registration and the
+  `%ProgramFiles%\Duyarga\duyarga-d-service.exe` file may remain and can be
+  deleted manually by an administrator,
 - local-data choice is Tauri's built-in uninstaller confirmation page: a
   localized "Delete the application data" checkbox (Turkish "Uygulama
   verilerini sil"), **unchecked by default (keep)**, which deletes
@@ -336,9 +354,11 @@ verified only as a local test build.
   tag push cannot publish without human approval (repository setting, outside
   this file; the `windows` job also uses the `release` environment for its
   secrets, so reviewers apply to both jobs when configured).
-- Supply-chain gap: actions are referenced by version tag
-  (`actions/checkout@v5`, ...), not pinned to commit SHAs; pin them once the
-  SHAs are verified upstream.
+- Supply chain (S3-06): every `uses:` action is pinned to a full 40-hex commit
+  SHA with the tag/branch in a trailing comment (see the workflow header for
+  the resolved tag → SHA table and how to re-resolve them with `git ls-remote`
+  / `gh api`). Bumps are manual: re-resolve the SHA, never paste an unverified
+  one.
 - macOS/Linux jobs are intentionally not active yet (P2 packaging is
   file-only; builds/notarization are unverified). `packages/extension`
   publishing (AMO unlisted) is also out of scope for v1.0; it is noted in the
@@ -419,7 +439,8 @@ gh release create v0.1.0 dist-release\* --title "Duyarga 0.1.0" --notes-file CHA
 - Playwright's Chromium headless shell download has no per-file checksum we can
   verify against; only the npm package tree is integrity-checked via the lock
   file, and the staged runner tree is recorded in `runner\SHA256SUMS.txt`.
-- `release.yml` actions are tag-referenced, not SHA-pinned (see §6).
+- `release.yml` has not been executed on GitHub Actions yet (actions are now
+  SHA-pinned, see §6; the workflow has only been validated offline).
 - The release/job hardening (permissions, tag validation, pubkey refusal,
   checksum verification) is validated offline by YAML/PowerShell parsing only;
   it has not run on GitHub Actions.

@@ -36,6 +36,8 @@
       "../../brand/final/icons/icon-192.png"
     ],
     "resources": {
+      "./bundle/bin/duyarga-d-service.exe": "duyarga-d-service.exe",
+      "./bundle/bin/duyarga-nm-host.exe": "duyarga-nm-host.exe",
       "./bundle/runner/": "runner/"
     },
     "createUpdaterArtifacts": true
