@@ -66,10 +66,13 @@ fn timeout_covers_the_exchange_while_stdin_is_blocked() {
     // exits (~15 s). The 1 s timeout must fire while the stdin writer is blocked
     // (the old synchronous write waited for the child to exit first). The upper
     // bound is generous so parallel workspace test load cannot cause a flake.
+    // QA Tur 14: spawn `ping` directly (the product spawns the CLI binary without
+    // a shell); wrapping it in `cmd.exe /C` left a grandchild holding the stdin
+    // pipe after `kill()` of cmd, so the writer join waited ~15 s for ping to exit.
     let prompt = "z\n".repeat(150_000);
     let req = request(
-        "cmd.exe",
-        &["/C", "ping", "-n", "16", "127.0.0.1"],
+        "ping",
+        &["-n", "16", "127.0.0.1"],
         prompt.into_bytes(),
         1,
         1024 * 1024,

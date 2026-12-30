@@ -3532,9 +3532,10 @@ fn migration_0010_extends_test_framework_checks_preserving_rows_and_fks() {
         .unwrap();
     }
 
-    // Upgrade to schema 10 (migration 0010 rebuilds test_runs/test_results with FKs off).
+    // Upgrade to the latest schema (migration 0010 rebuilds test_runs/test_results
+    // with FKs off; 0011..0014 apply on top).
     let db = Database::open(&path, NOW2).unwrap();
-    assert_eq!(db.schema_version(), 10);
+    assert_eq!(db.schema_version(), 14);
     let conn = db.conn();
     let fk: i64 = conn.query_row("PRAGMA foreign_keys", [], |r| r.get(0)).unwrap();
     assert_eq!(fk, 1, "foreign keys are re-enabled after the migration");
